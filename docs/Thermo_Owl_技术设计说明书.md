@@ -1,3 +1,5 @@
+<img src="assets/branding/product-symbol.png" width="64" alt="Thermo_Owl 产品标识">
+
 # Thermo_Owl · 技术设计说明书
 
 ## 01　实现基线与代码边界
