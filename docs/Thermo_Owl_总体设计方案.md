@@ -1,3 +1,5 @@
+<img src="assets/branding/product-symbol.png" width="64" alt="Thermo_Owl 产品标识">
+
 # Thermo_Owl · 总体设计方案
 
 > 燕山大学 · 操作系统课程设计 · V1.0 设计稿

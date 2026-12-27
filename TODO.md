@@ -1,3 +1,5 @@
+<img src="docs/assets/branding/product-symbol.png" width="64" alt="Thermo_Owl 产品标识">
+
 # Thermo_Owl 开发与验收清单
 
 当前已完成串口心跳和 F1/F2 输入消抖自检。完整板级初始化仍在推进。下一步核对扩展引脚与外设复用，DHT11 采集等待硬件。按[总体方案](docs/Thermo_Owl_总体设计方案.md)第 10 节推进，接口和实验以[技术说明](docs/Thermo_Owl_技术设计说明书.md)为准，模块归属见[项目结构](docs/项目结构设计.md)。
