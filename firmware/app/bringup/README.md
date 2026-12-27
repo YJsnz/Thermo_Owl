@@ -27,5 +27,5 @@ CH340 在本机枚举为 COM10。首次写入前已反复收到 `errno=0x3612` �
 
 - 使用另一块 BearPi-HM Nano，通过 COM10、115200 波特率烧录上述完整镜像。烧录前核对 SHA-256 与构建记录一致。
 - 修正传输流程后，设备确认 ROM 握手，接收签名加载器，再确认 Flash 下载命令。YMODEM 数据传输完成后收到完成确认并发送复位命令。
-- 重启后串口连续输出 `[Thermo_Owl] heartbeat=2` 至 `[Thermo_Owl] heartbeat=15`，验证应用运行和系统延时。串口采集开始时已错过启动标识，尚未核验复位后计数归零。
+- 重启后串口连续输出 `[Thermo_Owl] heartbeat=2` 至 `[Thermo_Owl] heartbeat=15`，验证应用运行和系统延时。后续复位采集到启动标识及心跳 1 至 12，见[实测日志](../../../traces/board-bringup/README.md)。采集未捕获心跳 0。
 - 本次仅完成串口心跳自检。GPIO、按键、外设和长时间稳定性仍待验证。
