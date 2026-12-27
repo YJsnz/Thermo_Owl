@@ -1,6 +1,6 @@
 # BearPi-HM Nano 串口自检
 
-仅在独立的 SDK 测试副本中使用。将本目录复制到 applications/BearPi/BearPi-HM_Nano/sample/thermo_bringup，在 sample/BUILD.gn 的 app 组件中仅保留以下功能，避免与默认示例同时运行。
+仅在独立的 SDK 测试副本中使用。将本目录的 BUILD.gn 和 bringup.c 复制到 applications/BearPi/BearPi-HM_Nano/sample/thermo_bringup。将 `firmware/board/` 中的 `buttons.c`、`buttons.h`、`button_debounce.c` 和 `button_debounce.h` 复制到该目录的 `board/` 子目录。在 sample/BUILD.gn 的 app 组件中仅保留以下功能，避免与默认示例同时运行。
 
 ```gn
 features = [ "thermo_bringup:thermo_bringup" ]
@@ -11,6 +11,19 @@ features = [ "thermo_bringup:thermo_bringup" ]
 以 115200 8N1 监听调试串口。按 RESET 后应出现带 bringup-v1 的启动行和从 0 递增的心跳，每秒约一行。连续观察 10 秒，再次复位确认计数归零。只出现旧程序的 errno 或线程报错均不算通过。
 
 此程序仅验证应用启动、串口和系统计时，不操作外接设备。首次测试只连接 USB。按键与板级安全初始化仍需单独验证。
+
+## F1/F2 输入自检
+
+当前自检同时运行按键轮询线程。GPIO 11 和 12 分别对应 F1、F2，使用上拉输入。连续三次相同采样确认状态，采样间隔约 10 ms，实际间隔受系统节拍影响。
+
+主机消抖测试可在仓库根目录执行
+
+```sh
+gcc -std=c11 -Wall -Wextra -Werror -Ifirmware/board firmware/board/button_debounce.c tests/host/button_debounce_test.c -o button_test
+./button_test
+```
+
+Windows 可将输出路径改为临时目录并运行对应的 exe。上板结果见[按键实测](../../../traces/board-buttons/README.md)。本次仅验证按下和松开事件，长短按及显示模式切换由输入任务后续实现。
 
 ## 首次编译记录
 
