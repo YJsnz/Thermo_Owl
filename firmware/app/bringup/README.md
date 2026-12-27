@@ -12,6 +12,19 @@ features = [ "thermo_bringup:thermo_bringup" ]
 
 此程序仅验证应用启动、串口和系统计时，不操作外接设备。首次测试只连接 USB。按键与板级安全初始化仍需单独验证。
 
+## F1/F2 输入自检
+
+当前自检同时运行按键轮询线程。将 `firmware/board/` 中的 `buttons.c`、`buttons.h`、`button_debounce.c` 和 `button_debounce.h` 复制到 SDK 中自检目录的 `board/`。GPIO 11 和 12 分别对应 F1、F2，使用上拉输入。连续三次相同采样确认状态，采样间隔约 10 ms，实际间隔受系统节拍影响。
+
+主机消抖测试可在仓库根目录执行
+
+```sh
+gcc -std=c11 -Wall -Wextra -Werror -Ifirmware/board firmware/board/button_debounce.c tests/host/button_debounce_test.c -o button_test
+./button_test
+```
+
+Windows 可将输出路径改为临时目录并运行对应的 exe。上板结果见[按键实测](../../../traces/board-buttons/README.md)。本次仅验证按下和松开事件，长短按及显示模式切换由输入任务后续实现。
+
 ## 首次编译记录
 
 - 板型为 BearPi-HM Nano Rev.A02。使用 [BearPi SDK](https://gitee.com/bearpi/bearpi-hm_nano) 的提交 `275854412f9d3f1b8fae62aeef25b81095b449ac`，构建目标为 `thermo_bringup`。原有 sample 配置启用 Z2 Flash 示例，必须替换。

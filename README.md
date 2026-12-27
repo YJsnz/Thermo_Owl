@@ -12,7 +12,7 @@
 
 使用 [BearPi SDK](https://gitee.com/bearpi/bearpi-hm_nano) 提交 `275854412f9d3f1b8fae62aeef25b81095b449ac`，产品名为 `BearPi-HM_Nano`。首次构建使用 Ubuntu 24.04、Python 3.12.3、RISC-V GCC 7.3.0、GN 1000、Ninja 1.13.2 和 SCons 4.5.2。
 
-将 `firmware/app/bringup/BUILD.gn` 和 `bringup.c` 复制到 SDK 的 `applications/BearPi/BearPi-HM_Nano/sample/thermo_bringup/`。在其上级 `sample/BUILD.gn` 的 features 中仅启用 `thermo_bringup:thermo_bringup`，移出旧 out 后在 SDK 根目录执行
+将 `firmware/app/bringup/BUILD.gn` 和 `bringup.c` 复制到 SDK 的 `applications/BearPi/BearPi-HM_Nano/sample/thermo_bringup/`。将 `firmware/board/` 下的 `buttons.c`、`buttons.h`、`button_debounce.c`、`button_debounce.h` 复制到该目录的 `board/` 子目录。在其上级 `sample/BUILD.gn` 的 features 中仅启用 `thermo_bringup:thermo_bringup`，移出旧 out 后在 SDK 根目录执行
 
 ```sh
 python build.py BearPi-HM_Nano
