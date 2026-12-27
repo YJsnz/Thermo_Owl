@@ -22,3 +22,10 @@ features = [ "thermo_bringup:thermo_bringup" ]
 ## 上板前的串口基线
 
 CH340 在本机枚举为 COM10。首次写入前已反复收到 `errno=0x3612` 和 `errno=0x3611`。按 SDK 的 `vendor/hisi/hi3861/hi3861/boot/loaderboot/include/hi_boot_rom.h`，两者分别表示主 Flash 引导程序完整性校验失败、备用引导程序尾部魔数或长度校验失败。仅凭这些输出不能判断 Flash 器件是否损坏，也不能证明应用启动成功。
+
+## 替换开发板后的烧录验证
+
+- 使用另一块 BearPi-HM Nano，通过 COM10、115200 波特率烧录上述完整镜像。烧录前核对 SHA-256 与构建记录一致。
+- 修正传输流程后，设备确认 ROM 握手，接收签名加载器，再确认 Flash 下载命令。YMODEM 数据传输完成后收到完成确认并发送复位命令。
+- 重启后串口连续输出 `[Thermo_Owl] heartbeat=2` 至 `[Thermo_Owl] heartbeat=15`，验证应用运行和系统延时。串口采集开始时已错过启动标识，尚未核验复位后计数归零。
+- 本次仅完成串口心跳自检。GPIO、按键、外设和长时间稳定性仍待验证。
