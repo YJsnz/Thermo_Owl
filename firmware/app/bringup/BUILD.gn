@@ -1,0 +1,7 @@
+static_library("thermo_bringup") {
+  sources = [ "bringup.c" ]
+  include_dirs = [
+    "//utils/native/lite/include",
+    "//kernel/liteos_m/components/cmsis/2.0",
+  ]
+}
