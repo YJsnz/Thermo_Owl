@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Run in Linux with the BearPi SDK and its toolchain on PATH.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-sdk="${1:?usage: build-sdk.sh /path/to/bearpi}"
+sdk="$(cd -- "${1:?usage: build-sdk.sh /path/to/bearpi}" && pwd -P)"
 sample="$sdk/applications/BearPi/BearPi-HM_Nano/sample"
 demo="$sample/thermo_oled_demo"
 backup="$(mktemp)"
