@@ -1,4 +1,5 @@
 #include "tft_spi.h"
+#include "gpio_ready.h"
 #include "wifiiot_gpio.h"
 #include "wifiiot_gpio_ex.h"
 #include "wifiiot_spi.h"
@@ -16,7 +17,7 @@ int OwlTftBusInit(void)
 {
     static int initialized;
     if (initialized) return 0;
-    if (GpioInit() != 0 ||
+    if (OwlEnsureGpio() != 0 ||
         Output(WIFI_IOT_IO_NAME_GPIO_5, WIFI_IOT_IO_FUNC_GPIO_5_GPIO, WIFI_IOT_GPIO_IDX_5, WIFI_IOT_GPIO_VALUE1) ||
         Output(WIFI_IOT_IO_NAME_GPIO_7, WIFI_IOT_IO_FUNC_GPIO_7_GPIO, WIFI_IOT_GPIO_IDX_7, WIFI_IOT_GPIO_VALUE0) ||
         Output(WIFI_IOT_IO_NAME_GPIO_8, WIFI_IOT_IO_FUNC_GPIO_8_GPIO, WIFI_IOT_GPIO_IDX_8, WIFI_IOT_GPIO_VALUE1) ||
@@ -30,7 +31,10 @@ int OwlTftBusInit(void)
     config.dataWidth = WIFI_IOT_SPI_CFG_DATA_WIDTH_E_8BIT;
     config.endian = WIFI_IOT_SPI_CFG_ENDIAN_BIG;
     config.freq = 4000000;
-    if (SpiInit(WIFI_IOT_SPI_ID_0, init, &config) != 0) return -1;
+    unsigned int result = SpiInit(WIFI_IOT_SPI_ID_0, init, &config);
+    if (result == WIFI_IOT_ERR_SPI_REINIT)
+        result = SpiSetBasicInfo(WIFI_IOT_SPI_ID_0, &config);
+    if (result != 0) return -1;
     initialized = 1;
     return 0;
 }
