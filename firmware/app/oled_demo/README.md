@@ -37,4 +37,4 @@ gcc -std=c11 -Wall -Wextra -Werror -Ifirmware/drivers tests/host/ssd1309_test.c 
 python3 tests/host/render_oled_preview.py /tmp/oled-preview.png
 ```
 
-[模拟帧预览](../../../traces/oled-simulation/preview.png)由同一绘制代码生成，颜色仅用于预览。主机测试覆盖缺测、零度、负温、时间回绕、环形覆盖和总线失败后的页重传。多级长期历史摘要、DHT11 接入及实物屏幕刷新仍待验证或实现。
+[模拟帧预览](../../../traces/oled-simulation/preview.png)由同一绘制代码生成，颜色仅用于预览。主机测试覆盖缺测、零度、负温、时间回绕、环形覆盖和总线失败后的页重传。[上板记录](../../../traces/oled-simulation/README.md)确认模拟曲线显示、持续刷新及独立供电。多级长期历史摘要和 DHT11 接入仍待完成。
