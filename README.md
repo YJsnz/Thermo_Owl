@@ -1,3 +1,5 @@
+<img src="docs/assets/branding/project-logo.png" width="480" alt="Thermo_Owl 项目总标识">
+
 # Thermo_Owl
 
 小熊派 Hi3861 环境监测与地面热场扫描课设。第一项可独立验收的功能是断开电脑后，SSD1309 仍持续绘制空气温度随时间变化的曲线。
@@ -21,3 +23,5 @@ python build.py BearPi-HM_Nano
 构建成功后使用 `out/BearPi-HM_Nano/Hi3861_wifiiot_app_allinone.bin` 完整镜像。Windows 连接板载 USB 串口，使用 HiBurn 选择镜像和对应 COM 口开始下载，按 RESET 进入下载窗口。下载会覆盖原程序。完成后以 115200 8N1 监听。实际传输遇到的握手问题见[自检说明](firmware/app/bringup/README.md)，实测范围见[串口记录](traces/board-bringup/README.md)。
 
 [开发任务与验收清单](TODO.md) · [固件](firmware/README.md) · [服务端](server/README.md) · [工作台](web/README.md) · [测试](tests/README.md)
+
+[品牌标识使用规范](docs/品牌标识使用规范.md)提供总标识与产品标识素材及使用说明。
