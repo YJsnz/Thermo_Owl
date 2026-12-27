@@ -1,7 +1,13 @@
 static_library("thermo_bringup") {
-  sources = [ "bringup.c" ]
+  sources = [
+    "bringup.c",
+    "board/buttons.c",
+    "board/button_debounce.c",
+  ]
   include_dirs = [
     "//utils/native/lite/include",
     "//kernel/liteos_m/components/cmsis/2.0",
+    "//base/iot_hardware/interfaces/kits/wifiiot_lite",
+    "board",
   ]
 }
