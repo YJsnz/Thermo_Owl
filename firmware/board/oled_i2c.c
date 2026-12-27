@@ -1,12 +1,11 @@
 #include "oled_i2c.h"
-#include "gpio_ready.h"
 #include "wifiiot_gpio.h"
 #include "wifiiot_gpio_ex.h"
 #include "wifiiot_i2c.h"
 
 int OwlOledBusInit(void)
 {
-    if (OwlEnsureGpio() != 0 ||
+    if (GpioInit() != 0 ||
         IoSetFunc(WIFI_IOT_IO_NAME_GPIO_0, WIFI_IOT_IO_FUNC_GPIO_0_I2C1_SDA) != 0 ||
         IoSetFunc(WIFI_IOT_IO_NAME_GPIO_1, WIFI_IOT_IO_FUNC_GPIO_1_I2C1_SCL) != 0) return -1;
 #if OWL_OLED_EXTERNAL_RESET

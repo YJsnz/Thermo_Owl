@@ -14,7 +14,6 @@ mkdir -p "$demo"/{app/oled_demo,board,drivers,history,render}
 cp "$root/BUILD.gn" "$demo/BUILD.gn"
 cp "$root/app/oled_demo/oled_demo.c" "$demo/app/oled_demo/"
 cp "$root/board/"oled_i2c.[ch] "$demo/board/"
-cp "$root/board/gpio_ready.h" "$demo/board/"
 cp "$root/drivers/"ssd1309.[ch] "$demo/drivers/"
 cp "$root/history/"temperature_history.[ch] "$demo/history/"
 cp "$root/render/"oled_curve.[ch] "$demo/render/"

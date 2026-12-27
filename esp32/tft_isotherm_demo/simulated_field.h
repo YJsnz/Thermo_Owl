@@ -14,8 +14,16 @@ typedef struct {
     int16_t centi_c[OWL_FIELD_ROWS][OWL_FIELD_COLS];
 } OwlSimulatedField;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Phase is a frame number. Values are synthetic, in hundredths of a degree. */
 void OwlGenerateField(OwlSimulatedField *field, uint32_t phase);
 int OwlFieldAt(const OwlSimulatedField *field, int x, int y);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
