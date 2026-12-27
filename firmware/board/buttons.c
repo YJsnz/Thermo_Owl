@@ -7,8 +7,8 @@ int OwlButtonsInit(void)
     if (GpioInit() != 0 ||
         IoSetFunc(WIFI_IOT_IO_NAME_GPIO_11, WIFI_IOT_IO_FUNC_GPIO_11_GPIO) != 0 ||
         IoSetFunc(WIFI_IOT_IO_NAME_GPIO_12, WIFI_IOT_IO_FUNC_GPIO_12_GPIO) != 0 ||
-        GpioSetDir(WIFI_IOT_IO_NAME_GPIO_11, WIFI_IOT_GPIO_DIR_IN) != 0 ||
-        GpioSetDir(WIFI_IOT_IO_NAME_GPIO_12, WIFI_IOT_GPIO_DIR_IN) != 0 ||
+        GpioSetDir(WIFI_IOT_GPIO_IDX_11, WIFI_IOT_GPIO_DIR_IN) != 0 ||
+        GpioSetDir(WIFI_IOT_GPIO_IDX_12, WIFI_IOT_GPIO_DIR_IN) != 0 ||
         IoSetPull(WIFI_IOT_IO_NAME_GPIO_11, WIFI_IOT_IO_PULL_UP) != 0 ||
         IoSetPull(WIFI_IOT_IO_NAME_GPIO_12, WIFI_IOT_IO_PULL_UP) != 0) {
         return -1;
@@ -20,8 +20,8 @@ int OwlButtonsRead(unsigned int *pressed_mask)
 {
     WifiIotGpioValue f1, f2;
     if (pressed_mask == 0 ||
-        GpioGetInputVal(WIFI_IOT_IO_NAME_GPIO_11, &f1) != 0 ||
-        GpioGetInputVal(WIFI_IOT_IO_NAME_GPIO_12, &f2) != 0) {
+        GpioGetInputVal(WIFI_IOT_GPIO_IDX_11, &f1) != 0 ||
+        GpioGetInputVal(WIFI_IOT_GPIO_IDX_12, &f2) != 0) {
         return -1;
     }
     *pressed_mask = (f1 == 0 ? OWL_BUTTON_F1 : 0u) |

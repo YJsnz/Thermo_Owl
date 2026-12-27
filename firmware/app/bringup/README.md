@@ -1,6 +1,6 @@
 # BearPi-HM Nano 串口自检
 
-仅在独立的 SDK 测试副本中使用。将本目录复制到 applications/BearPi/BearPi-HM_Nano/sample/thermo_bringup，在 sample/BUILD.gn 的 app 组件中仅保留以下功能，避免与默认示例同时运行。
+仅在独立的 SDK 测试副本中使用。将本目录的 BUILD.gn 和 bringup.c 复制到 applications/BearPi/BearPi-HM_Nano/sample/thermo_bringup。将 `firmware/board/` 中的 `buttons.c`、`buttons.h`、`button_debounce.c` 和 `button_debounce.h` 复制到该目录的 `board/` 子目录。在 sample/BUILD.gn 的 app 组件中仅保留以下功能，避免与默认示例同时运行。
 
 ```gn
 features = [ "thermo_bringup:thermo_bringup" ]
@@ -14,7 +14,7 @@ features = [ "thermo_bringup:thermo_bringup" ]
 
 ## F1/F2 输入自检
 
-当前自检同时运行按键轮询线程。将 `firmware/board/` 中的 `buttons.c`、`buttons.h`、`button_debounce.c` 和 `button_debounce.h` 复制到 SDK 中自检目录的 `board/`。GPIO 11 和 12 分别对应 F1、F2，使用上拉输入。连续三次相同采样确认状态，采样间隔约 10 ms，实际间隔受系统节拍影响。
+当前自检同时运行按键轮询线程。GPIO 11 和 12 分别对应 F1、F2，使用上拉输入。连续三次相同采样确认状态，采样间隔约 10 ms，实际间隔受系统节拍影响。
 
 主机消抖测试可在仓库根目录执行
 
