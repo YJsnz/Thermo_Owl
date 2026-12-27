@@ -1,0 +1,25 @@
+# Copied to the root of the staged SDK sample by build-sdk.sh.
+static_library("thermo_dual_demo") {
+  sources = [
+    "app/oled_demo/oled_demo.c",
+    "app/dual_demo/dual_demo.c",
+    "board/oled_i2c.c",
+    "board/tft_spi.c",
+    "drivers/ssd1309.c",
+    "drivers/st7796s.c",
+    "field/simulated_field.c",
+    "history/temperature_history.c",
+    "render/oled_curve.c",
+    "render/tft_isotherms.c",
+  ]
+  include_dirs = [
+    "//utils/native/lite/include",
+    "//kernel/liteos_m/components/cmsis/2.0",
+    "//base/iot_hardware/interfaces/kits/wifiiot_lite",
+    "board",
+    "drivers",
+    "field",
+    "history",
+    "render",
+  ]
+}
