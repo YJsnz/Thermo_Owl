@@ -5,7 +5,7 @@
 typedef struct {
     unsigned int calls, fail_at, page, column;
     uint8_t memory[OWL_SSD1309_BYTES];
-    int on;
+    int on, vcomh;
 } Bus;
 
 static int Write(void *context, const uint8_t *bytes, size_t length)
@@ -19,6 +19,9 @@ static int Write(void *context, const uint8_t *bytes, size_t length)
         bus->column += (unsigned int)(length - 1);
     } else {
         assert(bytes[0] == 0);
+        for (size_t i = 1; i + 1 < length; ++i) {
+            if (bytes[i] == 0xDB) bus->vcomh = bytes[i + 1];
+        }
         if (length == 4 && (bytes[1] & 0xF8) == 0xB0) {
             bus->page = bytes[1] & 7;
             bus->column = (bytes[2] & 15) | ((bytes[3] & 15) << 4);
@@ -35,7 +38,7 @@ int main(void)
     OwlSsd1309 display;
     uint8_t frame[OWL_SSD1309_BYTES] = {0};
     assert(OwlSsd1309Init(&display, Write, &bus) == 0);
-    assert(bus.on && display.valid_pages == 255);
+    assert(bus.on && bus.vcomh == 0x34 && display.valid_pages == 255);
     unsigned int calls = bus.calls;
     assert(OwlSsd1309Refresh(&display, frame) == 0 && bus.calls == calls);
     frame[128 + 42] = 0x80;
