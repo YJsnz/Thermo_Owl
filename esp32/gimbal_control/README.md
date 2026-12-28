@@ -25,6 +25,8 @@
 | TFT `LCD_CS` | `GPIO5` | 上电软件拉高，防止彩屏误响应 |
 | 舵机 VCC / GND | 独立 5V / GND | 与 ESP32 `GND` 共地，禁止接 ESP32 3V3 |
 
+完整接线示意图与上电前自查见 [ESP32 彩屏与双轴云台接线图](../../docs/wiring/README.md)。
+
 ## 串口标定与测试指令（115200 8N1）
 
 上电默认处于 **`UNCONFIGURED`、未授权（`armed=0`）、无 PWM** 安全状态。
