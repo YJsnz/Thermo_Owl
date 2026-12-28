@@ -32,11 +32,13 @@
 - `STATUS`：查看模式、状态、授权、PWM、`position_known`、会话与脉宽
 - `BENCH -30 30 -20 20`：加载台架参考范围（`BENCH_REF` 模式，**禁止实扫 `scan_id != 0`**）
 - `CAL <cal_id> <pan_min> <pan_max> <pan_center_us> <pan_dir> <tilt_min> <tilt_max> <tilt_center_us> <tilt_dir> VERIFIED`：加载经实物核验的标定参数（缺少末尾 `VERIFIED` 会被拒绝）
-- `ARM <session_id>`：递增会话号并重新授权（`session_id` 必须严格大于上次会话，且**不会**清除已撤销的 `scan_id`）
+- `ARM <session_id>`：递增会话号并重新授权（`session_id` 必须严格大于上次会话，且**不会**清除已撤销的 `scan_id`；运动中或 PWM 启用态切换会话会被拒绝，必须先 `STOP` 撤去 PWM）
 - `STEP pan 2.0` / `STEP tilt -2.0`：小步微调（单步限制 `|delta| <= 5.0°`），用于安全核对中心与端点
-- `MOVE <scan_id> <point_id> <seq> <pan_deg> <tilt_deg>`：执行一次同步三次轨迹运动，到位稳定后输出 `SETTLED`
+- `MOVE <session_id> <cal_id> <scan_id> <point_id> <seq> <pan_deg> <tilt_deg>`：显式携带会话与标定版本执行同步三次轨迹运动（`BENCH_REF` 模式禁止普通 `MOVE`），到位稳定后输出 `SETTLED`
 - `HB`：刷新失联看门狗心跳（默认 `5000 ms`；含 `SETTLED` 在内的所有输出启用态超时后均会撤去 PWM 并取消授权，心跳**不会**自动恢复）
 - `STOP [scan_id]`：立即撤去 PWM、取消授权并永久撤销对应扫描代次
+
+> 文本串口仅限**人工台架调试**，禁止作为自动扫描链路；正式双板联调须使用带真实会话/标定版本的二进制协议（COBS + CRC16）。
 
 ## 编译验证（不写入仓库产物）
 

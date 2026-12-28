@@ -200,6 +200,11 @@ OwlGimbalStatus OwlGimbalBeginSession(OwlGimbalController *ctrl,
 {
     if (!ctrl) return OWL_GIMBAL_ERR_INVALID_ARG;
     if (ctrl->mode == OWL_GIMBAL_MODE_UNCONFIGURED) return OWL_GIMBAL_ERR_UNCALIBRATED;
+    if (ctrl->state == OWL_GIMBAL_STATE_MOVING ||
+        ctrl->state == OWL_GIMBAL_STATE_SETTLING ||
+        ctrl->pwm_enabled) {
+        return OWL_GIMBAL_ERR_BUSY;
+    }
     if (session_id == 0 || session_id <= ctrl->active_session_id) {
         return OWL_GIMBAL_ERR_STALE_SESSION;
     }
@@ -249,6 +254,15 @@ OwlGimbalStatus OwlGimbalCommandMove(OwlGimbalController *ctrl,
     if (OwlGimbalAngleToPulse(&ctrl->cal.pan, cmd->target_pan_cdeg, &check_pan) != 0 ||
         OwlGimbalAngleToPulse(&ctrl->cal.tilt, cmd->target_tilt_cdeg, &check_tilt) != 0) {
         return OWL_GIMBAL_ERR_OUT_OF_LIMITS;
+    }
+
+    if (ctrl->mode == OWL_GIMBAL_MODE_BENCH_REF) {
+        if (Abs64((int64_t)cmd->target_pan_cdeg - (int64_t)ctrl->current_pan_cdeg) >
+                OWL_GIMBAL_BENCH_MAX_STEP_CDEG ||
+            Abs64((int64_t)cmd->target_tilt_cdeg - (int64_t)ctrl->current_tilt_cdeg) >
+                OWL_GIMBAL_BENCH_MAX_STEP_CDEG) {
+            return OWL_GIMBAL_ERR_OUT_OF_LIMITS;
+        }
     }
 
     ctrl->has_seq = 1;

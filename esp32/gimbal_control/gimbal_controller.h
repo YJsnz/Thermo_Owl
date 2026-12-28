@@ -6,6 +6,7 @@
 #define OWL_GIMBAL_HARD_MIN_US 500u
 #define OWL_GIMBAL_HARD_MAX_US 2500u
 #define OWL_GIMBAL_CANCEL_HISTORY_CAP 16u
+#define OWL_GIMBAL_BENCH_MAX_STEP_CDEG 500 /* 5.00 deg max step in BENCH_REF mode */
 
 typedef enum {
     OWL_GIMBAL_OK = 0,

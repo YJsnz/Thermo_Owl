@@ -13,6 +13,7 @@ typedef struct {
     char buf[OWL_GIMBAL_CLI_LINE_MAX + 1u];
     size_t len;
     uint8_t overflow;
+    uint8_t bad_char;
     uint32_t step_seq;
 } OwlGimbalCli;
 

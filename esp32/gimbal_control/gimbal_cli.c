@@ -119,8 +119,8 @@ static void ExecuteLine(OwlGimbalCli *cli, OwlGimbalController *ctrl,
         snprintf(reply, cap,
                  "CMDS: HELP | STATUS | BENCH pmin pmax tmin tmax | "
                  "CAL id pmin pmax pcen pdir tmin tmax tcen tdir VERIFIED | "
-                 "ARM session_id | STEP pan|tilt deg | MOVE scan pt seq pan tilt | "
-                 "STOP [scan_id] | HB");
+                 "ARM session_id | STEP pan|tilt deg | "
+                 "MOVE session cal scan pt seq pan tilt | STOP [scan_id] | HB");
         return;
     }
 
@@ -314,24 +314,30 @@ static void ExecuteLine(OwlGimbalCli *cli, OwlGimbalController *ctrl,
         return;
     }
 
-    if (strcmp(cmd, "MOVE") == 0 && argc == 6) {
-        uint32_t scan_id = 0, point_id = 0, seq = 0;
+    if (strcmp(cmd, "MOVE") == 0 && argc == 8) {
+        if (ctrl->mode == OWL_GIMBAL_MODE_BENCH_REF) {
+            snprintf(reply, cap, "ERR MOVE bench_step_only");
+            return;
+        }
+        uint32_t session_id = 0, cal_id = 0, scan_id = 0, point_id = 0, seq = 0;
         int32_t pan = 0, tilt = 0;
-        if (!ParseU32Strict(argv[1], &scan_id) ||
-            !ParseU32Strict(argv[2], &point_id) ||
-            !ParseU32Strict(argv[3], &seq) ||
-            !ParseAngleCdegStrict(argv[4], &pan) ||
-            !ParseAngleCdegStrict(argv[5], &tilt)) {
+        if (!ParseU32Strict(argv[1], &session_id) ||
+            !ParseU32Strict(argv[2], &cal_id) ||
+            !ParseU32Strict(argv[3], &scan_id) ||
+            !ParseU32Strict(argv[4], &point_id) ||
+            !ParseU32Strict(argv[5], &seq) ||
+            !ParseAngleCdegStrict(argv[6], &pan) ||
+            !ParseAngleCdegStrict(argv[7], &tilt)) {
             snprintf(reply, cap, "ERR MOVE args");
             return;
         }
         OwlGimbalMoveCmd m;
         memset(&m, 0, sizeof(m));
-        m.session_id = ctrl->active_session_id;
+        m.session_id = session_id;
+        m.cal_id = cal_id;
         m.scan_id = scan_id;
         m.point_id = point_id;
         m.seq = seq;
-        m.cal_id = ctrl->cal.cal_id;
         m.target_pan_cdeg = pan;
         m.target_tilt_cdeg = tilt;
         OwlGimbalStatus st = OwlGimbalCommandMove(ctrl, &m, now_ms);
@@ -360,6 +366,13 @@ int OwlGimbalCliFeed(OwlGimbalCli *cli, OwlGimbalController *ctrl,
     if (!cli || !ctrl || !reply_buf || reply_cap == 0) return 0;
 
     if (ch == '\r' || ch == '\n') {
+        if (cli->bad_char) {
+            cli->len = 0;
+            cli->overflow = 0;
+            cli->bad_char = 0;
+            snprintf(reply_buf, reply_cap, "ERR BAD_CHAR");
+            return 1;
+        }
         if (cli->overflow) {
             cli->len = 0;
             cli->overflow = 0;
@@ -373,7 +386,12 @@ int OwlGimbalCliFeed(OwlGimbalCli *cli, OwlGimbalController *ctrl,
         return reply_buf[0] != '\0' ? 1 : 0;
     }
 
-    if (cli->overflow) return 0;
+    if (cli->bad_char || cli->overflow) return 0;
+    unsigned char u = (unsigned char)ch;
+    if (u != '\t' && (u < 0x20u || u > 0x7Eu)) {
+        cli->bad_char = 1;
+        return 0;
+    }
     if (cli->len >= OWL_GIMBAL_CLI_LINE_MAX) {
         cli->overflow = 1;
         return 0;
