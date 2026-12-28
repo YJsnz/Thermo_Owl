@@ -92,6 +92,8 @@ static uint32_t dwell_start_ms = 0;
 static uint32_t scan_id_counter = 1;
 static uint32_t cmd_seq = 1;
 static uint32_t last_loop_ms = 0;
+static int8_t pan_dir = 1;
+static int8_t tilt_dir = 1;
 static char status_label[24] = "READY";
 static char cmd_buf[128];
 static size_t cmd_len = 0;
@@ -337,7 +339,7 @@ static void handleCommand(char *line) {
 
   uint32_t now = millis();
   if (strcmp(argv[0], "HELP") == 0) {
-    Serial.println("CMDS: HELP | STATUS | CAL_DEFAULT VERIFIED | ARM <session> | CORNERS | START | STOP | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
+    Serial.println("CMDS: HELP | STATUS | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | CORNERS | START | STOP | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
     return;
   }
   if (strcmp(argv[0], "STATUS") == 0) {
@@ -355,12 +357,12 @@ static void handleCommand(char *line) {
   if (strcmp(argv[0], "CAL_DEFAULT") == 0 && argc == 2 && strcmp(argv[1], "VERIFIED") == 0) {
     OwlGimbalCalibration cal = {};
     cal.cal_id = 1u;
-    cal.pan.min_cdeg = -4500; cal.pan.max_cdeg = 4500;
-    cal.pan.center_us = 1500; cal.pan.min_us = 900; cal.pan.max_us = 2100;
-    cal.pan.us_per_100deg = 1000; cal.pan.direction = 1;
-    cal.tilt.min_cdeg = -3500; cal.tilt.max_cdeg = 3500;
-    cal.tilt.center_us = 1500; cal.tilt.min_us = 900; cal.tilt.max_us = 2100;
-    cal.tilt.us_per_100deg = 1000; cal.tilt.direction = 1;
+    cal.pan.min_cdeg = -6000; cal.pan.max_cdeg = 6000;
+    cal.pan.center_us = 1500; cal.pan.min_us = 800; cal.pan.max_us = 2200;
+    cal.pan.us_per_100deg = 1000; cal.pan.direction = pan_dir;
+    cal.tilt.min_cdeg = -7500; cal.tilt.max_cdeg = 2000;
+    cal.tilt.center_us = 1500; cal.tilt.min_us = 650; cal.tilt.max_us = 2350;
+    cal.tilt.us_per_100deg = 1000; cal.tilt.direction = tilt_dir;
     cal.max_speed_cdeg_s = 7000;
     cal.max_accel_cdeg_s2 = 14000;
     cal.update_period_ms = 20;
@@ -372,10 +374,36 @@ static void handleCommand(char *line) {
     if (st == OWL_GIMBAL_OK) {
       OwlGroundScanBuild(&scan, &geom, &ctrl.cal, 0);
       drawFullUI();
-      Serial.println("OK CAL_DEFAULT cal_id=1 armed=0");
+      Serial.printf("OK CAL_DEFAULT cal_id=1 armed=0 pan_dir=%d tilt_dir=%d\n",
+                    (int)pan_dir, (int)tilt_dir);
     } else {
       Serial.printf("ERR CAL code=%d\n", (int)st);
     }
+    return;
+  }
+  if (strcmp(argv[0], "FLIP") == 0 && argc == 2) {
+    if (scan_active) {
+      Serial.println("ERR FLIP stop scan first");
+      return;
+    }
+    if (strcmp(argv[1], "pan") == 0) {
+      pan_dir = (int8_t)-pan_dir;
+    } else if (strcmp(argv[1], "tilt") == 0) {
+      tilt_dir = (int8_t)-tilt_dir;
+    } else {
+      Serial.println("ERR FLIP axis must be pan or tilt");
+      return;
+    }
+    if (ctrl.calibrated) {
+      OwlGimbalCalibration cal = ctrl.cal;
+      cal.pan.direction = pan_dir;
+      cal.tilt.direction = tilt_dir;
+      OwlGimbalSetCalibration(&ctrl, &cal, now);
+      applyOutputs();
+    }
+    OwlGroundScanBuild(&scan, &geom, ctrl.calibrated ? &ctrl.cal : nullptr, 0);
+    drawFullUI();
+    Serial.printf("OK FLIP pan_dir=%d tilt_dir=%d\n", (int)pan_dir, (int)tilt_dir);
     return;
   }
   if (strcmp(argv[0], "ARM") == 0 && argc == 2) {

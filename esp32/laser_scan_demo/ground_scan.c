@@ -14,7 +14,7 @@ void OwlGroundGeomDefault(OwlGroundGeom *geom)
     geom->y_near_mm = 300;
     geom->y_far_mm = 1300;
     geom->x_half_mm = 500;
-    geom->tilt_ref_cdeg = 4500; /* Servo 0 deg points 45 deg below horizontal */
+    geom->tilt_ref_cdeg = 0; /* Servo 0 deg points horizontally forward */
     geom->rows = 6;
     geom->cols = 6;
     geom->dwell_ms = 350;

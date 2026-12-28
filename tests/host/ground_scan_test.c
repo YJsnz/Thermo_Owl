@@ -11,16 +11,16 @@ static OwlGimbalCalibration MakeWideCal(int32_t pan_lim_cdeg, int32_t tilt_lim_c
     cal.pan.min_cdeg = -pan_lim_cdeg;
     cal.pan.max_cdeg = pan_lim_cdeg;
     cal.pan.center_us = 1500;
-    cal.pan.min_us = 1000;
-    cal.pan.max_us = 2000;
+    cal.pan.min_us = 500;
+    cal.pan.max_us = 2500;
     cal.pan.us_per_100deg = 800;
     cal.pan.direction = 1;
 
     cal.tilt.min_cdeg = -tilt_lim_cdeg;
     cal.tilt.max_cdeg = tilt_lim_cdeg;
     cal.tilt.center_us = 1500;
-    cal.tilt.min_us = 1000;
-    cal.tilt.max_us = 2000;
+    cal.tilt.min_us = 500;
+    cal.tilt.max_us = 2500;
     cal.tilt.us_per_100deg = 800;
     cal.tilt.direction = 1;
     return cal;
@@ -31,19 +31,20 @@ int main(void)
     OwlGroundGeom geom;
     OwlGroundGeomDefault(&geom);
 
-    /* 1. Exact inverse geometry checks. */
+    /* 1. Exact inverse geometry checks (tilt_ref = 0 deg horizontal). */
     int32_t pan = 0, tilt = 0;
     assert(OwlGroundPointToAngles(&geom, 0, 750, &pan, &tilt) == 0);
-    assert(pan == 0 && tilt == 0);
+    assert(pan == 0 && tilt == -4500);
     assert(OwlGroundPointToAngles(&geom, 500, 500, &pan, &tilt) == 0);
     assert(abs(pan - 4500) <= 2);
     assert(OwlGroundPointToAngles(&geom, -500, 500, &pan, &tilt) == 0);
     assert(abs(pan + 4500) <= 2);
     assert(OwlGroundPointToAngles(&geom, 0, 0, &pan, &tilt) != 0);
 
-    /* 2. 6x6 serpentine ordering with 36 unique points. */
+    /* 2. 6x6 serpentine ordering with 36 unique points (Pan +-60, Tilt -75..+20). */
     OwlGroundScan scan;
-    OwlGimbalCalibration wide = MakeWideCal(6500, 4500);
+    OwlGimbalCalibration wide = MakeWideCal(6000, 7500);
+    wide.tilt.max_cdeg = 2000;
     assert(OwlGroundScanBuild(&scan, &geom, &wide, 0) == 0);
     assert(scan.count == 36);
     assert(scan.reachable_count == 36 && scan.oob_count == 0);
