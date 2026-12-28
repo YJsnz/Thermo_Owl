@@ -1,0 +1,508 @@
+#include <Arduino.h>
+#include <ESP32Servo.h>
+#include <LovyanGFX.hpp>
+#include <errno.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gimbal_config.h"
+#include "gimbal_controller.h"
+#include "ground_scan.h"
+#include "panel_config.h"
+
+class OwlTft : public lgfx::LGFX_Device {
+  lgfx::Panel_ST7796 _panel;
+  lgfx::Bus_SPI _bus;
+
+public:
+  OwlTft(void) {
+    {
+      auto cfg = _bus.config();
+      cfg.spi_host = OWL_TFT_SPI_HOST;
+      cfg.spi_mode = 0;
+      cfg.freq_write = OWL_TFT_SPI_FREQ_WRITE;
+      cfg.freq_read = OWL_TFT_SPI_FREQ_READ;
+      cfg.spi_3wire = false;
+      cfg.use_lock = true;
+      cfg.dma_channel = SPI_DMA_CH_AUTO;
+      cfg.pin_sclk = OWL_TFT_PIN_SCLK;
+      cfg.pin_mosi = OWL_TFT_PIN_MOSI;
+      cfg.pin_miso = OWL_TFT_PIN_MISO;
+      cfg.pin_dc = OWL_TFT_PIN_DC;
+      _bus.config(cfg);
+      _panel.setBus(&_bus);
+    }
+    {
+      auto cfg = _panel.config();
+      cfg.pin_cs = OWL_TFT_PIN_CS;
+      cfg.pin_rst = OWL_TFT_PIN_RST;
+      cfg.pin_busy = OWL_TFT_PIN_BUSY;
+      cfg.panel_width = OWL_TFT_PANEL_WIDTH;
+      cfg.panel_height = OWL_TFT_PANEL_HEIGHT;
+      cfg.offset_x = 0;
+      cfg.offset_y = 0;
+      cfg.offset_rotation = 0;
+      cfg.readable = false;
+      cfg.invert = OWL_TFT_INVERT;
+      cfg.rgb_order = OWL_TFT_RGB_ORDER;
+      cfg.dlen_16bit = false;
+      cfg.bus_shared = false;
+      _panel.config(cfg);
+    }
+    setPanel(&_panel);
+  }
+};
+
+/* Layout (480x320 landscape) */
+static constexpr int GRID_X = 18;
+static constexpr int GRID_Y = 48;
+static constexpr int GRID_W = 240;
+static constexpr int GRID_H = 220;
+static constexpr int PANEL_X = 276;
+static constexpr int BAR_X = 18;
+static constexpr int BAR_Y = 282;
+static constexpr int BAR_W = 444;
+static constexpr int BAR_H = 22;
+
+static constexpr uint16_t COL_BG = 0x0861;      /* Dark slate */
+static constexpr uint16_t COL_PANEL = 0x10A3;   /* Card background */
+static constexpr uint16_t COL_BORDER = 0x4A69;  /* Grid line */
+static constexpr uint16_t COL_PENDING = 0x2124; /* Unscanned cell */
+static constexpr uint16_t COL_MOVING = 0xFD20;  /* Active target (amber) */
+static constexpr uint16_t COL_DONE = 0x07E0;    /* Completed (green) */
+static constexpr uint16_t COL_OOB = 0xB800;     /* Out-of-limits (red) */
+static constexpr uint16_t COL_TEXT = 0xFFFF;
+static constexpr uint16_t COL_MUTED = 0xAD55;
+
+static OwlTft tft;
+static Servo pan_servo;
+static Servo tilt_servo;
+static OwlGimbalController ctrl;
+static OwlGroundGeom geom;
+static OwlGroundScan scan;
+
+static bool tft_ready = false;
+static bool servos_attached = false;
+static bool scan_active = false;
+static bool dwelling = false;
+static uint16_t scan_idx = 0;
+static uint16_t done_count = 0;
+static uint32_t dwell_start_ms = 0;
+static uint32_t scan_id_counter = 1;
+static uint32_t cmd_seq = 1;
+static uint32_t last_loop_ms = 0;
+static char status_label[24] = "READY";
+static char cmd_buf[128];
+static size_t cmd_len = 0;
+static bool cmd_overflow = false;
+
+static void applyOutputs() {
+  if (ctrl.pwm_enabled) {
+    if (!servos_attached) {
+      pan_servo.setPeriodHertz(OWL_GIMBAL_PWM_HZ);
+      tilt_servo.setPeriodHertz(OWL_GIMBAL_PWM_HZ);
+      pan_servo.attach(OWL_GIMBAL_PIN_PAN, OWL_GIMBAL_HARD_MIN_US, OWL_GIMBAL_HARD_MAX_US);
+      tilt_servo.attach(OWL_GIMBAL_PIN_TILT, OWL_GIMBAL_HARD_MIN_US, OWL_GIMBAL_HARD_MAX_US);
+      servos_attached = true;
+    }
+    pan_servo.writeMicroseconds(ctrl.pan_us);
+    tilt_servo.writeMicroseconds(ctrl.tilt_us);
+  } else {
+#if !OWL_GIMBAL_SAFE_HOLD
+    if (servos_attached) {
+      pan_servo.detach();
+      tilt_servo.detach();
+      servos_attached = false;
+    }
+#endif
+  }
+}
+
+static uint16_t statusColor(OwlScanPointStatus st) {
+  switch (st) {
+    case OWL_SCAN_PT_MOVING: return COL_MOVING;
+    case OWL_SCAN_PT_DONE: return COL_DONE;
+    case OWL_SCAN_PT_OOB: return COL_OOB;
+    default: return COL_PENDING;
+  }
+}
+
+static void drawCell(uint8_t r, uint8_t c, uint16_t color) {
+  if (!tft_ready || geom.rows == 0 || geom.cols == 0) return;
+  int cw = GRID_W / geom.cols;
+  int ch = GRID_H / geom.rows;
+  /* Row 0 (near) is drawn at bottom; far row at top. */
+  int x = GRID_X + c * cw + 2;
+  int y = GRID_Y + (geom.rows - 1 - r) * ch + 2;
+  tft.fillRoundRect(x, y, cw - 4, ch - 4, 3, color);
+}
+
+static void drawProgressBar() {
+  if (!tft_ready) return;
+  uint16_t total = scan.reachable_count ? scan.reachable_count : 1;
+  uint16_t done = done_count > scan.reachable_count ? scan.reachable_count : done_count;
+  int fill_w = (int)((uint32_t)BAR_W * done / total);
+  tft.drawRect(BAR_X, BAR_Y, BAR_W, BAR_H, COL_BORDER);
+  if (fill_w > 2) tft.fillRect(BAR_X + 1, BAR_Y + 1, fill_w - 2, BAR_H - 2, COL_DONE);
+  if (fill_w < BAR_W - 2) {
+    tft.fillRect(BAR_X + 1 + fill_w, BAR_Y + 1, BAR_W - 2 - fill_w, BAR_H - 2, COL_PANEL);
+  }
+}
+
+static void drawInfoPanel(const OwlScanPoint *active_pt) {
+  if (!tft_ready) return;
+  tft.fillRect(PANEL_X, GRID_Y, 186, GRID_H, COL_PANEL);
+  tft.drawRect(PANEL_X, GRID_Y, 186, GRID_H, COL_BORDER);
+
+  tft.setTextSize(2);
+  tft.setTextColor(COL_TEXT, COL_PANEL);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 10);
+  tft.printf("%s", status_label);
+
+  uint16_t total = scan.reachable_count ? scan.reachable_count : 1;
+  uint32_t pct = (uint32_t)done_count * 100u / total;
+  tft.setCursor(PANEL_X + 10, GRID_Y + 40);
+  tft.printf("%u/%u (%lu%%)", (unsigned)done_count, (unsigned)scan.reachable_count, (unsigned long)pct);
+
+  tft.setTextSize(1);
+  tft.setTextColor(COL_MUTED, COL_PANEL);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 72);
+  tft.printf("OOB: %u   MODE: %s", (unsigned)scan.oob_count, scan.corners_only ? "CORNERS" : "GRID");
+
+  tft.setTextColor(COL_TEXT, COL_PANEL);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 96);
+  if (active_pt) {
+    tft.printf("X: %ld cm  Y: %ld cm", (long)(active_pt->x_mm / 10), (long)(active_pt->y_mm / 10));
+    tft.setCursor(PANEL_X + 10, GRID_Y + 114);
+    tft.printf("PT: r=%u c=%u", (unsigned)active_pt->row, (unsigned)active_pt->col);
+  } else {
+    tft.print("X: -- cm   Y: -- cm");
+    tft.setCursor(PANEL_X + 10, GRID_Y + 114);
+    tft.print("PT: idle");
+  }
+
+  tft.setCursor(PANEL_X + 10, GRID_Y + 140);
+  tft.printf("PAN : %+.1f deg (%u us)", ctrl.current_pan_cdeg / 100.0f, (unsigned)ctrl.pan_us);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 158);
+  tft.printf("TILT: %+.1f deg (%u us)", ctrl.current_tilt_cdeg / 100.0f, (unsigned)ctrl.tilt_us);
+
+  tft.setTextColor(COL_MUTED, COL_PANEL);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 184);
+  tft.printf("H=%ldcm Y=%ld..%ldcm",
+             (long)(geom.height_mm / 10),
+             (long)(geom.y_near_mm / 10),
+             (long)(geom.y_far_mm / 10));
+  tft.setCursor(PANEL_X + 10, GRID_Y + 200);
+  tft.printf("CAL=%u ARM=%u PWM=%u",
+             (unsigned)ctrl.calibrated,
+             (unsigned)ctrl.armed,
+             (unsigned)ctrl.pwm_enabled);
+}
+
+static void drawFullUI() {
+  if (!tft_ready) return;
+  tft.fillScreen(COL_BG);
+  tft.setTextSize(2);
+  tft.setTextColor(COL_TEXT, COL_BG);
+  tft.setCursor(GRID_X, 14);
+  tft.print("THERMO_OWL 1m x 1m LASER SCAN");
+
+  tft.drawRect(GRID_X - 1, GRID_Y - 1, GRID_W + 2, GRID_H + 2, COL_BORDER);
+  for (uint8_t r = 0; r < geom.rows; ++r) {
+    for (uint8_t c = 0; c < geom.cols; ++c) {
+      drawCell(r, c, COL_PENDING);
+    }
+  }
+  for (uint16_t i = 0; i < scan.count; ++i) {
+    drawCell(scan.points[i].row, scan.points[i].col, statusColor(scan.points[i].status));
+  }
+  drawInfoPanel(nullptr);
+  drawProgressBar();
+}
+
+static void finishScan(const char *label) {
+  scan_active = false;
+  dwelling = false;
+  strncpy(status_label, label, sizeof(status_label) - 1);
+  status_label[sizeof(status_label) - 1] = '\0';
+  OwlGimbalStop(&ctrl, scan_id_counter, millis());
+  applyOutputs();
+  drawInfoPanel(nullptr);
+  drawProgressBar();
+}
+
+static void dispatchNextPoint() {
+  while (scan_idx < scan.count && scan.points[scan_idx].status == OWL_SCAN_PT_OOB) {
+    ++scan_idx;
+  }
+  if (scan_idx >= scan.count) {
+    Serial.printf("SCAN_DONE done=%u oob=%u\n", (unsigned)done_count, (unsigned)scan.oob_count);
+    finishScan("DONE");
+    return;
+  }
+
+  OwlScanPoint *pt = &scan.points[scan_idx];
+  OwlGimbalMoveCmd m = {};
+  m.session_id = ctrl.active_session_id;
+  m.cal_id = ctrl.cal.cal_id;
+  m.scan_id = scan_id_counter;
+  m.point_id = (uint32_t)(scan_idx + 1u);
+  m.seq = cmd_seq++;
+  m.target_pan_cdeg = pt->pan_cdeg;
+  m.target_tilt_cdeg = pt->tilt_cdeg;
+  m.settle_ms = 200u;
+
+  OwlGimbalStatus st = OwlGimbalCommandMove(&ctrl, &m, millis());
+  applyOutputs();
+  if (st != OWL_GIMBAL_OK) {
+    Serial.printf("ERR SCAN_MOVE idx=%u code=%d\n", (unsigned)scan_idx, (int)st);
+    finishScan("ERROR");
+    return;
+  }
+
+  pt->status = OWL_SCAN_PT_MOVING;
+  drawCell(pt->row, pt->col, COL_MOVING);
+  drawInfoPanel(pt);
+}
+
+static void startScan(int corners_only) {
+  if (!ctrl.calibrated) {
+    Serial.println("ERR START requires CAL_DEFAULT VERIFIED or CAL ... VERIFIED");
+    return;
+  }
+  if (!ctrl.armed) {
+    Serial.println("ERR START requires ARM <session_id>");
+    return;
+  }
+  if (scan_active) {
+    Serial.println("ERR START already active");
+    return;
+  }
+  if (OwlGroundScanBuild(&scan, &geom, &ctrl.cal, corners_only) != 0) {
+    Serial.println("ERR SCAN_BUILD");
+    return;
+  }
+  ++scan_id_counter;
+  scan_idx = 0;
+  done_count = 0;
+  dwelling = false;
+  scan_active = true;
+  strncpy(status_label, corners_only ? "CORNERS" : "SCANNING", sizeof(status_label) - 1);
+  drawFullUI();
+  Serial.printf("OK %s total=%u reachable=%u oob=%u\n",
+                corners_only ? "CORNERS" : "START",
+                (unsigned)scan.count,
+                (unsigned)scan.reachable_count,
+                (unsigned)scan.oob_count);
+  dispatchNextPoint();
+}
+
+static bool parseU32(const char *s, uint32_t *out) {
+  if (!s || !*s) return false;
+  for (const char *p = s; *p; ++p) {
+    if (*p < '0' || *p > '9') return false;
+  }
+  errno = 0;
+  char *end = nullptr;
+  unsigned long v = strtoul(s, &end, 10);
+  if (errno != 0 || end == s || *end != '\0' || v > 0xFFFFFFFFul) return false;
+  *out = (uint32_t)v;
+  return true;
+}
+
+static bool parseFloatStrict(const char *s, float *out) {
+  if (!s || !*s) return false;
+  errno = 0;
+  char *end = nullptr;
+  double v = strtod(s, &end);
+  if (errno != 0 || end == s || *end != '\0' || !isfinite(v)) return false;
+  *out = (float)v;
+  return true;
+}
+
+static void handleCommand(char *line) {
+  char *argv[12];
+  int argc = 0;
+  char *p = line;
+  while (*p) {
+    while (*p == ' ' || *p == '\t') ++p;
+    if (!*p) break;
+    if (argc >= 12) { Serial.println("ERR TOO_MANY_ARGS"); return; }
+    argv[argc++] = p;
+    while (*p && *p != ' ' && *p != '\t') ++p;
+    if (*p) *p++ = '\0';
+  }
+  if (argc == 0) return;
+
+  uint32_t now = millis();
+  if (strcmp(argv[0], "HELP") == 0) {
+    Serial.println("CMDS: HELP | STATUS | CAL_DEFAULT VERIFIED | ARM <session> | CORNERS | START | STOP | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
+    return;
+  }
+  if (strcmp(argv[0], "STATUS") == 0) {
+    Serial.printf("STATUS cal=%u armed=%u pwm=%u scanning=%u done=%u/%u oob=%u pan=%+.1f tilt=%+.1f\n",
+                  (unsigned)ctrl.calibrated, (unsigned)ctrl.armed, (unsigned)ctrl.pwm_enabled,
+                  (unsigned)scan_active, (unsigned)done_count, (unsigned)scan.reachable_count,
+                  (unsigned)scan.oob_count, ctrl.current_pan_cdeg / 100.0f, ctrl.current_tilt_cdeg / 100.0f);
+    return;
+  }
+  if (strcmp(argv[0], "STOP") == 0) {
+    finishScan("STOPPED");
+    Serial.println("OK STOP pwm=0 armed=0");
+    return;
+  }
+  if (strcmp(argv[0], "CAL_DEFAULT") == 0 && argc == 2 && strcmp(argv[1], "VERIFIED") == 0) {
+    OwlGimbalCalibration cal = {};
+    cal.cal_id = 1u;
+    cal.pan.min_cdeg = -4500; cal.pan.max_cdeg = 4500;
+    cal.pan.center_us = 1500; cal.pan.min_us = 900; cal.pan.max_us = 2100;
+    cal.pan.us_per_100deg = 1000; cal.pan.direction = 1;
+    cal.tilt.min_cdeg = -3500; cal.tilt.max_cdeg = 3500;
+    cal.tilt.center_us = 1500; cal.tilt.min_us = 900; cal.tilt.max_us = 2100;
+    cal.tilt.us_per_100deg = 1000; cal.tilt.direction = 1;
+    cal.max_speed_cdeg_s = 7000;
+    cal.max_accel_cdeg_s2 = 14000;
+    cal.update_period_ms = 20;
+    cal.default_settle_ms = 200;
+    cal.watchdog_timeout_ms = 0; /* Standalone laser demo; STOP always cancels immediately. */
+    cal.clearance_verified = 1;
+    OwlGimbalStatus st = OwlGimbalSetCalibration(&ctrl, &cal, now);
+    applyOutputs();
+    if (st == OWL_GIMBAL_OK) {
+      OwlGroundScanBuild(&scan, &geom, &ctrl.cal, 0);
+      drawFullUI();
+      Serial.println("OK CAL_DEFAULT cal_id=1 armed=0");
+    } else {
+      Serial.printf("ERR CAL code=%d\n", (int)st);
+    }
+    return;
+  }
+  if (strcmp(argv[0], "ARM") == 0 && argc == 2) {
+    uint32_t sid = 0;
+    if (!parseU32(argv[1], &sid)) { Serial.println("ERR ARM session"); return; }
+    OwlGimbalStatus st = OwlGimbalBeginSession(&ctrl, sid, now);
+    if (st == OWL_GIMBAL_OK) {
+      cmd_seq = 1;
+      drawInfoPanel(nullptr);
+      Serial.printf("OK ARM session=%lu\n", (unsigned long)sid);
+    } else {
+      Serial.printf("ERR ARM code=%d\n", (int)st);
+    }
+    return;
+  }
+  if (strcmp(argv[0], "GEOM") == 0 && argc == 8) {
+    float h = 0, y0 = 0, y1 = 0, xh = 0, tref = 0;
+    uint32_t r = 0, c = 0;
+    if (!parseFloatStrict(argv[1], &h) || !parseFloatStrict(argv[2], &y0) ||
+        !parseFloatStrict(argv[3], &y1) || !parseFloatStrict(argv[4], &xh) ||
+        !parseFloatStrict(argv[5], &tref) || !parseU32(argv[6], &r) || !parseU32(argv[7], &c)) {
+      Serial.println("ERR GEOM args");
+      return;
+    }
+    OwlGroundGeom ng = geom;
+    ng.height_mm = (int32_t)lroundf(h * 10.0f);
+    ng.y_near_mm = (int32_t)lroundf(y0 * 10.0f);
+    ng.y_far_mm = (int32_t)lroundf(y1 * 10.0f);
+    ng.x_half_mm = (int32_t)lroundf(xh * 10.0f);
+    ng.tilt_ref_cdeg = (int32_t)lroundf(tref * 100.0f);
+    ng.rows = (uint8_t)r;
+    ng.cols = (uint8_t)c;
+    OwlGroundScan tmp_scan;
+    if (OwlGroundScanBuild(&tmp_scan, &ng, ctrl.calibrated ? &ctrl.cal : nullptr, 0) != 0) {
+      Serial.println("ERR GEOM invalid");
+      return;
+    }
+    geom = ng;
+    scan = tmp_scan;
+    drawFullUI();
+    Serial.printf("OK GEOM H=%.1fcm Y=%.1f..%.1fcm %ux%u reachable=%u oob=%u\n",
+                  h, y0, y1, (unsigned)r, (unsigned)c,
+                  (unsigned)scan.reachable_count, (unsigned)scan.oob_count);
+    return;
+  }
+  if (strcmp(argv[0], "CORNERS") == 0 && argc == 1) {
+    startScan(1);
+    return;
+  }
+  if (strcmp(argv[0], "START") == 0 && argc == 1) {
+    startScan(0);
+    return;
+  }
+
+  Serial.println("ERR UNKNOWN");
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(OWL_TFT_PIN_CS, OUTPUT);
+  digitalWrite(OWL_TFT_PIN_CS, HIGH);
+
+  ESP32PWM::allocateTimer(0);
+  ESP32PWM::allocateTimer(1);
+
+  OwlGimbalInit(&ctrl, millis());
+  OwlGroundGeomDefault(&geom);
+  OwlGroundScanBuild(&scan, &geom, nullptr, 0);
+
+  tft_ready = tft.init();
+  if (tft_ready) {
+    tft.setRotation(OWL_TFT_ROTATION);
+    drawFullUI();
+  }
+  last_loop_ms = millis();
+  Serial.println("[Thermo_Owl] 1m x 1m laser scan demo ready (disarmed, PWM disabled)");
+  Serial.println("Use: CAL_DEFAULT VERIFIED -> ARM 1 -> CORNERS / START / STOP");
+}
+
+void loop() {
+  size_t budget = OWL_SERIAL_BUDGET_BYTES;
+  while (budget > 0 && Serial.available() > 0) {
+    char c = (char)Serial.read();
+    --budget;
+    if (c == '\r' || c == '\n') {
+      if (cmd_overflow) {
+        cmd_len = 0;
+        cmd_overflow = false;
+        Serial.println("ERR OVERFLOW");
+      } else if (cmd_len > 0) {
+        cmd_buf[cmd_len] = '\0';
+        cmd_len = 0;
+        handleCommand(cmd_buf);
+      }
+    } else if (!cmd_overflow) {
+      if (cmd_len + 1 >= sizeof(cmd_buf)) cmd_overflow = true;
+      else cmd_buf[cmd_len++] = c;
+    }
+  }
+
+  uint32_t now = millis();
+  if ((uint32_t)(now - last_loop_ms) >= 20u) {
+    last_loop_ms = now;
+    OwlGimbalSettled settled = {};
+    int did_settle = OwlGimbalTick(&ctrl, now, &settled);
+    applyOutputs();
+
+    if (scan_active && did_settle) {
+      OwlScanPoint *pt = &scan.points[scan_idx];
+      pt->status = OWL_SCAN_PT_DONE;
+      ++done_count;
+      drawCell(pt->row, pt->col, COL_DONE);
+      drawInfoPanel(pt);
+      drawProgressBar();
+      Serial.printf("PT_DONE %u/%u r=%u c=%u x=%ldcm y=%ldcm pan=%+.1f tilt=%+.1f\n",
+                    (unsigned)done_count, (unsigned)scan.reachable_count,
+                    (unsigned)pt->row, (unsigned)pt->col,
+                    (long)(pt->x_mm / 10), (long)(pt->y_mm / 10),
+                    pt->pan_cdeg / 100.0f, pt->tilt_cdeg / 100.0f);
+      dwelling = true;
+      dwell_start_ms = now;
+    } else if (scan_active && dwelling) {
+      if ((uint32_t)(now - dwell_start_ms) >= geom.dwell_ms) {
+        dwelling = false;
+        ++scan_idx;
+        dispatchNextPoint();
+      }
+    }
+  }
+}
