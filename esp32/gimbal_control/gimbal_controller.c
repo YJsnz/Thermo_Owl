@@ -15,6 +15,36 @@ static uint16_t ClampU16(uint16_t v, uint16_t lo, uint16_t hi)
     return v;
 }
 
+static int IsScanCancelled(const OwlGimbalController *ctrl, uint32_t scan_id)
+{
+    if (scan_id == 0) return 0;
+    if (scan_id <= ctrl->cancelled_scan_floor) return 1;
+    for (uint8_t i = 0; i < ctrl->cancelled_count; ++i) {
+        if (ctrl->cancelled_scans[i] == scan_id) return 1;
+    }
+    return 0;
+}
+
+static void RecordCancelledScan(OwlGimbalController *ctrl, uint32_t scan_id)
+{
+    if (scan_id == 0 || IsScanCancelled(ctrl, scan_id)) return;
+    if (ctrl->cancelled_count < OWL_GIMBAL_CANCEL_HISTORY_CAP) {
+        ctrl->cancelled_scans[ctrl->cancelled_count++] = scan_id;
+        return;
+    }
+    /* History full: evict the smallest entry into cancelled_scan_floor so older scans stay blocked. */
+    uint8_t min_idx = 0;
+    for (uint8_t i = 1; i < ctrl->cancelled_count; ++i) {
+        if (ctrl->cancelled_scans[i] < ctrl->cancelled_scans[min_idx]) {
+            min_idx = i;
+        }
+    }
+    if (ctrl->cancelled_scans[min_idx] > ctrl->cancelled_scan_floor) {
+        ctrl->cancelled_scan_floor = ctrl->cancelled_scans[min_idx];
+    }
+    ctrl->cancelled_scans[min_idx] = scan_id;
+}
+
 int OwlGimbalAngleToPulse(const OwlAxisCalibration *axis, int32_t cdeg,
                           uint16_t *out_us)
 {
@@ -47,6 +77,16 @@ static int ValidateAxis(const OwlAxisCalibration *axis)
     if (axis->us_per_100deg == 0) return 0;
     if (OwlGimbalAngleToPulse(axis, axis->min_cdeg, &dummy) != 0) return 0;
     if (OwlGimbalAngleToPulse(axis, axis->max_cdeg, &dummy) != 0) return 0;
+    return 1;
+}
+
+static int ValidateCalibration(const OwlGimbalCalibration *cal)
+{
+    if (!cal) return 0;
+    if (cal->cal_id == 0) return 0;
+    if (cal->max_speed_cdeg_s == 0 || cal->max_accel_cdeg_s2 == 0) return 0;
+    if (cal->update_period_ms == 0) return 0;
+    if (!ValidateAxis(&cal->pan) || !ValidateAxis(&cal->tilt)) return 0;
     return 1;
 }
 
@@ -91,30 +131,18 @@ static void UpdateOutputs(OwlGimbalController *ctrl)
     }
 }
 
-void OwlGimbalInit(OwlGimbalController *ctrl, uint32_t now_ms)
+static void ApplyConfigCommon(OwlGimbalController *ctrl,
+                              const OwlGimbalCalibration *cal,
+                              OwlGimbalMode mode,
+                              uint32_t now_ms)
 {
-    if (!ctrl) return;
-    memset(ctrl, 0, sizeof(*ctrl));
-    ctrl->state = OWL_GIMBAL_STATE_IDLE;
-    ctrl->calibrated = 0;
-    ctrl->pwm_enabled = 0;
-    ctrl->last_tick_ms = now_ms;
-    ctrl->last_heartbeat_ms = now_ms;
-}
-
-OwlGimbalStatus OwlGimbalSetCalibration(OwlGimbalController *ctrl,
-                                        const OwlGimbalCalibration *cal,
-                                        uint32_t now_ms)
-{
-    if (!ctrl || !cal) return OWL_GIMBAL_ERR_INVALID_ARG;
-    if (cal->cal_id == 0) return OWL_GIMBAL_ERR_INVALID_ARG;
-    if (cal->max_speed_cdeg_s == 0 || cal->max_accel_cdeg_s2 == 0) return OWL_GIMBAL_ERR_INVALID_ARG;
-    if (cal->update_period_ms == 0) return OWL_GIMBAL_ERR_INVALID_ARG;
-    if (!ValidateAxis(&cal->pan) || !ValidateAxis(&cal->tilt)) return OWL_GIMBAL_ERR_INVALID_ARG;
-
     ctrl->cal = *cal;
-    ctrl->calibrated = 1;
-    ctrl->pwm_enabled = 0; /* Require an explicit MOVE command to energize PWM. */
+    ctrl->mode = mode;
+    ctrl->calibrated = (uint8_t)(mode == OWL_GIMBAL_MODE_CALIBRATED);
+    ctrl->armed = 0;
+    ctrl->pwm_enabled = 0;
+    /* Without an encoder, physical position is unknown until powered and commanded. */
+    ctrl->position_known = 0;
     ctrl->state = OWL_GIMBAL_STATE_IDLE;
     ctrl->active_scan_id = 0;
     ctrl->active_point_id = 0;
@@ -134,6 +162,57 @@ OwlGimbalStatus OwlGimbalSetCalibration(OwlGimbalController *ctrl,
     ctrl->last_tick_ms = now_ms;
     ctrl->last_heartbeat_ms = now_ms;
     UpdateOutputs(ctrl);
+}
+
+void OwlGimbalInit(OwlGimbalController *ctrl, uint32_t now_ms)
+{
+    if (!ctrl) return;
+    memset(ctrl, 0, sizeof(*ctrl));
+    ctrl->mode = OWL_GIMBAL_MODE_UNCONFIGURED;
+    ctrl->state = OWL_GIMBAL_STATE_IDLE;
+    ctrl->last_tick_ms = now_ms;
+    ctrl->last_heartbeat_ms = now_ms;
+}
+
+OwlGimbalStatus OwlGimbalSetBenchConfig(OwlGimbalController *ctrl,
+                                        const OwlGimbalCalibration *ref,
+                                        uint32_t now_ms)
+{
+    if (!ctrl || !ValidateCalibration(ref)) return OWL_GIMBAL_ERR_INVALID_ARG;
+    ApplyConfigCommon(ctrl, ref, OWL_GIMBAL_MODE_BENCH_REF, now_ms);
+    return OWL_GIMBAL_OK;
+}
+
+OwlGimbalStatus OwlGimbalSetCalibration(OwlGimbalController *ctrl,
+                                        const OwlGimbalCalibration *cal,
+                                        uint32_t now_ms)
+{
+    if (!ctrl || !ValidateCalibration(cal) || !cal->clearance_verified) {
+        return OWL_GIMBAL_ERR_INVALID_ARG;
+    }
+    ApplyConfigCommon(ctrl, cal, OWL_GIMBAL_MODE_CALIBRATED, now_ms);
+    return OWL_GIMBAL_OK;
+}
+
+OwlGimbalStatus OwlGimbalBeginSession(OwlGimbalController *ctrl,
+                                      uint32_t session_id,
+                                      uint32_t now_ms)
+{
+    if (!ctrl) return OWL_GIMBAL_ERR_INVALID_ARG;
+    if (ctrl->mode == OWL_GIMBAL_MODE_UNCONFIGURED) return OWL_GIMBAL_ERR_UNCALIBRATED;
+    if (session_id == 0 || session_id <= ctrl->active_session_id) {
+        return OWL_GIMBAL_ERR_STALE_SESSION;
+    }
+    ctrl->active_session_id = session_id;
+    ctrl->has_seq = 0;
+    ctrl->max_seq = 0;
+    ctrl->armed = 1;
+    ctrl->state = OWL_GIMBAL_STATE_IDLE;
+    ctrl->active_scan_id = 0;
+    ctrl->active_point_id = 0;
+    ctrl->active_seq = 0;
+    ctrl->last_heartbeat_ms = now_ms;
+    ctrl->last_tick_ms = now_ms;
     return OWL_GIMBAL_OK;
 }
 
@@ -143,21 +222,22 @@ OwlGimbalStatus OwlGimbalCommandMove(OwlGimbalController *ctrl,
 {
     uint16_t check_pan = 0, check_tilt = 0;
     if (!ctrl || !cmd) return OWL_GIMBAL_ERR_INVALID_ARG;
-    if (!ctrl->calibrated) return OWL_GIMBAL_ERR_UNCALIBRATED;
+    if (ctrl->mode == OWL_GIMBAL_MODE_UNCONFIGURED) return OWL_GIMBAL_ERR_UNCALIBRATED;
+    if (cmd->scan_id != 0 && ctrl->mode != OWL_GIMBAL_MODE_CALIBRATED) {
+        return OWL_GIMBAL_ERR_UNCALIBRATED;
+    }
+    if (!ctrl->armed) return OWL_GIMBAL_ERR_NOT_ARMED;
+    if (cmd->session_id != ctrl->active_session_id) return OWL_GIMBAL_ERR_STALE_SESSION;
 
-    if (ctrl->has_last_cmd &&
-        cmd->session_id == ctrl->last_session_id &&
-        cmd->seq == ctrl->last_seq) {
+    if (ctrl->has_seq && cmd->seq <= ctrl->max_seq) {
         return OWL_GIMBAL_ERR_DUPLICATE;
     }
 
-    if (ctrl->has_cancelled_scan &&
-        cmd->scan_id != 0 &&
-        cmd->scan_id == ctrl->cancelled_scan_id) {
+    if (cmd->scan_id != 0 && IsScanCancelled(ctrl, cmd->scan_id)) {
         return OWL_GIMBAL_ERR_CANCELLED;
     }
 
-    if (cmd->cal_id != ctrl->cal.cal_id) {
+    if (ctrl->mode == OWL_GIMBAL_MODE_CALIBRATED && cmd->cal_id != ctrl->cal.cal_id) {
         return OWL_GIMBAL_ERR_CAL_MISMATCH;
     }
 
@@ -171,9 +251,8 @@ OwlGimbalStatus OwlGimbalCommandMove(OwlGimbalController *ctrl,
         return OWL_GIMBAL_ERR_OUT_OF_LIMITS;
     }
 
-    ctrl->has_last_cmd = 1;
-    ctrl->last_session_id = cmd->session_id;
-    ctrl->last_seq = cmd->seq;
+    ctrl->has_seq = 1;
+    ctrl->max_seq = cmd->seq;
 
     ctrl->active_scan_id = cmd->scan_id;
     ctrl->active_point_id = cmd->point_id;
@@ -209,14 +288,18 @@ OwlGimbalStatus OwlGimbalCommandMove(OwlGimbalController *ctrl,
 int OwlGimbalTick(OwlGimbalController *ctrl, uint32_t now_ms,
                   OwlGimbalSettled *out_settled)
 {
-    if (!ctrl || !ctrl->calibrated) return 0;
+    if (!ctrl || ctrl->mode == OWL_GIMBAL_MODE_UNCONFIGURED) return 0;
 
-    if (ctrl->cal.watchdog_timeout_ms > 0 &&
-        (ctrl->state == OWL_GIMBAL_STATE_MOVING ||
-         ctrl->state == OWL_GIMBAL_STATE_SETTLING)) {
+    /* Enforce watchdog timeout across ALL states where PWM output is active (including SETTLED). */
+    if (ctrl->cal.watchdog_timeout_ms > 0 && ctrl->pwm_enabled) {
         if ((uint32_t)(now_ms - ctrl->last_heartbeat_ms) >= ctrl->cal.watchdog_timeout_ms) {
+            if (ctrl->active_scan_id != 0) {
+                RecordCancelledScan(ctrl, ctrl->active_scan_id);
+            }
             ctrl->state = OWL_GIMBAL_STATE_FAULT_TIMEOUT;
             ctrl->pwm_enabled = 0;
+            ctrl->armed = 0;
+            ctrl->position_known = 0;
             ctrl->active_scan_id = 0;
             ctrl->active_point_id = 0;
             ctrl->active_seq = 0;
@@ -263,6 +346,7 @@ int OwlGimbalTick(OwlGimbalController *ctrl, uint32_t now_ms,
     } else if (ctrl->state == OWL_GIMBAL_STATE_SETTLING) {
         if ((uint32_t)(now_ms - ctrl->settle_start_ms) >= ctrl->settle_duration_ms) {
             ctrl->state = OWL_GIMBAL_STATE_SETTLED;
+            ctrl->position_known = 1;
             if (out_settled) {
                 out_settled->scan_id = ctrl->active_scan_id;
                 out_settled->point_id = ctrl->active_point_id;
@@ -283,15 +367,13 @@ int OwlGimbalTick(OwlGimbalController *ctrl, uint32_t now_ms,
 void OwlGimbalStop(OwlGimbalController *ctrl, uint32_t scan_id, uint32_t now_ms)
 {
     if (!ctrl) return;
+    if (scan_id != 0) RecordCancelledScan(ctrl, scan_id);
+    if (ctrl->active_scan_id != 0) RecordCancelledScan(ctrl, ctrl->active_scan_id);
+
     ctrl->state = OWL_GIMBAL_STATE_STOPPED;
     ctrl->pwm_enabled = 0;
-    if (scan_id != 0) {
-        ctrl->has_cancelled_scan = 1;
-        ctrl->cancelled_scan_id = scan_id;
-    } else if (ctrl->active_scan_id != 0) {
-        ctrl->has_cancelled_scan = 1;
-        ctrl->cancelled_scan_id = ctrl->active_scan_id;
-    }
+    ctrl->armed = 0;
+    ctrl->position_known = 0;
     ctrl->active_scan_id = 0;
     ctrl->active_point_id = 0;
     ctrl->active_seq = 0;
@@ -302,6 +384,6 @@ void OwlGimbalStop(OwlGimbalController *ctrl, uint32_t scan_id, uint32_t now_ms)
 void OwlGimbalHeartbeat(OwlGimbalController *ctrl, uint32_t now_ms)
 {
     if (!ctrl) return;
-    /* Never auto-resume after STOP or watchdog fault. */
+    /* Never auto-arm or auto-resume after STOP or watchdog fault. */
     ctrl->last_heartbeat_ms = now_ms;
 }

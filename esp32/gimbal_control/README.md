@@ -2,11 +2,14 @@
 
 本目录实现 ESP32 侧的双轴 SG90 云台控制工程：
 
-- `gimbal_controller.{h,c}`：与硬件无关的纯 C 控制器，包含角度/脉宽双向校验与硬护栏（`500~2500 us`）、未标定禁动、`cal_id` 匹配、单点在途保护、同会话序号去重、双轴同步三次曲线轨迹、长延迟重规划、`STOP` 撤销代次与失联看门狗。
+- `gimbal_controller.{h,c}`：与硬件无关的纯 C 控制器，区分 `UNCONFIGURED` / `BENCH_REF` / `CALIBRATED` 三种模式；包含角度/脉宽双向校验与硬护栏（`500~2500 us`）、`cal_id` 匹配、单点在途保护、严格单调会话与序号防重放、多代次 `STOP` 永久撤销（满 16 条抬升 `cancelled_scan_floor`）、所有 PWM 启用态（含 `SETTLED`）统一失联看门狗、撤脉冲后清除 `position_known` 与 `armed` 标志、双轴同步三次轨迹及长延迟重规划。
+- `gimbal_cli.{h,c}`：严格串口命令解析器（整行校验、拒绝非数字/尾随字符/`nan`/`inf`/超长截断前缀、限制单次循环处理预算为 `64` 字节）。
 - `gimbal_config.h`：引脚（Pan=`GPIO13`、Tilt=`GPIO14`、TFT `CS=GPIO5` 上电拉高）、PWM 频率（`50 Hz`）与安全策略宏（默认 `OWL_GIMBAL_SAFE_HOLD=0`，安全态撤去 PWM 释放力矩）。
 - `gimbal_control.ino`：基于 `ESP32Servo 3.2.1` 的串口标定与单点运动演示入口（`115200 8N1`）。
 
-> 安全提醒：**必须使用独立 5V 稳压电源给两路 SG90 供电**（按堵转电流核算容量），并与 ESP32 共地；严禁将外部 5V 正极与 USB 电源正极直接并联，也严禁在未确认机械间隙前执行全量程扫动。
+> 安全提醒：
+> - **必须使用独立 5V 稳压电源给两路 SG90 供电**（按堵转电流核算容量），并与 ESP32 共地；严禁将外部 5V 正极与 USB 电源正极直接并联。
+> - **位置不确定性**：SG90 无编码器，上电、`STOP`、失联超时撤去 PWM 释放力矩后，物理轴可能被外力或重力带动，因此 `position_known` 会清零；重新授权（`ARM`）后需先确认机械间隙无干涉。
 
 ## 开发环境
 
@@ -24,14 +27,16 @@
 
 ## 串口标定与测试指令（115200 8N1）
 
-上电默认处于 **未标定、无 PWM** 安全状态，所有 `MOVE`/`STEP` 都会被拒绝。
+上电默认处于 **`UNCONFIGURED`、未授权（`armed=0`）、无 PWM** 安全状态。
 
-- `STATUS`：查看状态、标定版本、当前指令角度与脉宽
-- `CAL 1 -30 30 -20 20`：下发标定包（`cal_id` 与两轴软限位角度）
+- `STATUS`：查看模式、状态、授权、PWM、`position_known`、会话与脉宽
+- `BENCH -30 30 -20 20`：加载台架参考范围（`BENCH_REF` 模式，**禁止实扫 `scan_id != 0`**）
+- `CAL <cal_id> <pan_min> <pan_max> <pan_center_us> <pan_dir> <tilt_min> <tilt_max> <tilt_center_us> <tilt_dir> VERIFIED`：加载经实物核验的标定参数（缺少末尾 `VERIFIED` 会被拒绝）
+- `ARM <session_id>`：递增会话号并重新授权（`session_id` 必须严格大于上次会话，且**不会**清除已撤销的 `scan_id`）
 - `STEP pan 2.0` / `STEP tilt -2.0`：小步微调（单步限制 `|delta| <= 5.0°`），用于安全核对中心与端点
-- `MOVE 10 1 1 15 -10`：执行一次同步三次轨迹运动，到位稳定后输出 `SETTLED`
-- `HB`：刷新失联看门狗心跳（默认超时 `5000 ms`，超时后自动撤去 PWM，心跳**不会**自动恢复运动）
-- `STOP 10`：立即撤去 PWM 并撤销扫描代次 `10`（拒绝该代次的迟到 `MOVE`）
+- `MOVE <scan_id> <point_id> <seq> <pan_deg> <tilt_deg>`：执行一次同步三次轨迹运动，到位稳定后输出 `SETTLED`
+- `HB`：刷新失联看门狗心跳（默认 `5000 ms`；含 `SETTLED` 在内的所有输出启用态超时后均会撤去 PWM 并取消授权，心跳**不会**自动恢复）
+- `STOP [scan_id]`：立即撤去 PWM、取消授权并永久撤销对应扫描代次
 
 ## 编译验证（不写入仓库产物）
 
@@ -47,6 +52,6 @@
 ## 主机测试
 
 ```powershell
-gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/gimbal_control tests/host/gimbal_controller_test.c esp32/gimbal_control/gimbal_controller.c -lm -o "$env:TEMP\gimbal_controller_test.exe"
+gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/gimbal_control tests/host/gimbal_controller_test.c esp32/gimbal_control/gimbal_controller.c esp32/gimbal_control/gimbal_cli.c -lm -o "$env:TEMP\gimbal_controller_test.exe"
 & "$env:TEMP\gimbal_controller_test.exe"
 ```

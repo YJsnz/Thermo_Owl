@@ -5,6 +5,7 @@
 
 #define OWL_GIMBAL_HARD_MIN_US 500u
 #define OWL_GIMBAL_HARD_MAX_US 2500u
+#define OWL_GIMBAL_CANCEL_HISTORY_CAP 16u
 
 typedef enum {
     OWL_GIMBAL_OK = 0,
@@ -15,7 +16,15 @@ typedef enum {
     OWL_GIMBAL_ERR_BUSY = -5,
     OWL_GIMBAL_ERR_DUPLICATE = -6,
     OWL_GIMBAL_ERR_CANCELLED = -7,
+    OWL_GIMBAL_ERR_NOT_ARMED = -8,
+    OWL_GIMBAL_ERR_STALE_SESSION = -9,
 } OwlGimbalStatus;
+
+typedef enum {
+    OWL_GIMBAL_MODE_UNCONFIGURED = 0,
+    OWL_GIMBAL_MODE_BENCH_REF = 1,   /* Reference limits only; real scans (scan_id != 0) rejected. */
+    OWL_GIMBAL_MODE_CALIBRATED = 2,  /* Physically calibrated with verified clearance. */
+} OwlGimbalMode;
 
 typedef enum {
     OWL_GIMBAL_STATE_IDLE = 0,
@@ -45,6 +54,7 @@ typedef struct {
     uint32_t update_period_ms;
     uint32_t default_settle_ms;
     uint32_t watchdog_timeout_ms; /* 0 disables watchdog */
+    uint8_t clearance_verified;   /* Must be 1 for OWL_GIMBAL_MODE_CALIBRATED */
 } OwlGimbalCalibration;
 
 typedef struct {
@@ -68,20 +78,25 @@ typedef struct {
 } OwlGimbalSettled;
 
 typedef struct {
+    OwlGimbalMode mode;
     OwlGimbalState state;
-    uint8_t calibrated;
+    uint8_t calibrated;     /* 1 only in OWL_GIMBAL_MODE_CALIBRATED */
+    uint8_t armed;          /* Cleared on boot, STOP, and watchdog timeout */
     uint8_t pwm_enabled;
-    uint8_t has_last_cmd;
-    uint8_t has_cancelled_scan;
+    uint8_t position_known; /* 0 after boot or torque release (no encoder) */
+    uint8_t has_seq;
 
     OwlGimbalCalibration cal;
 
-    uint32_t last_session_id;
-    uint32_t last_seq;
+    uint32_t active_session_id;
+    uint32_t max_seq;
     uint32_t active_scan_id;
     uint32_t active_point_id;
     uint32_t active_seq;
-    uint32_t cancelled_scan_id;
+
+    uint32_t cancelled_scans[OWL_GIMBAL_CANCEL_HISTORY_CAP];
+    uint8_t cancelled_count;
+    uint32_t cancelled_scan_floor; /* Any scan_id <= floor is permanently cancelled */
 
     int32_t start_pan_cdeg;
     int32_t start_tilt_cdeg;
@@ -106,9 +121,18 @@ extern "C" {
 #endif
 
 void OwlGimbalInit(OwlGimbalController *ctrl, uint32_t now_ms);
+/* Reference limits for bench stepping only; keeps real scans (scan_id != 0) disabled. */
+OwlGimbalStatus OwlGimbalSetBenchConfig(OwlGimbalController *ctrl,
+                                        const OwlGimbalCalibration *ref,
+                                        uint32_t now_ms);
+/* Requires clearance_verified == 1. Disarms and keeps PWM off until BeginSession + MOVE. */
 OwlGimbalStatus OwlGimbalSetCalibration(OwlGimbalController *ctrl,
                                         const OwlGimbalCalibration *cal,
                                         uint32_t now_ms);
+/* Strictly increases active_session_id and arms the controller without clearing cancelled scans. */
+OwlGimbalStatus OwlGimbalBeginSession(OwlGimbalController *ctrl,
+                                      uint32_t session_id,
+                                      uint32_t now_ms);
 OwlGimbalStatus OwlGimbalCommandMove(OwlGimbalController *ctrl,
                                      const OwlGimbalMoveCmd *cmd,
                                      uint32_t now_ms);
