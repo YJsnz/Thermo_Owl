@@ -66,6 +66,7 @@ gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/tft_isotherm_demo tests/host/tft_
 & "$env:TEMP\tft_isotherms_test.exe"
 gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/tft_isotherm_demo tests/host/field_grid_test.c esp32/tft_isotherm_demo/field_grid.c esp32/tft_isotherm_demo/tft_isotherms.c -o "$env:TEMP\field_grid_test.exe"
 & "$env:TEMP\field_grid_test.exe"
+python tests/host/run_tft_loop.py
 python tests/host/render_tft_preview.py "$env:TEMP\tft-preview.png"
 ```
 
