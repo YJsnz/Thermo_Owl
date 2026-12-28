@@ -15,8 +15,9 @@
 3. `FLIP pan` / `FLIP tilt`：若实测水平或俯仰运动方向相反，可原地翻转方向（仅扫描停止时允许）
 4. `CORNERS`：先走 5 点（近左 → 近右 → 远右 → 远左 → 中心），用激光光斑校准地面 1m×1m 方框
 5. `START`：启动 6×6 蛇形扫描，完成后自动撤去 PWM 释放力矩
-6. `STOP`：随时急停，立即撤去 PWM 并取消当前扫描
-7. `GEOM <H_cm> <y_near_cm> <y_far_cm> <x_half_cm> <tilt_ref_deg> <rows> <cols>`：按实测高度与范围调整几何
+6. `SQUARE [laps]`：启动 **去抖动平滑画正方形终极演示**（`laps=1..5`，默认 `1`），采用余弦 S 曲线速度规划 + 地面透视逆解 + `EMA=0.35` 低通滤波 + `2 us` 死区滞回 + 四角锁定停留，彩屏实时绘制绿色轨迹与激光光点
+7. `STOP`：随时急停，立即撤去 PWM 并取消当前扫描
+8. `GEOM <H_cm> <y_near_cm> <y_far_cm> <x_half_cm> <tilt_ref_deg> <rows> <cols>`：按实测高度与范围调整几何
 
 ## 编译与主机测试
 

@@ -1,0 +1,252 @@
+#include "square_smooth.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+void OwlSquareConfigDefault(OwlSquareConfig *cfg)
+{
+    if (!cfg) return;
+    cfg->approach_ms = 1200u;
+    cfg->edge_ms = 2200u;
+    cfg->dwell_ms = 450u;
+    cfg->return_ms = 1000u;
+    cfg->lpf_alpha = 0.35f;
+    cfg->deadband_us = 2u;
+}
+
+static float SCurve(float u)
+{
+    if (u <= 0.0f) return 0.0f;
+    if (u >= 1.0f) return 1.0f;
+    return 0.5f * (1.0f - cosf((float)M_PI * u));
+}
+
+static uint16_t ClampU16(int32_t v, uint16_t lo, uint16_t hi)
+{
+    if (v < (int32_t)lo) return lo;
+    if (v > (int32_t)hi) return hi;
+    return (uint16_t)v;
+}
+
+static int CheckCorner(const OwlGroundGeom *geom, const OwlGimbalCalibration *cal,
+                       int32_t x_mm, int32_t y_mm)
+{
+    int32_t pan = 0, tilt = 0;
+    uint16_t pu = 0, tu = 0;
+    if (OwlGroundPointToAngles(geom, x_mm, y_mm, &pan, &tilt) != 0) return -1;
+    if (OwlGimbalAngleToPulse(&cal->pan, pan, &pu) != 0) return -1;
+    if (OwlGimbalAngleToPulse(&cal->tilt, tilt, &tu) != 0) return -1;
+    return 0;
+}
+
+static void ApplyTargetXY(OwlSquareDemo *sq, int32_t x_mm, int32_t y_mm, int lock_exact)
+{
+    sq->cur_x_mm = x_mm;
+    sq->cur_y_mm = y_mm;
+
+    int32_t pan = 0, tilt = 0;
+    if (OwlGroundPointToAngles(&sq->geom, x_mm, y_mm, &pan, &tilt) != 0) return;
+
+    uint16_t target_pan_us = sq->out_pan_us;
+    uint16_t target_tilt_us = sq->out_tilt_us;
+    if (OwlGimbalAngleToPulse(&sq->cal.pan, pan, &target_pan_us) != 0) return;
+    if (OwlGimbalAngleToPulse(&sq->cal.tilt, tilt, &target_tilt_us) != 0) return;
+
+    sq->cur_pan_cdeg = pan;
+    sq->cur_tilt_cdeg = tilt;
+
+    if (lock_exact) {
+        sq->filt_pan_us = (float)target_pan_us;
+        sq->filt_tilt_us = (float)target_tilt_us;
+        sq->output_changed = 0u;
+        if (target_pan_us != sq->out_pan_us || target_tilt_us != sq->out_tilt_us) {
+            sq->out_pan_us = target_pan_us;
+            sq->out_tilt_us = target_tilt_us;
+            sq->output_changed = 1u;
+        }
+        return;
+    }
+
+    float a = sq->cfg.lpf_alpha;
+    sq->filt_pan_us += a * ((float)target_pan_us - sq->filt_pan_us);
+    sq->filt_tilt_us += a * ((float)target_tilt_us - sq->filt_tilt_us);
+
+    uint16_t cand_pan = ClampU16((int32_t)lroundf(sq->filt_pan_us),
+                                 sq->cal.pan.min_us, sq->cal.pan.max_us);
+    uint16_t cand_tilt = ClampU16((int32_t)lroundf(sq->filt_tilt_us),
+                                  sq->cal.tilt.min_us, sq->cal.tilt.max_us);
+
+    int32_t dp = (int32_t)cand_pan - (int32_t)sq->out_pan_us;
+    int32_t dt = (int32_t)cand_tilt - (int32_t)sq->out_tilt_us;
+    const int32_t max_step_us = 18;
+    if (dp > max_step_us) cand_pan = (uint16_t)(sq->out_pan_us + max_step_us);
+    else if (dp < -max_step_us) cand_pan = (uint16_t)(sq->out_pan_us - max_step_us);
+    if (dt > max_step_us) cand_tilt = (uint16_t)(sq->out_tilt_us + max_step_us);
+    else if (dt < -max_step_us) cand_tilt = (uint16_t)(sq->out_tilt_us - max_step_us);
+
+    sq->output_changed = 0u;
+    if (abs((int32_t)cand_pan - (int32_t)sq->out_pan_us) >= (int32_t)sq->cfg.deadband_us) {
+        sq->out_pan_us = cand_pan;
+        sq->output_changed = 1u;
+    }
+    if (abs((int32_t)cand_tilt - (int32_t)sq->out_tilt_us) >= (int32_t)sq->cfg.deadband_us) {
+        sq->out_tilt_us = cand_tilt;
+        sq->output_changed = 1u;
+    }
+}
+
+int OwlSquareStart(OwlSquareDemo *sq,
+                   const OwlGroundGeom *geom,
+                   const OwlGimbalCalibration *cal,
+                   const OwlSquareConfig *cfg,
+                   uint8_t laps,
+                   uint16_t init_pan_us,
+                   uint16_t init_tilt_us,
+                   uint32_t now_ms)
+{
+    if (!sq || !geom || !cal || laps == 0u || laps > 5u) return -1;
+    if (geom->height_mm <= 0 || geom->y_near_mm <= 0 ||
+        geom->y_far_mm <= geom->y_near_mm || geom->x_half_mm <= 0) {
+        return -1;
+    }
+
+    int32_t cx[4] = { -geom->x_half_mm,  geom->x_half_mm,  geom->x_half_mm, -geom->x_half_mm };
+    int32_t cy[4] = {  geom->y_near_mm,  geom->y_near_mm,  geom->y_far_mm,   geom->y_far_mm  };
+    int32_t mid_x = 0;
+    int32_t mid_y = (geom->y_near_mm + geom->y_far_mm) / 2;
+
+    for (int i = 0; i < 4; ++i) {
+        if (CheckCorner(geom, cal, cx[i], cy[i]) != 0) return -1;
+    }
+    if (CheckCorner(geom, cal, mid_x, mid_y) != 0) return -1;
+
+    memset(sq, 0, sizeof(*sq));
+    if (cfg) {
+        sq->cfg = *cfg;
+    } else {
+        OwlSquareConfigDefault(&sq->cfg);
+    }
+    if (sq->cfg.lpf_alpha <= 0.0f || sq->cfg.lpf_alpha > 1.0f) {
+        sq->cfg.lpf_alpha = 0.35f;
+    }
+
+    sq->geom = *geom;
+    sq->cal = *cal;
+    sq->total_laps = laps;
+    sq->cur_lap = 0u;
+    sq->cur_edge = 0u;
+    sq->phase = OWL_SQ_APPROACH;
+    sq->phase_start_ms = now_ms;
+
+    for (int i = 0; i < 4; ++i) {
+        sq->corners_x[i] = cx[i];
+        sq->corners_y[i] = cy[i];
+    }
+    sq->center_x = mid_x;
+    sq->center_y = mid_y;
+    sq->start_x_mm = mid_x;
+    sq->start_y_mm = mid_y;
+    sq->cur_x_mm = mid_x;
+    sq->cur_y_mm = mid_y;
+
+    uint16_t p0 = ClampU16((int32_t)init_pan_us, cal->pan.min_us, cal->pan.max_us);
+    uint16_t t0 = ClampU16((int32_t)init_tilt_us, cal->tilt.min_us, cal->tilt.max_us);
+    sq->filt_pan_us = (float)p0;
+    sq->filt_tilt_us = (float)t0;
+    sq->out_pan_us = p0;
+    sq->out_tilt_us = t0;
+    sq->output_changed = 1u;
+    return 0;
+}
+
+void OwlSquareStop(OwlSquareDemo *sq)
+{
+    if (!sq) return;
+    sq->phase = OWL_SQ_IDLE;
+    sq->output_changed = 0u;
+}
+
+int OwlSquareTick(OwlSquareDemo *sq, uint32_t now_ms)
+{
+    if (!sq || sq->phase == OWL_SQ_IDLE || sq->phase == OWL_SQ_DONE) return 0;
+
+    uint32_t elapsed = (uint32_t)(now_ms - sq->phase_start_ms);
+
+    if (sq->phase == OWL_SQ_APPROACH) {
+        uint32_t dur = sq->cfg.approach_ms ? sq->cfg.approach_ms : 1u;
+        float u = (float)elapsed / (float)dur;
+        if (u > 1.0f) u = 1.0f;
+        float s = SCurve(u);
+        int32_t x = sq->start_x_mm + (int32_t)lroundf((float)(sq->corners_x[0] - sq->start_x_mm) * s);
+        int32_t y = sq->start_y_mm + (int32_t)lroundf((float)(sq->corners_y[0] - sq->start_y_mm) * s);
+        ApplyTargetXY(sq, x, y, u >= 1.0f);
+        if (elapsed >= dur) {
+            sq->phase = OWL_SQ_EDGE;
+            sq->cur_edge = 0u;
+            sq->phase_start_ms = now_ms;
+        }
+        return 1;
+    }
+
+    if (sq->phase == OWL_SQ_EDGE) {
+        uint32_t dur = sq->cfg.edge_ms ? sq->cfg.edge_ms : 1u;
+        uint8_t i0 = sq->cur_edge;
+        uint8_t i1 = (uint8_t)((sq->cur_edge + 1u) % 4u);
+        float u = (float)elapsed / (float)dur;
+        if (u > 1.0f) u = 1.0f;
+        float s = SCurve(u);
+        int32_t x = sq->corners_x[i0] + (int32_t)lroundf((float)(sq->corners_x[i1] - sq->corners_x[i0]) * s);
+        int32_t y = sq->corners_y[i0] + (int32_t)lroundf((float)(sq->corners_y[i1] - sq->corners_y[i0]) * s);
+        ApplyTargetXY(sq, x, y, u >= 1.0f);
+        if (elapsed >= dur) {
+            sq->phase = OWL_SQ_DWELL;
+            sq->phase_start_ms = now_ms;
+        }
+        return 1;
+    }
+
+    if (sq->phase == OWL_SQ_DWELL) {
+        /* Hold exact corner integer pulse with zero hunting/jitter. */
+        uint8_t corner_idx = (uint8_t)((sq->cur_edge + 1u) % 4u);
+        ApplyTargetXY(sq, sq->corners_x[corner_idx], sq->corners_y[corner_idx], 1);
+        if (elapsed >= sq->cfg.dwell_ms) {
+            if (sq->cur_edge < 3u) {
+                sq->cur_edge++;
+                sq->phase = OWL_SQ_EDGE;
+                sq->phase_start_ms = now_ms;
+            } else if ((uint8_t)(sq->cur_lap + 1u) < sq->total_laps) {
+                sq->cur_lap++;
+                sq->cur_edge = 0u;
+                sq->phase = OWL_SQ_EDGE;
+                sq->phase_start_ms = now_ms;
+            } else {
+                sq->start_x_mm = sq->corners_x[0];
+                sq->start_y_mm = sq->corners_y[0];
+                sq->phase = OWL_SQ_RETURN_CENTER;
+                sq->phase_start_ms = now_ms;
+            }
+        }
+        return 1;
+    }
+
+    if (sq->phase == OWL_SQ_RETURN_CENTER) {
+        uint32_t dur = sq->cfg.return_ms ? sq->cfg.return_ms : 1u;
+        float u = (float)elapsed / (float)dur;
+        if (u > 1.0f) u = 1.0f;
+        float s = SCurve(u);
+        int32_t x = sq->start_x_mm + (int32_t)lroundf((float)(sq->center_x - sq->start_x_mm) * s);
+        int32_t y = sq->start_y_mm + (int32_t)lroundf((float)(sq->center_y - sq->start_y_mm) * s);
+        ApplyTargetXY(sq, x, y, u >= 1.0f);
+        if (elapsed >= dur) {
+            sq->phase = OWL_SQ_DONE;
+        }
+        return 1;
+    }
+
+    return 0;
+}

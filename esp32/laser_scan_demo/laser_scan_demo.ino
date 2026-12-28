@@ -10,6 +10,7 @@
 #include "gimbal_controller.h"
 #include "ground_scan.h"
 #include "panel_config.h"
+#include "square_smooth.h"
 
 class OwlTft : public lgfx::LGFX_Device {
   lgfx::Panel_ST7796 _panel;
@@ -81,10 +82,12 @@ static Servo tilt_servo;
 static OwlGimbalController ctrl;
 static OwlGroundGeom geom;
 static OwlGroundScan scan;
+static OwlSquareDemo sq;
 
 static bool tft_ready = false;
 static bool servos_attached = false;
 static bool scan_active = false;
+static bool square_active = false;
 static bool dwelling = false;
 static uint16_t scan_idx = 0;
 static uint16_t done_count = 0;
@@ -92,6 +95,10 @@ static uint32_t dwell_start_ms = 0;
 static uint32_t scan_id_counter = 1;
 static uint32_t cmd_seq = 1;
 static uint32_t last_loop_ms = 0;
+static uint8_t sq_ui_div = 0;
+static int sq_last_px = -1;
+static int sq_last_py = -1;
+static uint8_t sq_prev_edge = 0xFF;
 static int8_t pan_dir = -1;
 static int8_t tilt_dir = -1;
 static char status_label[24] = "READY";
@@ -223,15 +230,124 @@ static void drawFullUI() {
   drawProgressBar();
 }
 
+static void sqMapXY(int32_t x_mm, int32_t y_mm, int *ox, int *oy) {
+  int pad = 28;
+  int iw = GRID_W - 2 * pad;
+  int ih = GRID_H - 2 * pad;
+  float fx = (float)(x_mm + geom.x_half_mm) / (float)(2 * geom.x_half_mm);
+  float fy = (float)(y_mm - geom.y_near_mm) / (float)(geom.y_far_mm - geom.y_near_mm);
+  if (fx < 0.0f) fx = 0.0f; if (fx > 1.0f) fx = 1.0f;
+  if (fy < 0.0f) fy = 0.0f; if (fy > 1.0f) fy = 1.0f;
+  *ox = GRID_X + pad + (int)lroundf(fx * (float)iw);
+  *oy = GRID_Y + GRID_H - pad - (int)lroundf(fy * (float)ih);
+}
+
+static void drawSquareFullUI() {
+  if (!tft_ready) return;
+  tft.fillScreen(COL_BG);
+  tft.setTextSize(2);
+  tft.setTextColor(COL_TEXT, COL_BG);
+  tft.setCursor(GRID_X, 14);
+  tft.print("THERMO_OWL SMOOTH SQUARE");
+
+  tft.fillRect(GRID_X, GRID_Y, GRID_W, GRID_H, COL_PANEL);
+  tft.drawRect(GRID_X - 1, GRID_Y - 1, GRID_W + 2, GRID_H + 2, COL_BORDER);
+
+  int x0, y0, x1, y1;
+  sqMapXY(-geom.x_half_mm, geom.y_near_mm, &x0, &y0);
+  sqMapXY(geom.x_half_mm, geom.y_far_mm, &x1, &y1);
+  tft.drawRect(x0, y1, x1 - x0, y0 - y1, COL_PENDING);
+
+  /* Corner markers and center crosshair */
+  tft.fillCircle(x0, y0, 4, COL_MUTED);
+  tft.fillCircle(x1, y0, 4, COL_MUTED);
+  tft.fillCircle(x1, y1, 4, COL_MUTED);
+  tft.fillCircle(x0, y1, 4, COL_MUTED);
+  int cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  tft.drawFastHLine(cx - 6, cy, 13, COL_MUTED);
+  tft.drawFastVLine(cx, cy - 6, 13, COL_MUTED);
+
+  sq_last_px = -1;
+  sq_last_py = -1;
+  sq_prev_edge = 0xFF;
+}
+
+static void drawSquareFrame() {
+  if (!tft_ready) return;
+  int px, py;
+  sqMapXY(sq.cur_x_mm, sq.cur_y_mm, &px, &py);
+  if (sq_last_px >= 0 && (sq.phase == OWL_SQ_EDGE || sq.phase == OWL_SQ_DWELL)) {
+    tft.drawLine(sq_last_px, sq_last_py, px, py, COL_DONE);
+    tft.drawLine(sq_last_px + 1, sq_last_py, px + 1, py, COL_DONE);
+  }
+  if (sq_last_px >= 0 && (sq_last_px != px || sq_last_py != py)) {
+    tft.fillCircle(sq_last_px, sq_last_py, 3, sq.phase == OWL_SQ_EDGE ? COL_DONE : COL_PANEL);
+  }
+  tft.fillCircle(px, py, 4, COL_MOVING);
+  sq_last_px = px;
+  sq_last_py = py;
+
+  tft.fillRect(PANEL_X, GRID_Y, 186, GRID_H, COL_PANEL);
+  tft.drawRect(PANEL_X, GRID_Y, 186, GRID_H, COL_BORDER);
+  tft.setTextSize(2);
+  tft.setTextColor(COL_TEXT, COL_PANEL);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 10);
+  tft.print(sq.phase == OWL_SQ_DONE ? "SQ DONE" : "SQUARE");
+
+  tft.setCursor(PANEL_X + 10, GRID_Y + 40);
+  tft.printf("LAP %u/%u E%u", (unsigned)(sq.cur_lap + 1u), (unsigned)sq.total_laps, (unsigned)(sq.cur_edge + 1u));
+
+  tft.setTextSize(1);
+  tft.setTextColor(COL_MUTED, COL_PANEL);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 72);
+  const char *pname = "IDLE";
+  switch (sq.phase) {
+    case OWL_SQ_APPROACH: pname = "APPROACH"; break;
+    case OWL_SQ_EDGE: pname = "DRAW EDGE"; break;
+    case OWL_SQ_DWELL: pname = "CORNER HOLD"; break;
+    case OWL_SQ_RETURN_CENTER: pname = "CENTER"; break;
+    case OWL_SQ_DONE: pname = "DONE"; break;
+    default: break;
+  }
+  tft.printf("PHASE: %s", pname);
+
+  tft.setTextColor(COL_TEXT, COL_PANEL);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 98);
+  tft.printf("X: %ld cm  Y: %ld cm", (long)(sq.cur_x_mm / 10), (long)(sq.cur_y_mm / 10));
+  tft.setCursor(PANEL_X + 10, GRID_Y + 124);
+  tft.printf("PAN : %+.1f deg (%u us)", sq.cur_pan_cdeg / 100.0f, (unsigned)sq.out_pan_us);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 142);
+  tft.printf("TILT: %+.1f deg (%u us)", sq.cur_tilt_cdeg / 100.0f, (unsigned)sq.out_tilt_us);
+
+  tft.setTextColor(COL_MUTED, COL_PANEL);
+  tft.setCursor(PANEL_X + 10, GRID_Y + 172);
+  tft.print("ANTI-JITTER: S-CURVE");
+  tft.setCursor(PANEL_X + 10, GRID_Y + 188);
+  tft.print("EMA=0.35  DB=2us");
+
+  /* Bottom progress bar based on lap + edge */
+  uint32_t total_edges = (uint32_t)sq.total_laps * 4u;
+  uint32_t done_edges = (uint32_t)sq.cur_lap * 4u + sq.cur_edge + (sq.phase == OWL_SQ_DONE ? 1u : 0u);
+  if (done_edges > total_edges) done_edges = total_edges;
+  int fill_w = (int)((uint32_t)BAR_W * done_edges / (total_edges ? total_edges : 1u));
+  tft.drawRect(BAR_X, BAR_Y, BAR_W, BAR_H, COL_BORDER);
+  if (fill_w > 2) tft.fillRect(BAR_X + 1, BAR_Y + 1, fill_w - 2, BAR_H - 2, COL_DONE);
+  if (fill_w < BAR_W - 2) tft.fillRect(BAR_X + 1 + fill_w, BAR_Y + 1, BAR_W - 2 - fill_w, BAR_H - 2, COL_PANEL);
+}
+
 static void finishScan(const char *label) {
   scan_active = false;
+  square_active = false;
   dwelling = false;
+  OwlSquareStop(&sq);
   strncpy(status_label, label, sizeof(status_label) - 1);
   status_label[sizeof(status_label) - 1] = '\0';
   OwlGimbalStop(&ctrl, scan_id_counter, millis());
   applyOutputs();
-  drawInfoPanel(nullptr);
-  drawProgressBar();
+  if (strcmp(label, "SQ DONE") != 0) {
+    drawInfoPanel(nullptr);
+    drawProgressBar();
+  }
 }
 
 static void dispatchNextPoint() {
@@ -339,7 +455,7 @@ static void handleCommand(char *line) {
 
   uint32_t now = millis();
   if (strcmp(argv[0], "HELP") == 0) {
-    Serial.println("CMDS: HELP | STATUS | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | CORNERS | START | STOP | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
+    Serial.println("CMDS: HELP | STATUS | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | CORNERS | START | SQUARE [laps] | STOP | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
     return;
   }
   if (strcmp(argv[0], "STATUS") == 0) {
@@ -457,6 +573,37 @@ static void handleCommand(char *line) {
     startScan(0);
     return;
   }
+  if (strcmp(argv[0], "SQUARE") == 0 && (argc == 1 || argc == 2)) {
+    uint32_t laps = 1;
+    if (argc == 2 && (!parseU32(argv[1], &laps) || laps < 1 || laps > 5)) {
+      Serial.println("ERR SQUARE laps must be 1..5");
+      return;
+    }
+    if (!ctrl.calibrated) { Serial.println("ERR SQUARE requires CAL_DEFAULT VERIFIED"); return; }
+    if (!ctrl.armed) { Serial.println("ERR SQUARE requires ARM <session_id>"); return; }
+    if (scan_active || square_active) { Serial.println("ERR SQUARE busy"); return; }
+    if (OwlSquareStart(&sq, &geom, &ctrl.cal, nullptr, (uint8_t)laps,
+                       ctrl.pan_us, ctrl.tilt_us, now) != 0) {
+      Serial.println("ERR SQUARE OOB or invalid geometry");
+      return;
+    }
+    square_active = true;
+    sq_ui_div = 0;
+    if (!servos_attached) {
+      pan_servo.setPeriodHertz(OWL_GIMBAL_PWM_HZ);
+      tilt_servo.setPeriodHertz(OWL_GIMBAL_PWM_HZ);
+      pan_servo.attach(OWL_GIMBAL_PIN_PAN, OWL_GIMBAL_HARD_MIN_US, OWL_GIMBAL_HARD_MAX_US);
+      tilt_servo.attach(OWL_GIMBAL_PIN_TILT, OWL_GIMBAL_HARD_MIN_US, OWL_GIMBAL_HARD_MAX_US);
+      servos_attached = true;
+    }
+    pan_servo.writeMicroseconds(sq.out_pan_us);
+    tilt_servo.writeMicroseconds(sq.out_tilt_us);
+    drawSquareFullUI();
+    drawSquareFrame();
+    Serial.printf("OK SQUARE laps=%lu edge_ms=%lu dwell_ms=%lu\n",
+                  (unsigned long)laps, (unsigned long)sq.cfg.edge_ms, (unsigned long)sq.cfg.dwell_ms);
+    return;
+  }
 
   Serial.println("ERR UNKNOWN");
 }
@@ -512,6 +659,30 @@ void loop() {
   uint32_t now = millis();
   if ((uint32_t)(now - last_loop_ms) >= 20u) {
     last_loop_ms = now;
+    if (square_active) {
+      if (OwlSquareTick(&sq, now)) {
+        if (sq.output_changed && servos_attached) {
+          pan_servo.writeMicroseconds(sq.out_pan_us);
+          tilt_servo.writeMicroseconds(sq.out_tilt_us);
+        }
+        if (sq.phase == OWL_SQ_EDGE && sq.cur_edge != sq_prev_edge) {
+          sq_prev_edge = sq.cur_edge;
+          Serial.printf("SQ_EDGE lap=%u/%u edge=%u/4 x=%ldcm y=%ldcm\n",
+                        (unsigned)(sq.cur_lap + 1u), (unsigned)sq.total_laps,
+                        (unsigned)(sq.cur_edge + 1u),
+                        (long)(sq.cur_x_mm / 10), (long)(sq.cur_y_mm / 10));
+        }
+        if (++sq_ui_div >= 5u || sq.phase == OWL_SQ_DONE) {
+          sq_ui_div = 0u;
+          drawSquareFrame();
+        }
+        if (sq.phase == OWL_SQ_DONE) {
+          Serial.printf("SQUARE_DONE laps=%u\n", (unsigned)sq.total_laps);
+          finishScan("SQ DONE");
+        }
+      }
+      return;
+    }
     OwlGimbalSettled settled = {};
     int did_settle = OwlGimbalTick(&ctrl, now, &settled);
     applyOutputs();
