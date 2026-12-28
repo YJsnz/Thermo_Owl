@@ -7,8 +7,35 @@
 static OwlSimulatedField a, b;
 static uint8_t full[OWL_TFT_WIDTH * OWL_TFT_HEIGHT * 2], tile[OWL_TFT_TILE_BYTES];
 
+static void TestTopology(void)
+{
+    OwlSegment lines[2];
+    for (int mask = 0; mask < 16; ++mask) {
+        int16_t t[4];
+        for (int i = 0; i < 4; ++i) t[i] = (mask & (1 << i)) ? 2700 : 2500;
+        unsigned n = OwlContourSegments(t, 2600, lines);
+        unsigned expected = mask == 0 || mask == 15 ? 0 : (mask == 5 || mask == 10 ? 2 : 1);
+        assert(n == expected);
+        for (unsigned i = 0; i < n; ++i) {
+            OwlVertex v[] = {lines[i].a, lines[i].b};
+            for (int j = 0; j < 2; ++j)
+                assert((v[j].x == 6 && (v[j].y == 0 || v[j].y == 12)) ||
+                       (v[j].y == 6 && (v[j].x == 0 || v[j].x == 12)));
+        }
+    }
+    int16_t saddle[] = {2700, 2550, 2700, 2550};
+    assert(OwlContourSegments(saddle, 2600, lines) == 2 && lines[0].b.x == 12);
+    saddle[0] = saddle[2] = 2620;
+    assert(OwlContourSegments(saddle, 2600, lines) == 2 && lines[0].b.x == 0);
+    int16_t flat[] = {2600, 2600, 2600, 2600};
+    assert(!OwlContourSegments(flat, 2600, lines));
+    int16_t edge[] = {INT16_MIN, INT16_MAX, INT16_MAX, INT16_MIN};
+    assert(OwlContourSegments(edge, 0, lines) == 1 && lines[0].a.x == 6);
+}
+
 int main(void)
 {
+    TestTopology();
     OwlGenerateField(&a, 0);
     OwlGenerateField(&b, 0);
     assert(memcmp(&a, &b, sizeof(a)) == 0);

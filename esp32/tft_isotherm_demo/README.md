@@ -3,7 +3,7 @@
 本目录归档 ESP32 侧的 `ST7796S`（480×320）彩屏显示演示工程，复用与主机测试完全相同的纯 C 渲染模块：
 
 - `simulated_field.{h,c}`：在 31×21 网格上生成随帧号移动的模拟双热源，温度单位为 0.01°C（20.00～32.00°C）。
-- `tft_isotherms.{h,c}`：按 `OWL_TFT_TILE_ROWS`（8 行）分块执行双线性插值并绘制 6 段热力渐变、2°C 白色等温线和右侧色标，输出大端 RGB565 像素。
+- `tft_isotherms.{h,c}`：按 `OWL_TFT_TILE_ROWS`（8 行）分块执行双线性插值并绘制 256 色 RGB565 渐变、2°C 白色等温线和右侧色标，输出大端 RGB565 像素。
 - `panel_config.h`：封装已验证的 LovyanGFX 总线、引脚、色序、方向与刷新间隔宏。
 - `tft_isotherm_demo.ino`：Arduino 入口，使用 `lgfx::swap565_t` 零拷贝接收大端 RGB565 图块并在块间调用 `yield()` 让出调度。
 
@@ -70,6 +70,10 @@ python tests/host/render_tft_preview.py "$env:TEMP\tft-preview.png"
 ```
 
 [模拟帧预览](../../traces/tft-simulation/preview.png)由相同渲染代码生成。验证状态见[实验记录](../../traces/tft-simulation/README.md)。
+
+## 等温线
+
+按左上、右上、右下、左下的顺序使用 Marching Squares。相等时归高温侧，平边不做除法。对角歧义取双线性中心值判断连通方向。每条线段先算完整的端点与像素位置，再按当前行块裁剪，防止相邻块断线。色标固定 20～32°C，超出量程的颜色限幅，原始网格保持不变。
 
 ## 清宇的网格如何接入
 

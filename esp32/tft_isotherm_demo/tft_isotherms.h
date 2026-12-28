@@ -14,6 +14,11 @@
 extern "C" {
 #endif
 
+typedef struct { int x, y; } OwlVertex;
+typedef struct { OwlVertex a, b; } OwlSegment;
+/* TL, TR, BR, BL in centi-C. Coordinates are local to a 12 px cell. */
+unsigned OwlContourSegments(const int16_t corner[4], int level, OwlSegment out[2]);
+
 /* Pixels are RGB565, most significant byte first. Rows may be rendered in
  * any order. Returns zero on success and rejects invalid buffer bounds. */
 int OwlRenderIsothermRows(const OwlField *field, unsigned int first,
