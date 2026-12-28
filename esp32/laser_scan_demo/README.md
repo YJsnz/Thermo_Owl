@@ -10,7 +10,7 @@
 
 上电默认处于 **未标定、未授权、无 PWM** 安全状态，不会自动动舵机。
 
-1. `CAL_DEFAULT VERIFIED`：加载参考范围（水平零位 `tilt_ref=0°`，`Pan ±60°`、`Tilt -75°~+20°`、`1500 us` 中心，`clearance_verified=1`）
+1. `CAL_DEFAULT VERIFIED`：加载实测校准默认参数（`pan_dir=-1`、`tilt_dir=-1`、`pan_center_us=1350`、`tilt_ref=105°`、`y=40..160cm`、`x=±65cm`，`Pan -75°~+70°`、`Tilt -60°~+95°`，`clearance_verified=1`）
 2. `ARM 1`：授权会话 1
 3. `FLIP pan` / `FLIP tilt`：若实测水平或俯仰运动方向相反，可原地翻转方向（仅扫描停止时允许）
 4. `CORNERS`：先走 5 点（近左 → 近右 → 远右 → 远左 → 中心），用激光光斑校准地面 1m×1m 方框
