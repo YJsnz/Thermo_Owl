@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "tft_isotherms.h"
+#include "simulated_field.h"
 
 static OwlSimulatedField a, b;
 static uint8_t full[OWL_TFT_WIDTH * OWL_TFT_HEIGHT * 2], tile[OWL_TFT_TILE_BYTES];

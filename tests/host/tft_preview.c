@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "tft_isotherms.h"
+#include "simulated_field.h"
 
 static OwlSimulatedField field;
 static uint8_t tile[OWL_TFT_TILE_BYTES];

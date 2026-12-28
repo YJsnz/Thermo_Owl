@@ -7,7 +7,7 @@
 - `panel_config.h`：封装已验证的 LovyanGFX 总线、引脚、色序、方向与刷新间隔宏。
 - `tft_isotherm_demo.ino`：Arduino 入口，使用 `lgfx::swap565_t` 零拷贝接收大端 RGB565 图块并在块间调用 `yield()` 让出调度。
 
-> 边界说明：本工程仅使用合成模拟数据用于彩屏验证，不代表实测表面温度，也不启用任何舵机 PWM 通道或双板 UART 通信。
+> 边界说明：本工程默认使用合成数据，可在显示任务接入已解码网格，不代表实测表面温度，也不启用任何舵机 PWM 通道或双板 UART 通信。
 
 ## 开发环境
 
@@ -38,7 +38,7 @@ CTP 触摸引脚与 SD 卡 `SD_CS` 暂不使用。
 1. 用 Arduino IDE 打开 `esp32/tft_isotherm_demo/tft_isotherm_demo.ino`。
 2. 确认已安装 `esp32` 开发板包和 `LovyanGFX` 库。
 3. 开发板选择 `ESP32 Dev Module`，选择对应 COM 口后点击上传。
-4. 串口监视器以 `115200` 波特率观察 `[Thermo_Owl] ESP32 TFT ST7796S simulation started (480x320, SPI3_HOST)`。
+4. 串口监视器以 `115200` 波特率观察 `[Thermo_Owl] ESP32 TFT ST7796S display started (480x320, SPI3_HOST)`。
 
 ### 命令行编译验证（不写入仓库产物）
 
@@ -62,9 +62,25 @@ CTP 触摸引脚与 SD 卡 `SD_CS` 暂不使用。
 ## 主机测试与离线预览
 
 ```powershell
-gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/tft_isotherm_demo tests/host/tft_isotherms_test.c esp32/tft_isotherm_demo/simulated_field.c esp32/tft_isotherm_demo/tft_isotherms.c -o "$env:TEMP\tft_isotherms_test.exe"
+gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/tft_isotherm_demo tests/host/tft_isotherms_test.c esp32/tft_isotherm_demo/simulated_field.c esp32/tft_isotherm_demo/tft_isotherms.c esp32/tft_isotherm_demo/field_grid.c -o "$env:TEMP\tft_isotherms_test.exe"
 & "$env:TEMP\tft_isotherms_test.exe"
+gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/tft_isotherm_demo tests/host/field_grid_test.c esp32/tft_isotherm_demo/field_grid.c esp32/tft_isotherm_demo/tft_isotherms.c -o "$env:TEMP\field_grid_test.exe"
+& "$env:TEMP\field_grid_test.exe"
 python tests/host/render_tft_preview.py "$env:TEMP\tft-preview.png"
 ```
 
 [模拟帧预览](../../traces/tft-simulation/preview.png)由相同渲染代码生成。验证状态见[实验记录](../../traces/tft-simulation/README.md)。
+
+## 清宇的网格如何接入
+
+在显示任务中，将传输层校验、重组后的整帧交给 [OwlFieldSubmit](field_grid.h)。接口只收等间距、正方形单元的 31 列 × 21 行表面测温网格。调用方先核对会话、网格尺寸、物理比例与单位，不符时拒收或在上游重采样。
+
+```cpp
+bool ok = OwlFieldSubmit(OwlDisplayInbox(), values, 651, mask, 82,
+                         version, first_ms, last_ms, done, total);
+```
+
+- values 为连续 int16_t，单位 0.01°C。第 0 行对应地面最下方，屏幕上方对应 +Y。mask 为 82 字节，索引 i = y × 31 + x，第 i / 8 字节的第 i % 8 位为 1 表示有效，低位在先。四角有缺失的单元一律画斜线。
+- version 在同一会话递增，支持回绕。first_ms、last_ms 为同一次启动内的采样时刻。进度来自已执行点数 done 和计划点数 total，包含失败测点，因此进度 100% 也可能留有缺口。
+- 单线程拥有收件箱，跨线程先用队列转交。只保留最新整帧，帧间切换。重连换会话时在同一任务清零收件箱，旧会话数据由通信层隔离。未收到首帧时标明 SIM，接收后不再自动切回模拟值。
+- 每轮 loop 最多写 8 行，帧起点间隔至少 200 ms。现有驱动未实现 UART 分片重组、链路超时提示或运动控制。显示任务不能承担 STOP 处理。

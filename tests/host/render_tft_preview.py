@@ -25,6 +25,7 @@ def main():
             "-I" + str(root / "esp32/tft_isotherm_demo"),
             str(root / "tests/host/tft_preview.c"),
             str(root / "esp32/tft_isotherm_demo/simulated_field.c"),
+            str(root / "esp32/tft_isotherm_demo/field_grid.c"),
             str(root / "esp32/tft_isotherm_demo/tft_isotherms.c"), "-o", str(exe),
         ], check=True)
         subprocess.run([str(exe), str(raw)], check=True)

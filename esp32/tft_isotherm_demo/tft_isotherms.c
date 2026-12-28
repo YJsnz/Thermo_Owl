@@ -2,6 +2,8 @@
 
 typedef struct { char ch; uint8_t row[7]; } Glyph;
 static const Glyph glyphs[] = {
+    {'%',{25,26,2,4,8,11,19}}, {'P',{30,17,17,30,16,16,16}},
+    {'G',{14,17,16,23,17,17,14}}, {'O',{14,17,17,17,17,17,14}},
     {'0',{14,17,19,21,25,17,14}}, {'1',{4,12,4,4,4,4,14}},
     {'2',{14,17,1,2,4,8,31}}, {'3',{30,1,1,14,1,1,30}},
     {'4',{2,6,10,18,31,2,2}}, {'5',{31,16,16,30,1,1,30}},
@@ -47,22 +49,36 @@ uint16_t OwlHeatColor(int t)
     return (uint16_t)(((c[0] >> 3) << 11) | ((c[1] >> 2) << 5) | (c[2] >> 3));
 }
 
-static uint16_t Pixel(const OwlSimulatedField *field, int x, int y)
+static uint16_t Pixel(const OwlField *field, int x, int y)
 {
     const uint16_t bg = 0x10A3, white = 0xFFFF;
     if (x >= 20 && x < 380 && y >= 50 && y < 290) {
-        int u = x - 20, v = y - 50;
+        int u = x - 20, v = 289 - y;
+        if (!OwlCellCovered(field, u / OWL_FIELD_CELL, v / OWL_FIELD_CELL))
+            return ((u + y) % 9 < 2) ? 0x4A8B : 0x2106;
         int t = OwlFieldAt(field, u, v);
         int level = t / 200;
-        if ((u > 0 && OwlFieldAt(field, u - 1, v) / 200 != level) ||
-            (v > 0 && OwlFieldAt(field, u, v - 1) / 200 != level))
+        if ((u > 0 && OwlCellCovered(field, (u - 1) / OWL_FIELD_CELL, v / OWL_FIELD_CELL) &&
+              OwlFieldAt(field, u - 1, v) / 200 != level) ||
+            (v > 0 && OwlCellCovered(field, u / OWL_FIELD_CELL, (v - 1) / OWL_FIELD_CELL) &&
+              OwlFieldAt(field, u, v - 1) / 200 != level))
             return white;
         return OwlHeatColor(t);
     }
     if (x >= 398 && x < 420 && y >= 50 && y < 290)
         return OwlHeatColor(OWL_FIELD_MAX - (y - 50) * (OWL_FIELD_MAX - OWL_FIELD_MIN) / 239);
-    if (TextPixel("SIM HEAT FIELD", x - 20, y - 12, 3) ||
-        TextPixel("2C LINES", x - 20, y - 301, 2)) return white;
+    if (TextPixel(field->simulated ? "SIM HEAT FIELD" : "HEAT FIELD", x - 20, y - 12, 3) ||
+        TextPixel("TEMP C", x - 397, y - 18, 2) ||
+        TextPixel("2C LINES", x - 20, y - 301, 2) ||
+        TextPixel("SCAN", x - 159, y - 301, 2)) return white;
+    if (y >= 301 && x >= 219) {
+        unsigned pct = field->total ? (unsigned)field->done * 100u / field->total : 0;
+        if (x < 399 && y >= 304 && y <= 311)
+            return (unsigned)(x - 219) * 100 < pct * 180 ? 0x3ED9 : 0x2947;
+        char label[] = {pct == 100 ? '1' : ' ', pct >= 10 ? (char)('0' + pct / 10 % 10) : ' ',
+                        (char)('0' + pct % 10), '%', 0};
+        if (TextPixel(label, x - 412, y - 301, 2)) return white;
+    }
     static const char *labels[] = {"32", "28", "24", "20"};
     static const int ly[] = {50, 129, 209, 276};
     if (x >= 429 && x < 470) {
@@ -72,7 +88,7 @@ static uint16_t Pixel(const OwlSimulatedField *field, int x, int y)
     return bg;
 }
 
-int OwlRenderIsothermRows(const OwlSimulatedField *field, unsigned int first,
+int OwlRenderIsothermRows(const OwlField *field, unsigned int first,
                           unsigned int rows, uint8_t *out, size_t capacity)
 {
     if (!field || !out || rows == 0 || first >= OWL_TFT_HEIGHT ||

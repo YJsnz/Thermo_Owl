@@ -1,4 +1,5 @@
 #include "simulated_field.h"
+#include <string.h>
 
 static int Triangle(uint32_t phase, int period, int amplitude)
 {
@@ -10,6 +11,11 @@ static int Triangle(uint32_t phase, int period, int amplitude)
 void OwlGenerateField(OwlSimulatedField *field, uint32_t phase)
 {
     if (!field) return;
+    memset(field, 0, sizeof(*field));
+    field->version = phase;
+    field->simulated = true;
+    field->total = OWL_FIELD_POINTS;
+    field->done = (uint16_t)(390 + Triangle(phase, 48, 261));
     int ax = 7 + Triangle(phase, 64, 13);
     int ay = 5 + Triangle(phase + 12u, 48, 8);
     int bx = 24 - Triangle(phase + 7u, 80, 10);
@@ -21,23 +27,10 @@ void OwlGenerateField(OwlSimulatedField *field, uint32_t phase)
             int t = 2070 + 1050 * 18 / (18 + dx * dx + dy * dy)
                          + 720 * 12 / (12 + ex * ex + ey * ey);
             if (t > OWL_FIELD_MAX) t = OWL_FIELD_MAX;
+            int i = y * OWL_FIELD_COLS + x;
+            if (i < field->done && !(x < 5 && y < 6))
+                field->valid[i / 8] |= (uint8_t)(1u << (i % 8));
             field->centi_c[y][x] = (int16_t)t;
         }
     }
-}
-
-int OwlFieldAt(const OwlSimulatedField *field, int x, int y)
-{
-    const int w = (OWL_FIELD_COLS - 1) * OWL_FIELD_CELL;
-    const int h = (OWL_FIELD_ROWS - 1) * OWL_FIELD_CELL;
-    if (!field || x < 0 || y < 0 || x > w || y > h) return OWL_FIELD_MIN;
-    int col = x / OWL_FIELD_CELL, row = y / OWL_FIELD_CELL;
-    if (col == OWL_FIELD_COLS - 1) --col;
-    if (row == OWL_FIELD_ROWS - 1) --row;
-    int fx = x - col * OWL_FIELD_CELL, fy = y - row * OWL_FIELD_CELL;
-    int a = field->centi_c[row][col] * (OWL_FIELD_CELL - fx)
-          + field->centi_c[row][col + 1] * fx;
-    int b = field->centi_c[row + 1][col] * (OWL_FIELD_CELL - fx)
-          + field->centi_c[row + 1][col + 1] * fx;
-    return (a * (OWL_FIELD_CELL - fy) + b * fy) / (OWL_FIELD_CELL * OWL_FIELD_CELL);
 }

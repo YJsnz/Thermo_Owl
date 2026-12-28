@@ -49,7 +49,15 @@ public:
 };
 
 static OwlTft tft;
-static OwlSimulatedField field;
+static OwlField field;
+static OwlFieldInbox inbox = {};
+static bool external_source = false;
+static unsigned int next_row = 0;
+static uint32_t last_frame_ms = 0;
+static bool started = false;
+
+/* Call on this loop's thread after validating and reassembling FIELD. */
+OwlFieldInbox *OwlDisplayInbox() { return &inbox; }
 /* Big-endian RGB565 matches OwlRenderIsothermRows output and stays 2-byte aligned. */
 static lgfx::swap565_t tile[OWL_TFT_WIDTH * OWL_TFT_TILE_ROWS];
 static bool display_ready = false;
@@ -63,7 +71,7 @@ static bool initDisplay() {
     return false;
   }
   tft.setRotation(OWL_TFT_ROTATION);
-  Serial.println("[Thermo_Owl] ESP32 TFT ST7796S simulation started (480x320, SPI3_HOST)");
+  Serial.println("[Thermo_Owl] ESP32 TFT ST7796S display started (480x320, SPI3_HOST)");
   return true;
 }
 
@@ -80,23 +88,29 @@ void loop() {
     return;
   }
 
-  OwlGenerateField(&field, phase);
-  bool ok = true;
-  for (unsigned int y = 0; y < OWL_TFT_HEIGHT; y += OWL_TFT_TILE_ROWS) {
-    if (OwlRenderIsothermRows(&field, y, OWL_TFT_TILE_ROWS,
-                              reinterpret_cast<uint8_t *>(tile),
-                              sizeof(tile)) != 0) {
-      Serial.println("[Thermo_Owl] TFT tile render failed");
-      ok = false;
-      break;
+  if (!next_row) {
+    uint32_t now = millis();
+    if (started && now - last_frame_ms < OWL_TFT_FRAME_INTERVAL_MS) {
+      delay(1);
+      return;
     }
-    tft.pushImage(0, static_cast<int32_t>(y), OWL_TFT_WIDTH, OWL_TFT_TILE_ROWS, tile);
-    /* Yield between tiles to leave room for future UART receive and STOP handling. */
-    yield();
+    if (OwlFieldTake(&inbox, &field)) external_source = true;
+    else if (!external_source) OwlGenerateField(&field, phase++);
+    else {
+      delay(1);
+      return;
+    }
+    started = true;
+    last_frame_ms = now;
   }
-
-  if (ok) {
-    ++phase;
+  /* One synchronous tile per iteration, never swap the field mid-frame. */
+  if (OwlRenderIsothermRows(&field, next_row, OWL_TFT_TILE_ROWS,
+                             reinterpret_cast<uint8_t *>(tile), sizeof(tile)) != 0) {
+    Serial.println("[Thermo_Owl] TFT tile render failed");
+    delay(10);
+    return;
   }
-  delay(OWL_TFT_FRAME_INTERVAL_MS);
+  tft.pushImage(0, static_cast<int32_t>(next_row), OWL_TFT_WIDTH, OWL_TFT_TILE_ROWS, tile);
+  next_row = (next_row + OWL_TFT_TILE_ROWS) % OWL_TFT_HEIGHT;
+  yield();
 }
