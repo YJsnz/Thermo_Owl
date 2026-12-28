@@ -59,3 +59,7 @@
 gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/gimbal_control tests/host/gimbal_controller_test.c esp32/gimbal_control/gimbal_controller.c esp32/gimbal_control/gimbal_cli.c -lm -o "$env:TEMP\gimbal_controller_test.exe"
 & "$env:TEMP\gimbal_controller_test.exe"
 ```
+
+## 实测记录
+
+- [2026-12-28 台架小步、急停与到位失联实测](../../traces/esp32-gimbal/README.md)（`ESP32-D0WD-V3 rev v3.1`，`115200 8N1`）。
