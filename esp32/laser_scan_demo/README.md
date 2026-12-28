@@ -21,7 +21,7 @@
 
 1. `CAL_DEFAULT VERIFIED`：加载实测校准默认参数（`pan_dir=-1`、`tilt_dir=-1`、`pan_center_us=1350`、`tilt_ref=105°`、`y=40..160cm`、`x=±65cm`，`Pan -75°~+70°`、`Tilt -60°~+95°`，`watchdog_ms=5000`，`clearance_verified=1`）
 2. `ARM <session>`：授权严格递增的非零会话号
-3. `PING`：心跳保活（运动期间须每 `<5s` 发送一次，超时自动触发 `FAULT WATCHDOG_TIMEOUT` 停止舵机）
+3. `PING`：心跳保活（运动期间须每 `<5s` 发送一次；内部点位推进不续期，超时停止舵机并解除授权，迟到的 `PING` 不会恢复运动）
 4. `FLIP pan` / `FLIP tilt`：仅 `IDLE` 时允许，翻转水平或俯仰方向
 5. `CORNERS`：先走 5 点（近左 → 近右 → 远右 → 远左 → 中心），用激光光斑校准地面区域
 6. `START`：启动 6×6 蛇形扫描，完成后自动撤去 PWM 释放力矩
@@ -30,12 +30,13 @@
 9. `GEOM <H_cm> <y_near_cm> <y_far_cm> <x_half_cm> <tilt_ref_deg> <rows> <cols>`：仅 `IDLE` 时允许，按实测高度与范围调整几何
 
 ## 实测证据
-原始串口日志见 [traces/esp32-laser-scan-demo/](../../traces/esp32-laser-scan-demo/README.md)。
+新版失联停止和 BOOT 按键保持停止尚待实物复验；原始串口日志待归档。BOOT 按键保持按下时拒绝新的授权与运动，释放后需重新授权。板载按键为软件停止，不是独立硬件急停。
 
 ## 编译与主机测试
 
 ```powershell
-# 主机测试
+# 主机测试（入口停止回归使用无硬件模拟，需 Python 3 和 gcc/g++）
+python -B tests/host/laser_demo_stop_test.py
 gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/laser_scan_demo tests/host/demo_guard_test.c esp32/laser_scan_demo/demo_guard.c esp32/laser_scan_demo/ground_scan.c esp32/laser_scan_demo/gimbal_controller.c -lm -o "$env:TEMP\demo_guard_test.exe"
 & "$env:TEMP\demo_guard_test.exe"
 gcc -std=c11 -O2 -Wall -Wextra -Werror -Iesp32/laser_scan_demo tests/host/ground_scan_test.c esp32/laser_scan_demo/ground_scan.c esp32/laser_scan_demo/gimbal_controller.c -lm -o "$env:TEMP\ground_scan_test.exe"

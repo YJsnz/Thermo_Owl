@@ -95,6 +95,8 @@ static uint32_t dwell_start_ms = 0;
 static uint32_t scan_id_counter = 1;
 static uint32_t cmd_seq = 1;
 static uint32_t last_loop_ms = 0;
+/* External connection lifetime: an internally dispatched point is not a heartbeat. */
+static uint32_t last_external_ping_ms = 0;
 static uint8_t sq_ui_div = 0;
 static int sq_last_px = -1;
 static int sq_last_py = -1;
@@ -353,11 +355,29 @@ static void stopAllMotion(const char *label) {
   }
 }
 
+static bool stopIfUnsafe() {
+  if (digitalRead(OWL_LOCAL_STOP_PIN) == LOW) {
+    if (demo_mode != OWL_DEMO_IDLE || ctrl.armed || ctrl.pwm_enabled) {
+      stopAllMotion("BTN STOP");
+      Serial.println("EVENT LOCAL_BTN_STOP pwm=0 armed=0 (laser_power=external_manual)");
+    }
+    return true;
+  }
+  if (demo_mode != OWL_DEMO_IDLE &&
+      OwlDemoWatchdogExpired(millis(), last_external_ping_ms, OWL_DEMO_WATCHDOG_MS)) {
+    stopAllMotion("WDG TIMEOUT");
+    Serial.println("FAULT WATCHDOG_TIMEOUT pwm=0 armed=0");
+    return true;
+  }
+  return false;
+}
+
 static void finishScan(const char *label) {
   stopAllMotion(label);
 }
 
 static void dispatchNextPoint() {
+  if (stopIfUnsafe()) return;
   while (scan_idx < scan.count && scan.points[scan_idx].status == OWL_SCAN_PT_OOB) {
     ++scan_idx;
   }
@@ -412,6 +432,7 @@ static void startScan(int corners_only) {
   scan_idx = 0;
   done_count = 0;
   dwelling = false;
+  last_external_ping_ms = millis();
   demo_mode = OWL_DEMO_GRID_SCAN;
   strncpy(status_label, corners_only ? "CORNERS" : "SCANNING", sizeof(status_label) - 1);
   drawFullUI();
@@ -460,12 +481,16 @@ static void handleCommand(char *line) {
   }
   if (argc == 0) return;
 
+  /* Check expiry before processing a late PING or accepting a new command. */
+  bool stopped = stopIfUnsafe();
   uint32_t now = millis();
   if (strcmp(argv[0], "HELP") == 0) {
     Serial.println("CMDS: HELP | STATUS | PING | STOP | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | CORNERS | START | SQUARE [laps] | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
     return;
   }
   if (strcmp(argv[0], "PING") == 0 && argc == 1) {
+    if (stopped) { Serial.println("ERR STOPPED"); return; }
+    last_external_ping_ms = now;
     OwlGimbalHeartbeat(&ctrl, now);
     Serial.println("OK PONG");
     return;
@@ -484,6 +509,7 @@ static void handleCommand(char *line) {
     Serial.println("OK STOP pwm=0 armed=0 (laser_power=external_manual)");
     return;
   }
+  if (stopped) { Serial.println("ERR STOPPED"); return; }
   if (strcmp(argv[0], "CAL_DEFAULT") == 0 && argc == 2 && strcmp(argv[1], "VERIFIED") == 0) {
     if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_CAL_DEFAULT)) {
       Serial.println("ERR BUSY stop active mode first");
@@ -610,6 +636,7 @@ static void handleCommand(char *line) {
       Serial.println("ERR SQUARE OOB or invalid geometry");
       return;
     }
+    last_external_ping_ms = now;
     demo_mode = OWL_DEMO_SQUARE;
     sq_ui_div = 0;
     ctrl.pwm_enabled = 1u;
@@ -619,6 +646,7 @@ static void handleCommand(char *line) {
     ctrl.current_pan_cdeg = sq.cur_pan_cdeg;
     ctrl.current_tilt_cdeg = sq.cur_tilt_cdeg;
     OwlGimbalHeartbeat(&ctrl, now);
+    if (stopIfUnsafe()) return;
     applyOutputs();
     drawSquareFullUI();
     drawSquareFrame();
@@ -659,10 +687,7 @@ void setup() {
 }
 
 void loop() {
-  if (demo_mode != OWL_DEMO_IDLE && digitalRead(OWL_LOCAL_STOP_PIN) == LOW) {
-    stopAllMotion("BTN STOP");
-    Serial.println("EVENT LOCAL_BTN_STOP pwm=0 armed=0 (laser_power=external_manual)");
-  }
+  stopIfUnsafe();
 
   size_t budget = OWL_SERIAL_BUDGET_BYTES;
   while (budget > 0 && Serial.available() > 0) {
@@ -694,15 +719,11 @@ void loop() {
     }
   }
 
+  if (stopIfUnsafe()) return;
   uint32_t now = millis();
   if ((uint32_t)(now - last_loop_ms) >= 20u) {
     last_loop_ms = now;
     if (demo_mode == OWL_DEMO_SQUARE) {
-      if (OwlDemoWatchdogExpired(now, ctrl.last_heartbeat_ms, ctrl.cal.watchdog_timeout_ms)) {
-        Serial.println("FAULT WATCHDOG_TIMEOUT pwm=0 armed=0");
-        stopAllMotion("WDG TIMEOUT");
-        return;
-      }
       if (OwlSquareTick(&sq, now)) {
         ctrl.pan_us = sq.out_pan_us;
         ctrl.tilt_us = sq.out_tilt_us;
@@ -734,8 +755,8 @@ void loop() {
     applyOutputs();
 
     if (demo_mode == OWL_DEMO_GRID_SCAN && ctrl.state == OWL_GIMBAL_STATE_FAULT_TIMEOUT) {
-      Serial.println("FAULT WATCHDOG_TIMEOUT pwm=0 armed=0");
       stopAllMotion("WDG TIMEOUT");
+      Serial.println("FAULT WATCHDOG_TIMEOUT pwm=0 armed=0");
       return;
     }
 
