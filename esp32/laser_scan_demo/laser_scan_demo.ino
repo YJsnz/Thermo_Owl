@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "demo_guard.h"
 #include "gimbal_config.h"
 #include "gimbal_controller.h"
 #include "ground_scan.h"
@@ -86,8 +87,7 @@ static OwlSquareDemo sq;
 
 static bool tft_ready = false;
 static bool servos_attached = false;
-static bool scan_active = false;
-static bool square_active = false;
+static OwlDemoMode demo_mode = OWL_DEMO_IDLE;
 static bool dwelling = false;
 static uint16_t scan_idx = 0;
 static uint16_t done_count = 0;
@@ -105,6 +105,9 @@ static char status_label[24] = "READY";
 static char cmd_buf[128];
 static size_t cmd_len = 0;
 static bool cmd_overflow = false;
+static bool cmd_bad_char = false;
+static const int OWL_LOCAL_STOP_PIN = 0; /* Onboard BOOT button (active LOW) */
+static const uint32_t OWL_DEMO_WATCHDOG_MS = 5000u;
 
 static void applyOutputs() {
   if (ctrl.pwm_enabled) {
@@ -335,10 +338,10 @@ static void drawSquareFrame() {
   if (fill_w < BAR_W - 2) tft.fillRect(BAR_X + 1 + fill_w, BAR_Y + 1, BAR_W - 2 - fill_w, BAR_H - 2, COL_PANEL);
 }
 
-static void finishScan(const char *label) {
-  scan_active = false;
-  square_active = false;
+static void stopAllMotion(const char *label) {
+  demo_mode = OWL_DEMO_IDLE;
   dwelling = false;
+  scan_idx = 0;
   OwlSquareStop(&sq);
   strncpy(status_label, label, sizeof(status_label) - 1);
   status_label[sizeof(status_label) - 1] = '\0';
@@ -348,6 +351,10 @@ static void finishScan(const char *label) {
     drawInfoPanel(nullptr);
     drawProgressBar();
   }
+}
+
+static void finishScan(const char *label) {
+  stopAllMotion(label);
 }
 
 static void dispatchNextPoint() {
@@ -393,8 +400,8 @@ static void startScan(int corners_only) {
     Serial.println("ERR START requires ARM <session_id>");
     return;
   }
-  if (scan_active) {
-    Serial.println("ERR START already active");
+  if (demo_mode != OWL_DEMO_IDLE) {
+    Serial.println("ERR BUSY stop active mode first");
     return;
   }
   if (OwlGroundScanBuild(&scan, &geom, &ctrl.cal, corners_only) != 0) {
@@ -405,7 +412,7 @@ static void startScan(int corners_only) {
   scan_idx = 0;
   done_count = 0;
   dwelling = false;
-  scan_active = true;
+  demo_mode = OWL_DEMO_GRID_SCAN;
   strncpy(status_label, corners_only ? "CORNERS" : "SCANNING", sizeof(status_label) - 1);
   drawFullUI();
   Serial.printf("OK %s total=%u reachable=%u oob=%u\n",
@@ -455,22 +462,33 @@ static void handleCommand(char *line) {
 
   uint32_t now = millis();
   if (strcmp(argv[0], "HELP") == 0) {
-    Serial.println("CMDS: HELP | STATUS | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | CORNERS | START | SQUARE [laps] | STOP | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
+    Serial.println("CMDS: HELP | STATUS | PING | STOP | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | CORNERS | START | SQUARE [laps] | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
+    return;
+  }
+  if (strcmp(argv[0], "PING") == 0 && argc == 1) {
+    OwlGimbalHeartbeat(&ctrl, now);
+    Serial.println("OK PONG");
     return;
   }
   if (strcmp(argv[0], "STATUS") == 0) {
-    Serial.printf("STATUS cal=%u armed=%u pwm=%u scanning=%u done=%u/%u oob=%u pan=%+.1f tilt=%+.1f\n",
-                  (unsigned)ctrl.calibrated, (unsigned)ctrl.armed, (unsigned)ctrl.pwm_enabled,
-                  (unsigned)scan_active, (unsigned)done_count, (unsigned)scan.reachable_count,
+    const char *mname = (demo_mode == OWL_DEMO_GRID_SCAN) ? "SCAN" :
+                        (demo_mode == OWL_DEMO_SQUARE) ? "SQUARE" : "IDLE";
+    Serial.printf("STATUS mode=%s cal=%u armed=%u pwm=%u done=%u/%u oob=%u pan=%+.1f tilt=%+.1f\n",
+                  mname, (unsigned)ctrl.calibrated, (unsigned)ctrl.armed, (unsigned)ctrl.pwm_enabled,
+                  (unsigned)done_count, (unsigned)scan.reachable_count,
                   (unsigned)scan.oob_count, ctrl.current_pan_cdeg / 100.0f, ctrl.current_tilt_cdeg / 100.0f);
     return;
   }
   if (strcmp(argv[0], "STOP") == 0) {
-    finishScan("STOPPED");
-    Serial.println("OK STOP pwm=0 armed=0");
+    stopAllMotion("STOPPED");
+    Serial.println("OK STOP pwm=0 armed=0 (laser_power=external_manual)");
     return;
   }
   if (strcmp(argv[0], "CAL_DEFAULT") == 0 && argc == 2 && strcmp(argv[1], "VERIFIED") == 0) {
+    if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_CAL_DEFAULT)) {
+      Serial.println("ERR BUSY stop active mode first");
+      return;
+    }
     OwlGimbalCalibration cal = {};
     cal.cal_id = 1u;
     cal.pan.min_cdeg = -7500; cal.pan.max_cdeg = 7000;
@@ -483,23 +501,23 @@ static void handleCommand(char *line) {
     cal.max_accel_cdeg_s2 = 14000;
     cal.update_period_ms = 20;
     cal.default_settle_ms = 200;
-    cal.watchdog_timeout_ms = 0; /* Standalone laser demo; STOP always cancels immediately. */
+    cal.watchdog_timeout_ms = OWL_DEMO_WATCHDOG_MS;
     cal.clearance_verified = 1;
     OwlGimbalStatus st = OwlGimbalSetCalibration(&ctrl, &cal, now);
     applyOutputs();
     if (st == OWL_GIMBAL_OK) {
       OwlGroundScanBuild(&scan, &geom, &ctrl.cal, 0);
       drawFullUI();
-      Serial.printf("OK CAL_DEFAULT cal_id=1 armed=0 pan_dir=%d tilt_dir=%d\n",
-                    (int)pan_dir, (int)tilt_dir);
+      Serial.printf("OK CAL_DEFAULT cal_id=1 armed=0 pan_dir=%d tilt_dir=%d watchdog_ms=%lu\n",
+                    (int)pan_dir, (int)tilt_dir, (unsigned long)OWL_DEMO_WATCHDOG_MS);
     } else {
       Serial.printf("ERR CAL code=%d\n", (int)st);
     }
     return;
   }
   if (strcmp(argv[0], "FLIP") == 0 && argc == 2) {
-    if (scan_active) {
-      Serial.println("ERR FLIP stop scan first");
+    if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_FLIP)) {
+      Serial.println("ERR BUSY stop active mode first");
       return;
     }
     if (strcmp(argv[1], "pan") == 0) {
@@ -523,8 +541,15 @@ static void handleCommand(char *line) {
     return;
   }
   if (strcmp(argv[0], "ARM") == 0 && argc == 2) {
+    if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_ARM)) {
+      Serial.println("ERR BUSY stop active mode first");
+      return;
+    }
     uint32_t sid = 0;
-    if (!parseU32(argv[1], &sid)) { Serial.println("ERR ARM session"); return; }
+    if (OwlDemoParseU32Range(argv[1], 1u, 0xFFFFFFFFu, &sid) != 0) {
+      Serial.println("ERR ARM session");
+      return;
+    }
     OwlGimbalStatus st = OwlGimbalBeginSession(&ctrl, sid, now);
     if (st == OWL_GIMBAL_OK) {
       cmd_seq = 1;
@@ -536,22 +561,16 @@ static void handleCommand(char *line) {
     return;
   }
   if (strcmp(argv[0], "GEOM") == 0 && argc == 8) {
-    float h = 0, y0 = 0, y1 = 0, xh = 0, tref = 0;
-    uint32_t r = 0, c = 0;
-    if (!parseFloatStrict(argv[1], &h) || !parseFloatStrict(argv[2], &y0) ||
-        !parseFloatStrict(argv[3], &y1) || !parseFloatStrict(argv[4], &xh) ||
-        !parseFloatStrict(argv[5], &tref) || !parseU32(argv[6], &r) || !parseU32(argv[7], &c)) {
-      Serial.println("ERR GEOM args");
+    if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_GEOM)) {
+      Serial.println("ERR BUSY stop active mode first");
       return;
     }
     OwlGroundGeom ng = geom;
-    ng.height_mm = (int32_t)lroundf(h * 10.0f);
-    ng.y_near_mm = (int32_t)lroundf(y0 * 10.0f);
-    ng.y_far_mm = (int32_t)lroundf(y1 * 10.0f);
-    ng.x_half_mm = (int32_t)lroundf(xh * 10.0f);
-    ng.tilt_ref_cdeg = (int32_t)lroundf(tref * 100.0f);
-    ng.rows = (uint8_t)r;
-    ng.cols = (uint8_t)c;
+    if (OwlDemoParseGeomArgs(argv[1], argv[2], argv[3], argv[4],
+                             argv[5], argv[6], argv[7], &ng) != 0) {
+      Serial.println("ERR GEOM invalid");
+      return;
+    }
     OwlGroundScan tmp_scan;
     if (OwlGroundScanBuild(&tmp_scan, &ng, ctrl.calibrated ? &ctrl.cal : nullptr, 0) != 0) {
       Serial.println("ERR GEOM invalid");
@@ -561,7 +580,8 @@ static void handleCommand(char *line) {
     scan = tmp_scan;
     drawFullUI();
     Serial.printf("OK GEOM H=%.1fcm Y=%.1f..%.1fcm %ux%u reachable=%u oob=%u\n",
-                  h, y0, y1, (unsigned)r, (unsigned)c,
+                  geom.height_mm / 10.0f, geom.y_near_mm / 10.0f, geom.y_far_mm / 10.0f,
+                  (unsigned)geom.rows, (unsigned)geom.cols,
                   (unsigned)scan.reachable_count, (unsigned)scan.oob_count);
     return;
   }
@@ -574,30 +594,32 @@ static void handleCommand(char *line) {
     return;
   }
   if (strcmp(argv[0], "SQUARE") == 0 && (argc == 1 || argc == 2)) {
+    if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_SQUARE)) {
+      Serial.println("ERR BUSY stop active mode first");
+      return;
+    }
     uint32_t laps = 1;
-    if (argc == 2 && (!parseU32(argv[1], &laps) || laps < 1 || laps > 5)) {
+    if (argc == 2 && OwlDemoParseU32Range(argv[1], 1u, 5u, &laps) != 0) {
       Serial.println("ERR SQUARE laps must be 1..5");
       return;
     }
     if (!ctrl.calibrated) { Serial.println("ERR SQUARE requires CAL_DEFAULT VERIFIED"); return; }
     if (!ctrl.armed) { Serial.println("ERR SQUARE requires ARM <session_id>"); return; }
-    if (scan_active || square_active) { Serial.println("ERR SQUARE busy"); return; }
     if (OwlSquareStart(&sq, &geom, &ctrl.cal, nullptr, (uint8_t)laps,
                        ctrl.pan_us, ctrl.tilt_us, now) != 0) {
       Serial.println("ERR SQUARE OOB or invalid geometry");
       return;
     }
-    square_active = true;
+    demo_mode = OWL_DEMO_SQUARE;
     sq_ui_div = 0;
-    if (!servos_attached) {
-      pan_servo.setPeriodHertz(OWL_GIMBAL_PWM_HZ);
-      tilt_servo.setPeriodHertz(OWL_GIMBAL_PWM_HZ);
-      pan_servo.attach(OWL_GIMBAL_PIN_PAN, OWL_GIMBAL_HARD_MIN_US, OWL_GIMBAL_HARD_MAX_US);
-      tilt_servo.attach(OWL_GIMBAL_PIN_TILT, OWL_GIMBAL_HARD_MIN_US, OWL_GIMBAL_HARD_MAX_US);
-      servos_attached = true;
-    }
-    pan_servo.writeMicroseconds(sq.out_pan_us);
-    tilt_servo.writeMicroseconds(sq.out_tilt_us);
+    ctrl.pwm_enabled = 1u;
+    ctrl.state = OWL_GIMBAL_STATE_MOVING;
+    ctrl.pan_us = sq.out_pan_us;
+    ctrl.tilt_us = sq.out_tilt_us;
+    ctrl.current_pan_cdeg = sq.cur_pan_cdeg;
+    ctrl.current_tilt_cdeg = sq.cur_tilt_cdeg;
+    OwlGimbalHeartbeat(&ctrl, now);
+    applyOutputs();
     drawSquareFullUI();
     drawSquareFrame();
     Serial.printf("OK SQUARE laps=%lu edge_ms=%lu dwell_ms=%lu\n",
@@ -612,6 +634,7 @@ void setup() {
   Serial.begin(115200);
   pinMode(OWL_TFT_PIN_CS, OUTPUT);
   digitalWrite(OWL_TFT_PIN_CS, HIGH);
+  pinMode(OWL_LOCAL_STOP_PIN, INPUT_PULLUP);
 
   ESP32PWM::allocateTimer(0);
   ESP32PWM::allocateTimer(1);
@@ -636,34 +659,57 @@ void setup() {
 }
 
 void loop() {
+  if (demo_mode != OWL_DEMO_IDLE && digitalRead(OWL_LOCAL_STOP_PIN) == LOW) {
+    stopAllMotion("BTN STOP");
+    Serial.println("EVENT LOCAL_BTN_STOP pwm=0 armed=0 (laser_power=external_manual)");
+  }
+
   size_t budget = OWL_SERIAL_BUDGET_BYTES;
   while (budget > 0 && Serial.available() > 0) {
-    char c = (char)Serial.read();
+    uint8_t b = (uint8_t)Serial.read();
     --budget;
-    if (c == '\r' || c == '\n') {
+    if (b == '\r' || b == '\n') {
       if (cmd_overflow) {
         cmd_len = 0;
         cmd_overflow = false;
+        cmd_bad_char = false;
         Serial.println("ERR OVERFLOW");
+      } else if (cmd_bad_char) {
+        cmd_len = 0;
+        cmd_bad_char = false;
+        Serial.println("ERR BAD_CHAR");
       } else if (cmd_len > 0) {
         cmd_buf[cmd_len] = '\0';
         cmd_len = 0;
         handleCommand(cmd_buf);
       }
-    } else if (!cmd_overflow) {
-      if (cmd_len + 1 >= sizeof(cmd_buf)) cmd_overflow = true;
-      else cmd_buf[cmd_len++] = c;
+    } else if (!cmd_overflow && !cmd_bad_char) {
+      if (!OwlDemoLineCharValid(b)) {
+        cmd_bad_char = true;
+      } else if (cmd_len + 1 >= sizeof(cmd_buf)) {
+        cmd_overflow = true;
+      } else {
+        cmd_buf[cmd_len++] = (char)b;
+      }
     }
   }
 
   uint32_t now = millis();
   if ((uint32_t)(now - last_loop_ms) >= 20u) {
     last_loop_ms = now;
-    if (square_active) {
+    if (demo_mode == OWL_DEMO_SQUARE) {
+      if (OwlDemoWatchdogExpired(now, ctrl.last_heartbeat_ms, ctrl.cal.watchdog_timeout_ms)) {
+        Serial.println("FAULT WATCHDOG_TIMEOUT pwm=0 armed=0");
+        stopAllMotion("WDG TIMEOUT");
+        return;
+      }
       if (OwlSquareTick(&sq, now)) {
-        if (sq.output_changed && servos_attached) {
-          pan_servo.writeMicroseconds(sq.out_pan_us);
-          tilt_servo.writeMicroseconds(sq.out_tilt_us);
+        ctrl.pan_us = sq.out_pan_us;
+        ctrl.tilt_us = sq.out_tilt_us;
+        ctrl.current_pan_cdeg = sq.cur_pan_cdeg;
+        ctrl.current_tilt_cdeg = sq.cur_tilt_cdeg;
+        if (sq.output_changed) {
+          applyOutputs();
         }
         if (sq.phase == OWL_SQ_EDGE && sq.cur_edge != sq_prev_edge) {
           sq_prev_edge = sq.cur_edge;
@@ -678,7 +724,7 @@ void loop() {
         }
         if (sq.phase == OWL_SQ_DONE) {
           Serial.printf("SQUARE_DONE laps=%u\n", (unsigned)sq.total_laps);
-          finishScan("SQ DONE");
+          stopAllMotion("SQ DONE");
         }
       }
       return;
@@ -687,7 +733,13 @@ void loop() {
     int did_settle = OwlGimbalTick(&ctrl, now, &settled);
     applyOutputs();
 
-    if (scan_active && did_settle) {
+    if (demo_mode == OWL_DEMO_GRID_SCAN && ctrl.state == OWL_GIMBAL_STATE_FAULT_TIMEOUT) {
+      Serial.println("FAULT WATCHDOG_TIMEOUT pwm=0 armed=0");
+      stopAllMotion("WDG TIMEOUT");
+      return;
+    }
+
+    if (demo_mode == OWL_DEMO_GRID_SCAN && did_settle) {
       OwlScanPoint *pt = &scan.points[scan_idx];
       pt->status = OWL_SCAN_PT_DONE;
       ++done_count;
@@ -701,7 +753,7 @@ void loop() {
                     pt->pan_cdeg / 100.0f, pt->tilt_cdeg / 100.0f);
       dwelling = true;
       dwell_start_ms = now;
-    } else if (scan_active && dwelling) {
+    } else if (demo_mode == OWL_DEMO_GRID_SCAN && dwelling) {
       if ((uint32_t)(now - dwell_start_ms) >= geom.dwell_ms) {
         dwelling = false;
         ++scan_idx;
