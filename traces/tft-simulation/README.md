@@ -15,3 +15,12 @@
 - 主机测试通过，覆盖网格插值、温度边界、分块与整帧一致性以及等温线绘制（`esp32/tft_isotherm_demo/simulated_field.c` 与 `tft_isotherms.c`）。
 - `arduino-cli` 对 `esp32:esp32:esp32`（`arduino-esp32 4.0.0` + `LovyanGFX`）编译 [ESP32 模拟等温线演示](../../esp32/tft_isotherm_demo/README.md) 通过。
 - 此记录尚未确认彩屏运行本工程时的实际色序、方向、刷新效果、与小熊派 OLED 的双屏并行及独立供电表现。烧录上板后补充实测。
+
+## 最新版（a23f4f3）ESP32 上板实测记录
+
+- **硬件与串口**：`ESP32-D0WD-V3 (rev v3.1)`，MAC `b4:bf:e9:dd:e6:b0`，`COM9`（`115200 8N1`），3.5" ST7796S SPI 彩屏
+- **工具链与依赖**：`arduino-esp32 4.0.0`、`LovyanGFX 1.3.2`
+- **编译与烧录**：Flash `351759 bytes (26%)` / `1310720 bytes`，RAM `35116 bytes (10%)` / `327680 bytes`（`Hash of data verified`）
+- **启动日志**：见 [serial.log](./serial.log)（`[Thermo_Owl] ESP32 TFT ST7796S display started (480x320, SPI3_HOST)`）
+- **肉眼视觉确认**：横屏 `480×320` 方向正常、高温红橙/低温深蓝色序正确（无红蓝反色或黑白反相）、等温线与右侧色标连续稳定刷新无花屏或明显闪烁。
+- **未验证范围**：未测单帧微秒耗时；暂未验证 BearPi OLED 双屏并行、独立供电及双板 UART 联调。
