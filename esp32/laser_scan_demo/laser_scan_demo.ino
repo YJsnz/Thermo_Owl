@@ -87,6 +87,8 @@ static OwlSquareDemo sq;
 
 static bool tft_ready = false;
 static bool servos_attached = false;
+static uint16_t last_written_pan_us = 0;
+static uint16_t last_written_tilt_us = 0;
 static OwlDemoMode demo_mode = OWL_DEMO_IDLE;
 static bool dwelling = false;
 static uint16_t scan_idx = 0;
@@ -123,15 +125,25 @@ static void applyOutputs() {
       pan_servo.attach(OWL_GIMBAL_PIN_PAN, OWL_GIMBAL_HARD_MIN_US, OWL_GIMBAL_HARD_MAX_US);
       tilt_servo.attach(OWL_GIMBAL_PIN_TILT, OWL_GIMBAL_HARD_MIN_US, OWL_GIMBAL_HARD_MAX_US);
       servos_attached = true;
+      last_written_pan_us = 0;
+      last_written_tilt_us = 0;
     }
-    pan_servo.writeMicroseconds(ctrl.pan_us);
-    tilt_servo.writeMicroseconds(ctrl.tilt_us);
+    if (ctrl.pan_us != last_written_pan_us) {
+      pan_servo.writeMicroseconds(ctrl.pan_us);
+      last_written_pan_us = ctrl.pan_us;
+    }
+    if (ctrl.tilt_us != last_written_tilt_us) {
+      tilt_servo.writeMicroseconds(ctrl.tilt_us);
+      last_written_tilt_us = ctrl.tilt_us;
+    }
   } else {
 #if !OWL_GIMBAL_SAFE_HOLD
     if (servos_attached) {
       pan_servo.detach();
       tilt_servo.detach();
       servos_attached = false;
+      last_written_pan_us = 0;
+      last_written_tilt_us = 0;
     }
 #endif
   }
@@ -330,7 +342,7 @@ static void drawSquareFrame() {
 
   tft.setTextColor(COL_MUTED, COL_PANEL);
   tft.setCursor(PANEL_X + 10, GRID_Y + 172);
-  tft.print("QUINTIC 65deg/s");
+  tft.print("QUINTIC 38deg/s");
   tft.setCursor(PANEL_X + 10, GRID_Y + 188);
   tft.print("CORE0 UI / CORE1 50Hz");
 
@@ -809,14 +821,13 @@ void setup() {
   pinMode(OWL_LOCAL_STOP_PIN, INPUT_PULLUP);
 
   ESP32PWM::allocateTimer(0);
-  ESP32PWM::allocateTimer(1);
 
   OwlGimbalInit(&ctrl, millis());
   OwlGroundGeomDefault(&geom);
-  /* Bench-calibrated defaults for current gimbal mounting posture. */
-  geom.y_near_mm = 400;
-  geom.y_far_mm = 1600;
-  geom.x_half_mm = 650;
+  /* Bench-calibrated defaults for current gimbal mounting posture (1m x 1m). */
+  geom.y_near_mm = 500;
+  geom.y_far_mm = 1500;
+  geom.x_half_mm = 500;
   geom.tilt_ref_cdeg = 3500;
   OwlGroundScanBuild(&scan, &geom, nullptr, 0);
 
@@ -912,10 +923,22 @@ void loop() {
         }
 #endif
         if (sq.phase == OWL_SQ_DONE) {
-          Serial.printf("SQUARE_DONE laps=%u ticks=%lu max_dt_us=%lu overruns=%lu\n",
+          Serial.printf("SQUARE_DONE laps=%u ticks=%lu max_dt_us=%lu overruns=%lu (returning HOME, hold armed=1)\n",
                         (unsigned)sq.total_laps, (unsigned long)sq_ticks,
                         (unsigned long)sq_max_dt_us, (unsigned long)sq_overruns);
-          stopAllMotion("SQ DONE");
+          demo_mode = OWL_DEMO_IDLE;
+          OwlSquareStop(&sq);
+          strncpy(status_label, "SQ HOME", sizeof(status_label) - 1);
+          status_label[sizeof(status_label) - 1] = '\0';
+          OwlGimbalMoveCmd m = {};
+          m.scan_id = scan_id_counter;
+          m.cmd_seq = cmd_seq++;
+          m.target_pan_cdeg = 0;
+          m.target_tilt_cdeg = 0;
+          m.settle_ms = 150u;
+          OwlGimbalCommandMove(&ctrl, &m, now);
+          OwlGimbalHeartbeat(&ctrl, now);
+          applyOutputs();
         }
       }
       return;

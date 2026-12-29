@@ -11,11 +11,11 @@
 void OwlSquareConfigDefault(OwlSquareConfig *cfg)
 {
     if (!cfg) return;
-    cfg->approach_ms = 1200u;
-    cfg->edge_ms = 1500u;
-    cfg->dwell_ms = 250u;
-    cfg->return_ms = 800u;
-    cfg->target_deg_s = 65.0f;
+    cfg->approach_ms = 1400u;
+    cfg->edge_ms = 1800u;
+    cfg->dwell_ms = 350u;
+    cfg->return_ms = 1000u;
+    cfg->target_deg_s = 38.0f;
     cfg->lpf_alpha = 1.0f; /* Quintic profile is already C2 smooth; bypass EMA tail lag. */
     cfg->deadband_us = 0u; /* Zero deadband in motion avoids SG90 stick-slip; dwell locks exact pulse. */
 }
@@ -86,10 +86,14 @@ static void ApplyTargetXY(OwlSquareDemo *sq, int32_t x_mm, int32_t y_mm, int loc
     int32_t dp = (int32_t)cand_pan - (int32_t)sq->out_pan_us;
     int32_t dt = (int32_t)cand_tilt - (int32_t)sq->out_tilt_us;
     const int32_t max_step_us = 25;
-    if (dp > max_step_us) cand_pan = (uint16_t)(sq->out_pan_us + max_step_us);
-    else if (dp < -max_step_us) cand_pan = (uint16_t)(sq->out_pan_us - max_step_us);
-    if (dt > max_step_us) cand_tilt = (uint16_t)(sq->out_tilt_us + max_step_us);
-    else if (dt < -max_step_us) cand_tilt = (uint16_t)(sq->out_tilt_us - max_step_us);
+    int32_t peak = abs(dp) > abs(dt) ? abs(dp) : abs(dt);
+    if (peak > max_step_us) {
+        float scale = (float)max_step_us / (float)peak;
+        cand_pan = ClampU16((int32_t)sq->out_pan_us + (int32_t)lroundf((float)dp * scale),
+                            sq->cal.pan.min_us, sq->cal.pan.max_us);
+        cand_tilt = ClampU16((int32_t)sq->out_tilt_us + (int32_t)lroundf((float)dt * scale),
+                             sq->cal.tilt.min_us, sq->cal.tilt.max_us);
+    }
 
     sq->output_changed = 0u;
     if (sq->cfg.deadband_us == 0u) {
@@ -169,8 +173,8 @@ int OwlSquareStart(OwlSquareDemo *sq,
             int32_t dt = abs(t1 - t0);
             float max_deg = (float)(dp > dt ? dp : dt) * 0.01f;
             float ms = (max_deg / sq->cfg.target_deg_s) * 1000.0f;
-            if (ms < 600.0f) ms = 600.0f;
-            if (ms > 2000.0f) ms = 2000.0f;
+            if (ms < 1200.0f) ms = 1200.0f;
+            if (ms > 3200.0f) ms = 3200.0f;
             dur = (uint32_t)lroundf(ms);
         }
         sq->edge_dur_ms[i] = dur;
