@@ -567,7 +567,7 @@ static void handleCommand(char *line) {
   bool stopped = stopIfUnsafe();
   uint32_t now = millis();
   if (strcmp(argv[0], "HELP") == 0) {
-    Serial.println("CMDS: HELP | STATUS | PING | STOP | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | CORNERS | START | SQUARE [laps] | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
+    Serial.println("CMDS: HELP | STATUS | PING | STOP | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | HOME | GOTO <pan> <tilt> | CORNERS | START | SQUARE [laps] | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
     return;
   }
   if (strcmp(argv[0], "PING") == 0 && argc == 1) {
@@ -691,6 +691,56 @@ static void handleCommand(char *line) {
                   geom.height_mm / 10.0f, geom.y_near_mm / 10.0f, geom.y_far_mm / 10.0f,
                   (unsigned)geom.rows, (unsigned)geom.cols,
                   (unsigned)scan.reachable_count, (unsigned)scan.oob_count);
+    return;
+  }
+  if ((strcmp(argv[0], "HOME") == 0 && argc == 1) ||
+      (strcmp(argv[0], "GOTO") == 0 && argc == 3)) {
+    if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_GOTO)) {
+      Serial.println("ERR BUSY stop active mode first");
+      return;
+    }
+    if (stopIfUnsafe()) return;
+    if (!ctrl.calibrated) { Serial.println("ERR GOTO requires CAL_DEFAULT VERIFIED"); return; }
+    if (!ctrl.armed) { Serial.println("ERR GOTO requires ARM <session_id>"); return; }
+    double pan_deg = 0.0, tilt_deg = 0.0;
+    if (strcmp(argv[0], "GOTO") == 0) {
+      errno = 0;
+      char *ep = nullptr;
+      pan_deg = strtod(argv[1], &ep);
+      if (errno != 0 || ep == argv[1] || *ep != '\0' || !isfinite(pan_deg) ||
+          pan_deg < -180.0 || pan_deg > 180.0) {
+        Serial.println("ERR GOTO pan");
+        return;
+      }
+      errno = 0;
+      ep = nullptr;
+      tilt_deg = strtod(argv[2], &ep);
+      if (errno != 0 || ep == argv[2] || *ep != '\0' || !isfinite(tilt_deg) ||
+          tilt_deg < -180.0 || tilt_deg > 180.0) {
+        Serial.println("ERR GOTO tilt");
+        return;
+      }
+    }
+    OwlGimbalMoveCmd m = {};
+    m.session_id = ctrl.active_session_id;
+    m.cal_id = ctrl.cal.cal_id;
+    m.scan_id = 0u;
+    m.point_id = 0u;
+    m.seq = cmd_seq++;
+    m.target_pan_cdeg = (int32_t)lround(pan_deg * 100.0);
+    m.target_tilt_cdeg = (int32_t)lround(tilt_deg * 100.0);
+    m.settle_ms = 150u;
+    OwlGimbalStatus st = OwlGimbalCommandMove(&ctrl, &m, now);
+    if (st != OWL_GIMBAL_OK) {
+      Serial.printf("ERR GOTO code=%d\n", (int)st);
+      return;
+    }
+    last_external_ping_ms = now;
+    OwlGimbalHeartbeat(&ctrl, now);
+    if (stopIfUnsafe()) return;
+    applyOutputs();
+    Serial.printf("OK %s pan=%+.1f tilt=%+.1f (hold until STOP/watchdog)\n",
+                  argv[0], pan_deg, tilt_deg);
     return;
   }
   if (strcmp(argv[0], "CORNERS") == 0 && argc == 1) {
