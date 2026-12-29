@@ -1,4 +1,8 @@
-"""Validate Thermo_Owl v1 env messages against their JSON Schema."""
+"""Validate Thermo_Owl v1 env messages against their JSON Schema.
+
+MQTT 主题与消息体 device 的一致性属于传输层检查，不在本 schema 测试范围内；
+该检查列入 tests/integration/README.md 的后续接入验证。
+"""
 
 from __future__ import annotations
 
@@ -11,6 +15,9 @@ from jsonschema import Draft202012Validator
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = ROOT / "contracts" / "v1" / "env.schema.json"
 EXAMPLE_DIR = ROOT / "contracts" / "v1" / "examples"
+
+UINT32_MAX = 2**32 - 1
+SAFE_INT_MAX = 2**53 - 1
 
 
 def load_json(path: Path) -> dict:
@@ -35,72 +42,169 @@ def main() -> int:
     validator = Draft202012Validator(schema)
     checks = 0
 
-    for filename in (
-        "env_air_temperature.json",
-        "env_zero_celsius.json",
-        "env_invalid.json",
-        "env_humidity.json",
-        "env_illuminance.json",
-    ):
-        expect_valid(validator, filename, load_json(EXAMPLE_DIR / filename))
+    example_files = sorted(EXAMPLE_DIR.glob("env_*.json"))
+    if not example_files:
+        raise AssertionError("no env examples found")
+    for path in example_files:
+        expect_valid(validator, path.name, load_json(path))
         checks += 1
 
     base = load_json(EXAMPLE_DIR / "env_air_temperature.json")
 
-    for flags in (0, 1, 2, 3):
-        message = copy.deepcopy(base)
-        message["flags"] = flags
-        expect_valid(validator, f"quality flags {flags}", message)
+    def message(**overrides) -> dict:
+        result = copy.deepcopy(base)
+        result.update(overrides)
+        return result
+
+    def valid(name: str, **overrides) -> None:
+        nonlocal checks
+        expect_valid(validator, name, message(**overrides))
         checks += 1
 
-    for value in (0, 100):
-        message = copy.deepcopy(base)
-        message.update(kind="humidity", unit="percent_rh", value=value)
-        expect_valid(validator, f"humidity {value}", message)
+    def invalid(name: str, msg: dict) -> None:
+        nonlocal checks
+        expect_invalid(validator, name, msg)
         checks += 1
 
-    for value in (0, 320):
-        message = copy.deepcopy(base)
-        message.update(kind="illuminance", unit="lux", value=value)
-        expect_valid(validator, f"illuminance {value}", message)
-        checks += 1
+    def invalid_update(name: str, **overrides) -> None:
+        invalid(name, message(**overrides))
 
-    cases = {
-        "missing value": lambda message: message.pop("value"),
-        "missing flags": lambda message: message.pop("flags"),
-        "unknown field": lambda message: message.__setitem__("extra", 1),
-        "wrong schema": lambda message: message.__setitem__("schema", "ts/v2/env"),
-        "unknown kind": lambda message: message.__setitem__("kind", "pressure"),
-        "unit does not match kind": lambda message: message.__setitem__("unit", "lux"),
-        "kind and unit both swapped": lambda message: message.update(
-            kind="humidity", unit="centi_celsius"
-        ),
-        "float temperature": lambda message: message.__setitem__("value", 24.12),
-        "negative seq": lambda message: message.__setitem__("seq", -1),
-        "seq too large": lambda message: message.__setitem__("seq", 4294967296),
-        "negative time": lambda message: message.__setitem__("t_mono_ms", -1),
-        "flags too large": lambda message: message.__setitem__("flags", 4),
-        "flags negative": lambda message: message.__setitem__("flags", -1),
-        "humidity above 100": lambda message: message.update(
-            kind="humidity", unit="percent_rh", value=101
-        ),
-        "humidity below 0": lambda message: message.update(
-            kind="humidity", unit="percent_rh", value=-1
-        ),
-        "negative illuminance": lambda message: message.update(
-            kind="illuminance", unit="lux", value=-1
-        ),
-        "device contains slash": lambda message: message.__setitem__(
-            "device", "bear/pi"
-        ),
-        "empty device": lambda message: message.__setitem__("device", ""),
-    }
+    for field in schema["required"]:
+        msg = copy.deepcopy(base)
+        msg.pop(field)
+        invalid(f"missing {field}", msg)
 
-    for name, mutate in cases.items():
-        message = copy.deepcopy(base)
-        mutate(message)
-        expect_invalid(validator, name, message)
-        checks += 1
+    valid_ids = (
+        ("single char", "a"),
+        ("digit first", "0device"),
+        ("allowed punctuation", "bear_01.A-B"),
+        ("max length 64", "a" * 64),
+    )
+    invalid_ids = (
+        ("empty", ""),
+        ("length 65", "a" * 65),
+        ("leading dot", ".device"),
+        ("leading hyphen", "-device"),
+        ("leading underscore", "_device"),
+        ("trailing newline", "bearpi-01\n"),
+        ("leading newline", "\nbearpi-01"),
+        ("trailing space", "bearpi-01 "),
+        ("leading space", " bearpi-01"),
+        ("embedded space", "bearpi 01"),
+        ("tab", "bearpi\t01"),
+        ("NUL", "bearpi\x00" + "01"),
+        ("control char", "bearpi\u0001" + "01"),
+        ("MQTT slash", "bearpi/01"),
+        ("MQTT plus", "bearpi+01"),
+        ("MQTT hash", "bearpi#01"),
+    )
+    for field in ("device", "boot_id"):
+        for label, value in valid_ids:
+            valid(f"{field} {label}", **{field: value})
+        for label, value in invalid_ids:
+            invalid_update(f"{field} {label}", **{field: value})
+
+    for value in (-4000, -500, 0, 2412, 12500):
+        valid(f"air_temperature {value}", value=value)
+    for value in (-4001, 12501, 2**100):
+        invalid_update(f"air_temperature out of range {value}", value=value)
+
+    for value in (0, 54, 100):
+        valid(f"humidity {value}", kind="humidity", unit="percent_rh", value=value)
+    for value in (-1, 101):
+        invalid_update(
+            f"humidity out of range {value}",
+            kind="humidity",
+            unit="percent_rh",
+            value=value,
+        )
+
+    for value in (0, 320, 65535):
+        valid(
+            f"illuminance {value}",
+            kind="illuminance",
+            unit="lux",
+            value=value,
+        )
+    for value in (-1, 65536):
+        invalid_update(
+            f"illuminance out of range {value}",
+            kind="illuminance",
+            unit="lux",
+            value=value,
+        )
+
+    for value in (0, UINT32_MAX):
+        valid(f"seq {value}", seq=value)
+    for value in (-1, UINT32_MAX + 1):
+        invalid_update(f"seq out of range {value}", seq=value)
+    for value in (0, UINT32_MAX, UINT32_MAX + 1, SAFE_INT_MAX):
+        valid(f"t_mono_ms {value}", t_mono_ms=value)
+    for value in (-1, SAFE_INT_MAX + 1, 2**64 - 1):
+        invalid_update(f"t_mono_ms out of range {value}", t_mono_ms=value)
+
+    kinds = (
+        ("air_temperature", "centi_celsius", 2412),
+        ("humidity", "percent_rh", 54),
+        ("illuminance", "lux", 320),
+    )
+    for kind, unit, value in kinds:
+        for flags in (0, 2):
+            valid(
+                f"{kind} flags {flags}",
+                kind=kind,
+                unit=unit,
+                value=value,
+                flags=flags,
+            )
+        for flags in (1, 3):
+            valid(
+                f"{kind} flags {flags} placeholder",
+                kind=kind,
+                unit=unit,
+                value=0,
+                flags=flags,
+            )
+            invalid_update(
+                f"{kind} flags {flags} nonzero",
+                kind=kind,
+                unit=unit,
+                value=value,
+                flags=flags,
+            )
+
+    invalid_update(
+        "humidity INVALID raw -1 must use placeholder 0",
+        kind="humidity",
+        unit="percent_rh",
+        value=-1,
+        flags=1,
+    )
+    invalid_update(
+        "illuminance INVALID raw -1 must use placeholder 0",
+        kind="illuminance",
+        unit="lux",
+        value=-1,
+        flags=1,
+    )
+
+    invalid_update("unknown kind", kind="pressure")
+    invalid_update("unit does not match kind", unit="lux")
+    invalid_update("kind and unit both swapped", kind="humidity", unit="centi_celsius")
+    invalid_update("wrong schema", schema="ts/v2/env")
+    invalid_update("float value", value=24.12)
+    invalid_update("string value", value="2412")
+    invalid_update("null value", value=None)
+    invalid_update("boolean value", value=True)
+    invalid_update("seq float", seq=1.5)
+    invalid_update("t_mono_ms float", t_mono_ms=1.5)
+    invalid_update("flags above 3", flags=4)
+    invalid_update("flags below 0", flags=-1)
+    invalid_update("device not string", device=123)
+    invalid_update("boot_id not string", boot_id=None)
+    msg = copy.deepcopy(base)
+    msg["extra"] = 1
+    invalid("unknown field", msg)
 
     print(f"contracts v1 env: OK ({checks} cases)")
     return 0
