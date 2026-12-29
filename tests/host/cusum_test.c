@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include "cusum.h"
@@ -14,11 +15,63 @@ static OwlSignalResult Feed(int value, uint32_t flags)
     return OwlSignalStep(&s, r, t);
 }
 
+static void TestNumericLimits(void)
+{
+    OwlCusumConfig c = cfg;
+    c.warmup = 2;
+    const double invalid[] = {NAN, INFINITY, -INFINITY, 0, -1, DBL_MIN, 0.999};
+    for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        c.sigma_min = invalid[i];
+        assert(!OwlCusumInit(&s, &c, 7));
+        OwlSignalResult r = Feed(0, 0);
+        assert(!r.accepted && !r.change && r.score == 0);
+        assert(r.sample.flags == (OWL_BAD_POLICY | OWL_INVALID));
+    }
+    c.sigma_min = 1;
+    assert(OwlCusumInit(&s, &c, 7));
+    Feed(0, 0);
+    Feed(0, 0);
+    OwlSignalResult r = Feed(8000, 0);
+    assert(r.change == OWL_RISE && r.score == 7999.5 && isfinite(r.score));
+
+    c.policy.min_value = INT32_MIN;
+    c.policy.max_value = INT32_MAX;
+    assert(OwlCusumInit(&s, &c, 7));
+    Feed(INT32_MAX, 0);
+    Feed(INT32_MAX, 0);
+    r = Feed(INT32_MIN, 0);
+    assert(r.change == OWL_FALL && isfinite(r.score) && r.score == 4294967294.5);
+
+    /* Faults must be caught before cooldown, division or fmax can hide them. */
+    for (unsigned i = 0; i < 6; ++i) {
+        assert(OwlCusumInit(&s, &c, 7));
+        Feed(0, 0);
+        if (i != 0) Feed(0, 0);
+        switch (i) {
+        case 0: s.m2 = NAN; break;
+        case 1: s.mean = INFINITY; break;
+        case 2: s.sigma = DBL_MIN; break;
+        case 3: s.up = INFINITY; break;
+        case 4: s.down = NAN; break;
+        case 5: Feed(8000, 0); assert(s.frozen); s.sigma = NAN; break;
+        }
+        r = Feed(123, OWL_SUSPECT);
+        assert(!r.accepted && !r.change && r.mean == 0 && r.sigma == 0 && r.score == 0);
+        assert(r.sample.flags == (OWL_INVALID | OWL_NUMERIC_ERROR | OWL_SUSPECT));
+        assert(r.sample.value == 123 && !OwlSampleUsable(&r.sample));
+        assert(!s.frozen && !s.count && s.seen && s.up == 0 && s.down == 0);
+        assert(Feed(0, 0).accepted && s.count == 1);
+        assert(Feed(0, 0).accepted && s.sigma == 1);
+        assert(Feed(8000, 0).change == OWL_RISE);
+    }
+    s.config.k = NAN;
+    r = Feed(0, 0);
+    assert(!r.accepted && (r.sample.flags & OWL_BAD_POLICY) && !s.config.warmup);
+}
+
 int main(void)
 {
-    OwlCusumConfig bad = cfg;
-    bad.sigma_min = NAN;
-    assert(!OwlCusumInit(&s, &bad, 7));
+    TestNumericLimits();
     assert(OwlCusumInit(&s, &cfg, 7));
     t = UINT32_MAX - 15000;
     seq = UINT32_MAX - 4;

@@ -6,7 +6,8 @@
 typedef struct {
     OwlSamplePolicy policy;
     uint32_t warmup, cooldown_ms, max_gap_ms;
-    double sigma_min, k, h;
+    double sigma_min; /* At least one raw integer count. Use the device resolution. */
+    double k, h;
 } OwlCusumConfig;
 
 typedef enum { OWL_FALL = -1, OWL_NO_CHANGE = 0, OWL_RISE = 1 } OwlChange;

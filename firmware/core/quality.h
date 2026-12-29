@@ -15,10 +15,11 @@ enum {
     OWL_OTHER_BOOT = 1u << 10,
     OWL_BAD_KIND = 1u << 11,
     OWL_BAD_POLICY = 1u << 12,
-    OWL_SUSPECT = 1u << 13
+    OWL_SUSPECT = 1u << 13,
+    OWL_NUMERIC_ERROR = 1u << 14
 };
 
 #define OWL_ERRORS (OWL_TIMEOUT | OWL_CHECKSUM | OWL_IO_ERROR | OWL_SATURATED | \
                     OWL_OCCLUDED | OWL_BAD_UNIT | OWL_OUT_OF_RANGE | OWL_BAD_TIME | \
-                    OWL_OTHER_BOOT | OWL_BAD_KIND | OWL_BAD_POLICY)
+                    OWL_OTHER_BOOT | OWL_BAD_KIND | OWL_BAD_POLICY | OWL_NUMERIC_ERROR)
 #endif
