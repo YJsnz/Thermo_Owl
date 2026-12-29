@@ -1,0 +1,11 @@
+{
+  "schema": "ts/v1/env",
+  "device": "bearpi-01",
+  "boot_id": "7d3a9c10",
+  "seq": 50,
+  "t_mono_ms": 207420,
+  "kind": "illuminance",
+  "value": 0,
+  "unit": "lux",
+  "flags": 1
+}

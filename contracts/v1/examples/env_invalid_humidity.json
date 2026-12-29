@@ -1,0 +1,11 @@
+{
+  "schema": "ts/v1/env",
+  "device": "bearpi-01",
+  "boot_id": "7d3a9c10",
+  "seq": 49,
+  "t_mono_ms": 204420,
+  "kind": "humidity",
+  "value": 0,
+  "unit": "percent_rh",
+  "flags": 1
+}
