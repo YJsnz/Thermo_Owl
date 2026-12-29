@@ -326,9 +326,9 @@ static void drawSquareFrame() {
 
   tft.setTextColor(COL_MUTED, COL_PANEL);
   tft.setCursor(PANEL_X + 10, GRID_Y + 172);
-  tft.print("ANTI-JITTER: S-CURVE");
+  tft.print("DUAL-CORE S-CURVE");
   tft.setCursor(PANEL_X + 10, GRID_Y + 188);
-  tft.print("EMA=0.35  DB=2us");
+  tft.print("EMA=0.65  DB=0us");
 
   /* Bottom progress bar based on lap + edge */
   uint32_t total_edges = (uint32_t)sq.total_laps * 4u;
@@ -339,6 +339,84 @@ static void drawSquareFrame() {
   if (fill_w > 2) tft.fillRect(BAR_X + 1, BAR_Y + 1, fill_w - 2, BAR_H - 2, COL_DONE);
   if (fill_w < BAR_W - 2) tft.fillRect(BAR_X + 1 + fill_w, BAR_Y + 1, BAR_W - 2 - fill_w, BAR_H - 2, COL_PANEL);
 }
+
+#ifdef ARDUINO_ARCH_ESP32
+typedef struct {
+  int32_t cur_x_mm;
+  int32_t cur_y_mm;
+  int32_t cur_pan_cdeg;
+  int32_t cur_tilt_cdeg;
+  uint16_t out_pan_us;
+  uint16_t out_tilt_us;
+  OwlSquarePhase phase;
+  uint8_t cur_lap;
+  uint8_t total_laps;
+  uint8_t cur_edge;
+  uint8_t need_full_init;
+  uint8_t dirty_trail;
+  uint8_t dirty_card;
+} UiSquareSnap;
+
+static portMUX_TYPE ui_mux = portMUX_INITIALIZER_UNLOCKED;
+static UiSquareSnap ui_sq_snap = {};
+
+static void publishSquareSnap(bool full_init, bool dirty_trail, bool dirty_card) {
+  portENTER_CRITICAL(&ui_mux);
+  ui_sq_snap.cur_x_mm = sq.cur_x_mm;
+  ui_sq_snap.cur_y_mm = sq.cur_y_mm;
+  ui_sq_snap.cur_pan_cdeg = sq.cur_pan_cdeg;
+  ui_sq_snap.cur_tilt_cdeg = sq.cur_tilt_cdeg;
+  ui_sq_snap.out_pan_us = sq.out_pan_us;
+  ui_sq_snap.out_tilt_us = sq.out_tilt_us;
+  ui_sq_snap.phase = sq.phase;
+  ui_sq_snap.cur_lap = sq.cur_lap;
+  ui_sq_snap.total_laps = sq.total_laps;
+  ui_sq_snap.cur_edge = sq.cur_edge;
+  if (full_init) ui_sq_snap.need_full_init = 1u;
+  if (dirty_trail) ui_sq_snap.dirty_trail = 1u;
+  if (dirty_card) ui_sq_snap.dirty_card = 1u;
+  portEXIT_CRITICAL(&ui_mux);
+}
+
+static void drawSquareTrailOnly(int32_t cur_x_mm, int32_t cur_y_mm, int phase_val) {
+  if (!tft_ready) return;
+  int px, py;
+  sqMapXY(cur_x_mm, cur_y_mm, &px, &py);
+  if (sq_last_px >= 0 && (phase_val == OWL_SQ_EDGE || phase_val == OWL_SQ_DWELL)) {
+    tft.drawLine(sq_last_px, sq_last_py, px, py, COL_DONE);
+    tft.drawLine(sq_last_px + 1, sq_last_py, px + 1, py, COL_DONE);
+  }
+  if (sq_last_px >= 0 && (sq_last_px != px || sq_last_py != py)) {
+    tft.fillCircle(sq_last_px, sq_last_py, 3, phase_val == OWL_SQ_EDGE ? COL_DONE : COL_PANEL);
+  }
+  tft.fillCircle(px, py, 4, COL_MOVING);
+  sq_last_px = px;
+  sq_last_py = py;
+}
+
+static void tftSquareTask(void *) {
+  for (;;) {
+    UiSquareSnap local = {};
+    portENTER_CRITICAL(&ui_mux);
+    local = ui_sq_snap;
+    ui_sq_snap.need_full_init = 0u;
+    ui_sq_snap.dirty_trail = 0u;
+    ui_sq_snap.dirty_card = 0u;
+    portEXIT_CRITICAL(&ui_mux);
+
+    if (local.need_full_init) {
+      drawSquareFullUI();
+    }
+    if (local.dirty_trail) {
+      drawSquareTrailOnly(local.cur_x_mm, local.cur_y_mm, (int)local.phase);
+    }
+    if (local.dirty_card) {
+      drawSquareFrame();
+    }
+    vTaskDelay(pdMS_TO_TICKS(30));
+  }
+}
+#endif
 
 static void stopAllMotion(const char *label) {
   demo_mode = OWL_DEMO_IDLE;
@@ -648,8 +726,12 @@ static void handleCommand(char *line) {
     OwlGimbalHeartbeat(&ctrl, now);
     if (stopIfUnsafe()) return;
     applyOutputs();
+#ifdef ARDUINO_ARCH_ESP32
+    publishSquareSnap(true, true, true);
+#else
     drawSquareFullUI();
     drawSquareFrame();
+#endif
     Serial.printf("OK SQUARE laps=%lu edge_ms=%lu dwell_ms=%lu\n",
                   (unsigned long)laps, (unsigned long)sq.cfg.edge_ms, (unsigned long)sq.cfg.dwell_ms);
     return;
@@ -681,6 +763,9 @@ void setup() {
     tft.setRotation(OWL_TFT_ROTATION);
     drawFullUI();
   }
+#ifdef ARDUINO_ARCH_ESP32
+  xTaskCreatePinnedToCore(tftSquareTask, "tft_sq_ui", 4096, nullptr, 1, nullptr, 0);
+#endif
   last_loop_ms = millis();
   Serial.println("[Thermo_Owl] 1m x 1m laser scan demo ready (disarmed, PWM disabled)");
   Serial.println("Use: CAL_DEFAULT VERIFIED -> ARM 1 -> CORNERS / START / STOP");
@@ -732,17 +817,26 @@ void loop() {
         if (sq.output_changed) {
           applyOutputs();
         }
+        bool edge_changed = false;
         if (sq.phase == OWL_SQ_EDGE && sq.cur_edge != sq_prev_edge) {
           sq_prev_edge = sq.cur_edge;
+          edge_changed = true;
           Serial.printf("SQ_EDGE lap=%u/%u edge=%u/4 x=%ldcm y=%ldcm\n",
                         (unsigned)(sq.cur_lap + 1u), (unsigned)sq.total_laps,
                         (unsigned)(sq.cur_edge + 1u),
                         (long)(sq.cur_x_mm / 10), (long)(sq.cur_y_mm / 10));
         }
-        if (++sq_ui_div >= 5u || sq.phase == OWL_SQ_DONE) {
+#ifdef ARDUINO_ARCH_ESP32
+        if (++sq_ui_div >= 2u || edge_changed || sq.phase == OWL_SQ_DONE) {
+          sq_ui_div = 0u;
+          publishSquareSnap(false, true, edge_changed || sq.phase == OWL_SQ_DONE);
+        }
+#else
+        if (++sq_ui_div >= 5u || edge_changed || sq.phase == OWL_SQ_DONE) {
           sq_ui_div = 0u;
           drawSquareFrame();
         }
+#endif
         if (sq.phase == OWL_SQ_DONE) {
           Serial.printf("SQUARE_DONE laps=%u\n", (unsigned)sq.total_laps);
           stopAllMotion("SQ DONE");

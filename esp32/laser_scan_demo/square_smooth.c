@@ -12,11 +12,11 @@ void OwlSquareConfigDefault(OwlSquareConfig *cfg)
 {
     if (!cfg) return;
     cfg->approach_ms = 1200u;
-    cfg->edge_ms = 2200u;
-    cfg->dwell_ms = 450u;
-    cfg->return_ms = 1000u;
-    cfg->lpf_alpha = 0.35f;
-    cfg->deadband_us = 2u;
+    cfg->edge_ms = 1500u;
+    cfg->dwell_ms = 400u;
+    cfg->return_ms = 800u;
+    cfg->lpf_alpha = 0.65f;
+    cfg->deadband_us = 0u; /* Zero deadband in motion avoids SG90 stick-slip; dwell locks exact pulse. */
 }
 
 static float SCurve(float u)
@@ -83,20 +83,28 @@ static void ApplyTargetXY(OwlSquareDemo *sq, int32_t x_mm, int32_t y_mm, int loc
 
     int32_t dp = (int32_t)cand_pan - (int32_t)sq->out_pan_us;
     int32_t dt = (int32_t)cand_tilt - (int32_t)sq->out_tilt_us;
-    const int32_t max_step_us = 18;
+    const int32_t max_step_us = 25;
     if (dp > max_step_us) cand_pan = (uint16_t)(sq->out_pan_us + max_step_us);
     else if (dp < -max_step_us) cand_pan = (uint16_t)(sq->out_pan_us - max_step_us);
     if (dt > max_step_us) cand_tilt = (uint16_t)(sq->out_tilt_us + max_step_us);
     else if (dt < -max_step_us) cand_tilt = (uint16_t)(sq->out_tilt_us - max_step_us);
 
     sq->output_changed = 0u;
-    if (abs((int32_t)cand_pan - (int32_t)sq->out_pan_us) >= (int32_t)sq->cfg.deadband_us) {
-        sq->out_pan_us = cand_pan;
-        sq->output_changed = 1u;
-    }
-    if (abs((int32_t)cand_tilt - (int32_t)sq->out_tilt_us) >= (int32_t)sq->cfg.deadband_us) {
-        sq->out_tilt_us = cand_tilt;
-        sq->output_changed = 1u;
+    if (sq->cfg.deadband_us == 0u) {
+        if (cand_pan != sq->out_pan_us || cand_tilt != sq->out_tilt_us) {
+            sq->out_pan_us = cand_pan;
+            sq->out_tilt_us = cand_tilt;
+            sq->output_changed = 1u;
+        }
+    } else {
+        if (abs((int32_t)cand_pan - (int32_t)sq->out_pan_us) >= (int32_t)sq->cfg.deadband_us) {
+            sq->out_pan_us = cand_pan;
+            sq->output_changed = 1u;
+        }
+        if (abs((int32_t)cand_tilt - (int32_t)sq->out_tilt_us) >= (int32_t)sq->cfg.deadband_us) {
+            sq->out_tilt_us = cand_tilt;
+            sq->output_changed = 1u;
+        }
     }
 }
 
