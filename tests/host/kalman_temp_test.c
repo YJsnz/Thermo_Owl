@@ -88,6 +88,22 @@ int main(void)
     assert(isfinite(t30) && isfinite(t60));
     assert(v60 > v30 && v30 > 0.0);
 
+    /* 9. Out-of-range finite temperature rejected (prevents DBL_MAX overflow). */
+    assert(OwlKalmanTempUpdate(&kf, 2000u, 1e100, 0, &res) != 0);
+    assert(OwlKalmanTempUpdate(&kf, 2000u, -100.0, 0, &res) != 0);
+
+    /* 10. Strict AND mode: q boost requires BOTH consecutive innovations AND CUSUM hint. */
+    OwlKalmanTempConfig strict = cfg;
+    strict.require_cusum_for_q_boost = 1u;
+    assert(OwlKalmanTempInit(&kf, &strict) == 0);
+    assert(OwlKalmanTempUpdate(&kf, 0u, 20.0, 0, &res) == 0);
+    for (uint32_t i = 1; i <= 5; ++i) {
+        assert(OwlKalmanTempUpdate(&kf, i * 2000u, 20.0 + 0.5 * i, 0, &res) == 0);
+    }
+    assert(res.q_boosted == 0u);
+    assert(OwlKalmanTempUpdate(&kf, 12000u, 23.0, 1, &res) == 0);
+    assert(res.q_boosted == 1u);
+
     puts("Kalman temp estimator: OK");
     return 0;
 }

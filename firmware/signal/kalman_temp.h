@@ -14,6 +14,7 @@ typedef struct {
     double max_dt_s;             /* Max accepted sample interval before safe reset */
     uint8_t consec_boost_count;  /* Consecutive same-sign innovations to boost q */
     uint8_t max_missing;         /* Consecutive missing samples before disconnect */
+    uint8_t require_cusum_for_q_boost; /* 0: OR (standalone), 1: AND (strict CUSUM) */
 } OwlKalmanTempConfig;
 
 typedef struct {

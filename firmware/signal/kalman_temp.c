@@ -20,6 +20,7 @@ void OwlKalmanTempConfigDefault(OwlKalmanTempConfig *cfg)
     cfg->max_dt_s = OWL_CFG_KF_MAX_DT_S;
     cfg->consec_boost_count = OWL_CFG_KF_CONSEC_BOOST_COUNT;
     cfg->max_missing = OWL_CFG_KF_MAX_MISSING;
+    cfg->require_cusum_for_q_boost = OWL_CFG_KF_REQUIRE_CUSUM_FOR_BOOST;
 }
 
 static int ConfigValid(const OwlKalmanTempConfig *cfg)
@@ -109,7 +110,10 @@ int OwlKalmanTempUpdate(OwlKalmanTemp *kf,
                         int cusum_hint,
                         OwlKalmanStepResult *out_res)
 {
-    if (!kf || !isfinite(temp_c)) return -1;
+    if (!kf || !isfinite(temp_c) ||
+        temp_c < OWL_CFG_TEMP_MIN_C || temp_c > OWL_CFG_TEMP_MAX_C) {
+        return -1;
+    }
 
     OwlKalmanStepResult res;
     memset(&res, 0, sizeof(res));
@@ -139,7 +143,10 @@ int OwlKalmanTempUpdate(OwlKalmanTemp *kf,
         return -1;
     }
 
-    int q_boost = (cusum_hint != 0) || (kf->same_sign_count >= kf->cfg.consec_boost_count);
+    int same_sign_ready = (kf->same_sign_count >= kf->cfg.consec_boost_count);
+    int q_boost = kf->cfg.require_cusum_for_q_boost
+                  ? (cusum_hint != 0 && same_sign_ready)
+                  : (cusum_hint != 0 || same_sign_ready);
     double q_eff = q_boost ? (kf->cfg.q * kf->cfg.q_boost_scale) : kf->cfg.q;
     res.q_eff = q_eff;
     res.q_boosted = q_boost ? 1u : 0u;

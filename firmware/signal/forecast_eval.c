@@ -1,5 +1,4 @@
 #include "forecast_eval.h"
-#include "../../config/thermo_owl_config.h"
 
 #include <math.h>
 #include <string.h>
@@ -11,9 +10,22 @@ static int HorizonIndex(uint32_t horizon_s)
     return -1;
 }
 
+static int TempInRange(double t)
+{
+    return isfinite(t) && t >= OWL_CFG_TEMP_MIN_C && t <= OWL_CFG_TEMP_MAX_C;
+}
+
 int OwlForecastEvalInit(OwlForecastEval *ev, uint32_t sample_period_ms)
 {
     if (!ev || sample_period_ms == 0u) return -1;
+    if (OWL_CFG_FCAST_HORIZON_SHORT_S == 0u ||
+        OWL_CFG_FCAST_HORIZON_LONG_S <= OWL_CFG_FCAST_HORIZON_SHORT_S ||
+        OWL_CFG_FCAST_HORIZON_LONG_S > 86400u) {
+        return -1;
+    }
+    if (sample_period_ms >= OWL_CFG_FCAST_HORIZON_SHORT_S * 1000u) {
+        return -1;
+    }
     memset(ev, 0, sizeof(*ev));
     ev->sample_period_ms = sample_period_ms;
     ev->linreg_window_ms = OWL_CFG_FCAST_LINREG_WINDOW_MS;
@@ -22,7 +34,12 @@ int OwlForecastEvalInit(OwlForecastEval *ev, uint32_t sample_period_ms)
 
 int OwlForecastEvalPushSample(OwlForecastEval *ev, uint32_t now_ms, double temp_c)
 {
-    if (!ev || !isfinite(temp_c)) return -1;
+    if (!ev || !TempInRange(temp_c)) return -1;
+    if (ev->has_last_push_ts && (int32_t)(now_ms - ev->last_push_ts_ms) <= 0) {
+        return -1;
+    }
+    ev->has_last_push_ts = 1u;
+    ev->last_push_ts_ms = now_ms;
     ev->hist[ev->hist_head].ts_ms = now_ms;
     ev->hist[ev->hist_head].temp_c = temp_c;
     ev->hist_head = (uint8_t)((ev->hist_head + 1u) % OWL_FCAST_LINREG_CAP);
@@ -95,12 +112,13 @@ int OwlForecastEvalRegister(OwlForecastEval *ev,
                             double linreg_pred_c,
                             double kalman_pred_c)
 {
-    if (!ev || HorizonIndex(horizon_s) < 0) return -1;
-    if (!isfinite(hold_pred_c) || !isfinite(linreg_pred_c) || !isfinite(kalman_pred_c)) {
+    int hi = HorizonIndex(horizon_s);
+    if (!ev || hi < 0) return -1;
+    if (!TempInRange(hold_pred_c) || !TempInRange(linreg_pred_c) || !TempInRange(kalman_pred_c)) {
         return -1;
     }
 
-    for (uint8_t i = 0; i < OWL_FCAST_MAX_PENDING; ++i) {
+    for (uint32_t i = 0; i < OWL_FCAST_MAX_PENDING; ++i) {
         if (!ev->pending[i].active) {
             ev->pending[i].horizon_s = horizon_s;
             ev->pending[i].model_version = model_version;
@@ -112,6 +130,11 @@ int OwlForecastEvalRegister(OwlForecastEval *ev,
             ev->pending[i].active = 1u;
             return 0;
         }
+    }
+
+    /* Count dropped forecasts for all 3 models so coverage is never inflated. */
+    for (int m = 0; m < (int)OWL_FCAST_MODEL_COUNT; ++m) {
+        ev->stats[hi][m].dropped_count++;
     }
     return -1;
 }
@@ -129,14 +152,22 @@ static void ExpireEntry(OwlForecastEval *ev, OwlForecastEntry *e)
 
 int OwlForecastEvalObserveValid(OwlForecastEval *ev, uint32_t now_ms, double actual_temp_c)
 {
-    if (!ev || !isfinite(actual_temp_c)) return -1;
+    if (!ev || !TempInRange(actual_temp_c)) return -1;
+    if (ev->has_last_observe_ts && (int32_t)(now_ms - ev->last_observe_ts_ms) <= 0) {
+        return -1;
+    }
+    ev->has_last_observe_ts = 1u;
+    ev->last_observe_ts_ms = now_ms;
 
     uint32_t half_period = ev->sample_period_ms / 2u;
     int matched = 0;
 
-    for (uint8_t i = 0; i < OWL_FCAST_MAX_PENDING; ++i) {
+    for (uint32_t i = 0; i < OWL_FCAST_MAX_PENDING; ++i) {
         OwlForecastEntry *e = &ev->pending[i];
         if (!e->active) continue;
+
+        /* Ground truth must arrive strictly after forecast registration. */
+        if ((int32_t)(now_ms - e->issued_ms) <= 0) continue;
 
         int32_t diff = (int32_t)(now_ms - e->target_ms);
         if (diff > (int32_t)half_period) {
@@ -146,15 +177,35 @@ int OwlForecastEvalObserveValid(OwlForecastEval *ev, uint32_t now_ms, double act
         if (diff >= -(int32_t)half_period && diff <= (int32_t)half_period) {
             int hi = HorizonIndex(e->horizon_s);
             if (hi >= 0) {
+                double next_abs[OWL_FCAST_MODEL_COUNT];
+                double next_sq[OWL_FCAST_MODEL_COUNT];
+                int all_ok = 1;
                 for (int m = 0; m < (int)OWL_FCAST_MODEL_COUNT; ++m) {
                     double err = actual_temp_c - e->pred_c[m];
-                    ev->stats[hi][m].matched_count++;
-                    ev->stats[hi][m].abs_err_sum += fabs(err);
-                    ev->stats[hi][m].sq_err_sum += err * err;
+                    double ae = fabs(err);
+                    double se = err * err;
+                    next_abs[m] = ev->stats[hi][m].abs_err_sum + ae;
+                    next_sq[m] = ev->stats[hi][m].sq_err_sum + se;
+                    if (!isfinite(ae) || !isfinite(se) ||
+                        !isfinite(next_abs[m]) || !isfinite(next_sq[m])) {
+                        all_ok = 0;
+                        break;
+                    }
+                }
+                if (all_ok) {
+                    for (int m = 0; m < (int)OWL_FCAST_MODEL_COUNT; ++m) {
+                        ev->stats[hi][m].matched_count++;
+                        ev->stats[hi][m].abs_err_sum = next_abs[m];
+                        ev->stats[hi][m].sq_err_sum = next_sq[m];
+                    }
+                    matched++;
+                } else {
+                    for (int m = 0; m < (int)OWL_FCAST_MODEL_COUNT; ++m) {
+                        ev->stats[hi][m].dropped_count++;
+                    }
                 }
             }
             e->active = 0u;
-            matched++;
         }
     }
     return matched;
@@ -164,7 +215,7 @@ void OwlForecastEvalAdvanceTime(OwlForecastEval *ev, uint32_t now_ms)
 {
     if (!ev) return;
     uint32_t half_period = ev->sample_period_ms / 2u;
-    for (uint8_t i = 0; i < OWL_FCAST_MAX_PENDING; ++i) {
+    for (uint32_t i = 0; i < OWL_FCAST_MAX_PENDING; ++i) {
         OwlForecastEntry *e = &ev->pending[i];
         if (!e->active) continue;
         int32_t diff = (int32_t)(now_ms - e->target_ms);
@@ -185,9 +236,10 @@ int OwlForecastEvalGetMetrics(const OwlForecastEval *ev,
     }
 
     const OwlForecastStats *st = &ev->stats[hi][(int)model];
-    uint32_t total = st->matched_count + st->missed_count;
+    uint32_t total = st->matched_count + st->missed_count + st->dropped_count;
     out_metrics->matched_count = st->matched_count;
     out_metrics->missed_count = st->missed_count;
+    out_metrics->dropped_count = st->dropped_count;
     out_metrics->coverage = total ? ((double)st->matched_count / (double)total) : 0.0;
     if (st->matched_count > 0u) {
         out_metrics->mae = st->abs_err_sum / (double)st->matched_count;

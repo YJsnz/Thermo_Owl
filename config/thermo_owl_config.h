@@ -10,6 +10,16 @@
  * - 修改调参后请重新运行对应主机回归测试，并在实验记录中注明参数版本。
  */
 
+/* 有效空气温度物理边界，单位：°C。
+ * 拒绝超出物理范围的有限大数（如 DBL_MAX），防止 MAE/RMSE 计算溢出为 inf。 */
+#ifndef OWL_CFG_TEMP_MIN_C
+#define OWL_CFG_TEMP_MIN_C (-50.0)
+#endif
+
+#ifndef OWL_CFG_TEMP_MAX_C
+#define OWL_CFG_TEMP_MAX_C 150.0
+#endif
+
 /* ==========================================================================
  * 一、二维温度卡尔曼滤波器（firmware/signal/kalman_temp.{h,c}）
  * ========================================================================== */
@@ -71,6 +81,12 @@
 #define OWL_CFG_KF_MAX_MISSING 3u
 #endif
 
+/* 是否要求同时满足“连续同向创新”与“CUSUM 提示”才放大 q：
+ * 0 = 独立模式（任一满足即放大，默认）；1 = 严格联动模式（需与 CUSUM 同向确认）。 */
+#ifndef OWL_CFG_KF_REQUIRE_CUSUM_FOR_BOOST
+#define OWL_CFG_KF_REQUIRE_CUSUM_FOR_BOOST 0u
+#endif
+
 /* ==========================================================================
  * 二、30s / 60s 温度预测与对照评估（firmware/signal/forecast_eval.{h,c}）
  * ========================================================================== */
@@ -85,7 +101,18 @@
 #define OWL_CFG_FCAST_LINREG_WINDOW_MS 60000u
 #endif
 
-/* 短/长两个预测评估时域，单位：秒（与技术设计第 06 节一致）。 */
+/* 预测评估等待槽容量：2s 周期同时登记 30s+60s 稳态需 ~47 槽，1s 周期需 ~92 槽。
+ * 默认 128 槽可覆盖 1s~2s 持续登记并留有余量；溢出时计入 dropped_count。 */
+#ifndef OWL_CFG_FCAST_MAX_PENDING
+#define OWL_CFG_FCAST_MAX_PENDING 128u
+#endif
+
+/* 线性回归历史环形缓存容量：默认 128 点，覆盖 1s 采样 × 60s 窗口。 */
+#ifndef OWL_CFG_FCAST_LINREG_CAP
+#define OWL_CFG_FCAST_LINREG_CAP 128u
+#endif
+
+/* 短/长两个预测评估时域，单位：秒（必须满足 0 < SHORT < LONG <= 86400）。 */
 #ifndef OWL_CFG_FCAST_HORIZON_SHORT_S
 #define OWL_CFG_FCAST_HORIZON_SHORT_S 30u
 #endif

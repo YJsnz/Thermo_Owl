@@ -2,11 +2,12 @@
 #define OWL_FORECAST_EVAL_H
 
 #include <stdint.h>
+#include "../../config/thermo_owl_config.h"
 
-#define OWL_FCAST_HORIZON_COUNT 2u /* 30 s and 60 s */
+#define OWL_FCAST_HORIZON_COUNT 2u /* short and long horizons */
 #define OWL_FCAST_MODEL_COUNT   3u
-#define OWL_FCAST_MAX_PENDING   32u
-#define OWL_FCAST_LINREG_CAP    64u
+#define OWL_FCAST_MAX_PENDING   OWL_CFG_FCAST_MAX_PENDING
+#define OWL_FCAST_LINREG_CAP    OWL_CFG_FCAST_LINREG_CAP
 
 typedef enum {
     OWL_FCAST_HOLD   = 0, /* Hold latest valid reading */
@@ -17,6 +18,7 @@ typedef enum {
 typedef struct {
     uint32_t matched_count;
     uint32_t missed_count;
+    uint32_t dropped_count;
     double abs_err_sum;
     double sq_err_sum;
 } OwlForecastStats;
@@ -41,6 +43,10 @@ typedef struct {
     OwlForecastHistPoint hist[OWL_FCAST_LINREG_CAP];
     uint8_t hist_head;
     uint8_t hist_count;
+    uint8_t has_last_push_ts;
+    uint32_t last_push_ts_ms;
+    uint8_t has_last_observe_ts;
+    uint32_t last_observe_ts_ms;
     OwlForecastEntry pending[OWL_FCAST_MAX_PENDING];
     OwlForecastStats stats[OWL_FCAST_HORIZON_COUNT][OWL_FCAST_MODEL_COUNT];
 } OwlForecastEval;
@@ -48,6 +54,7 @@ typedef struct {
 typedef struct {
     uint32_t matched_count;
     uint32_t missed_count;
+    uint32_t dropped_count;
     double coverage;
     double mae;
     double rmse;
