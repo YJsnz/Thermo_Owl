@@ -1,0 +1,72 @@
+name: Host regression
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-regression:
+    name: Temperature and display host regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Run C host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$(mktemp -d)"
+          trap 'rm -rf "$build"' EXIT
+          run_test() {
+            local name="$1"
+            shift
+            echo "::group::$name"
+            gcc -std=c11 -O2 -Wall -Wextra -Werror "$@" -lm -o "$build/$name"
+            "$build/$name"
+            echo "::endgroup::"
+          }
+
+          run_test sample -Ifirmware/core -Ifirmware/signal \
+            tests/host/sample_test.c firmware/signal/validate.c
+          run_test cusum -Ifirmware/core -Ifirmware/signal \
+            tests/host/cusum_test.c firmware/signal/validate.c firmware/signal/cusum.c
+          run_test kalman -Ifirmware/signal \
+            tests/host/kalman_temp_test.c firmware/signal/kalman_temp.c
+          run_test forecast -Ifirmware/signal \
+            tests/host/forecast_eval_test.c firmware/signal/forecast_eval.c firmware/signal/kalman_temp.c
+          run_test button_debounce -Ifirmware/board \
+            tests/host/button_debounce_test.c firmware/board/button_debounce.c
+          run_test oled_curve -Ifirmware/history -Ifirmware/render \
+            tests/host/oled_curve_test.c firmware/history/temperature_history.c firmware/render/oled_curve.c
+          run_test ssd1309 -Ifirmware/drivers \
+            tests/host/ssd1309_test.c firmware/drivers/ssd1309.c
+          run_test tft_isotherms -Iesp32/tft_isotherm_demo \
+            tests/host/tft_isotherms_test.c esp32/tft_isotherm_demo/simulated_field.c \
+            esp32/tft_isotherm_demo/tft_isotherms.c esp32/tft_isotherm_demo/field_grid.c
+          run_test field_grid -Iesp32/tft_isotherm_demo \
+            tests/host/field_grid_test.c esp32/tft_isotherm_demo/field_grid.c \
+            esp32/tft_isotherm_demo/tft_isotherms.c
+
+      - name: Run mocked TFT display loop
+        shell: bash
+        run: python3 -B tests/host/run_tft_loop.py
+
+      - name: Validate environment data contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$(mktemp -d)"
+          trap 'rm -rf "$venv"' EXIT
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip --disable-pip-version-check install -r tests/host/requirements.txt
+          "$venv/bin/python" -B tests/host/contracts_v1_test.py
