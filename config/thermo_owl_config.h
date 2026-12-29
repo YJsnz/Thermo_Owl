@@ -1,0 +1,105 @@
+#ifndef OWL_THERMO_OWL_CONFIG_H
+#define OWL_THERMO_OWL_CONFIG_H
+
+/*
+ * Thermo_Owl 集中调参配置文件
+ *
+ * 使用原则（对照 docs/Thermo_Owl_技术设计说明书.md 第 01 节）：
+ * - 参数分三类管理：硬件限制、实验初值、实测统计。
+ * - 所有宏均支持在编译选项中通过 -DOWL_CFG_... 覆盖，便于主机对比实验。
+ * - 修改调参后请重新运行对应主机回归测试，并在实验记录中注明参数版本。
+ */
+
+/* ==========================================================================
+ * 一、二维温度卡尔曼滤波器（firmware/signal/kalman_temp.{h,c}）
+ * ========================================================================== */
+
+/* 过程噪声强度 q，单位：°C² / s³（连续白噪声加速度模型，实验初值）。
+ * 调大：对真实升温/降温响应更快，但曲线波动略增；
+ * 调小：曲线更平滑，但面对突发阶跃变化会有滞后。 */
+#ifndef OWL_CFG_KF_Q
+#define OWL_CFG_KF_Q 1e-4
+#endif
+
+/* 基础测量方差 R，单位：°C²（默认 0.25 对应约 0.5°C 标准差，DHT11 级别）。
+ * 调大：更信任模型预测、抗噪更强；
+ * 调小：更贴近当前传感器原始读数。 */
+#ifndef OWL_CFG_KF_R_BASE
+#define OWL_CFG_KF_R_BASE 0.25
+#endif
+
+/* 初始温度方差 P0[0][0]，单位：°C²（实验初值，> 0）。 */
+#ifndef OWL_CFG_KF_P0_TEMP
+#define OWL_CFG_KF_P0_TEMP 1.0
+#endif
+
+/* 初始变化率方差 P0[1][1]，单位：(°C/s)²（实验初值，> 0）。 */
+#ifndef OWL_CFG_KF_P0_VEL
+#define OWL_CFG_KF_P0_VEL 0.05
+#endif
+
+/* 单次创新 NIS 门限（r² / S，无量纲；9.0 约对应单轴 3σ）。
+ * 超过此门限判定为可疑毛刺（suspect=1），仅在本次更新放大 R。 */
+#ifndef OWL_CFG_KF_NIS_OUTLIER_THRESH
+#define OWL_CFG_KF_NIS_OUTLIER_THRESH 9.0
+#endif
+
+/* 可疑毛刺时对 R 的放大倍数（必须 >= 1.0）。
+ * 调大：对单次离群值抑制更彻底。 */
+#ifndef OWL_CFG_KF_OUTLIER_R_SCALE
+#define OWL_CFG_KF_OUTLIER_R_SCALE 25.0
+#endif
+
+/* 连续同向创新或 CUSUM 提示时对 q 的放大倍数（必须 >= 1.0）。
+ * 用于避免把真实升温/降温长期当作离群值拒收。 */
+#ifndef OWL_CFG_KF_Q_BOOST_SCALE
+#define OWL_CFG_KF_Q_BOOST_SCALE 25.0
+#endif
+
+/* 两次采样允许的最大间隔 dt，单位：秒。超过则安全重置并累计 error_count。 */
+#ifndef OWL_CFG_KF_MAX_DT_S
+#define OWL_CFG_KF_MAX_DT_S 60.0
+#endif
+
+/* 连续多少次同向创新后触发 q 放大（>= 1）。 */
+#ifndef OWL_CFG_KF_CONSEC_BOOST_COUNT
+#define OWL_CFG_KF_CONSEC_BOOST_COUNT 3u
+#endif
+
+/* 连续缺测多少次后判定为断线（>= 1）；恢复后自动重初始化。 */
+#ifndef OWL_CFG_KF_MAX_MISSING
+#define OWL_CFG_KF_MAX_MISSING 3u
+#endif
+
+/* ==========================================================================
+ * 二、30s / 60s 温度预测与对照评估（firmware/signal/forecast_eval.{h,c}）
+ * ========================================================================== */
+
+/* 默认期望采样周期，单位：ms（用于 ±半采样周期 配对真值）。 */
+#ifndef OWL_CFG_FCAST_SAMPLE_PERIOD_MS
+#define OWL_CFG_FCAST_SAMPLE_PERIOD_MS 2000u
+#endif
+
+/* 线性回归（LINREG）历史滑动窗口时长，单位：ms（默认 60 秒）。 */
+#ifndef OWL_CFG_FCAST_LINREG_WINDOW_MS
+#define OWL_CFG_FCAST_LINREG_WINDOW_MS 60000u
+#endif
+
+/* 短/长两个预测评估时域，单位：秒（与技术设计第 06 节一致）。 */
+#ifndef OWL_CFG_FCAST_HORIZON_SHORT_S
+#define OWL_CFG_FCAST_HORIZON_SHORT_S 30u
+#endif
+
+#ifndef OWL_CFG_FCAST_HORIZON_LONG_S
+#define OWL_CFG_FCAST_HORIZON_LONG_S 60u
+#endif
+
+/* ==========================================================================
+ * 三、后续模块扩展约定
+ * - 统一命名：OWL_CFG_<MODULE>_<PARAM_NAME>
+ * - 建议后续逐步接入：CUSUM（OWL_CFG_CUSUM_*）、云台校准（OWL_CFG_GIMBAL_*）、
+ *   地面扫描几何（OWL_CFG_SCAN_*）、热场重建（OWL_CFG_FIELD_*）等。
+ * - 涉及机械限位与安全参数时，不得仅靠宏跳过运行时校验。
+ * ========================================================================== */
+
+#endif

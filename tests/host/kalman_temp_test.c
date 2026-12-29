@@ -3,11 +3,15 @@
 #include <stdio.h>
 
 #include "kalman_temp.h"
+#include "../../config/thermo_owl_config.h"
 
 int main(void)
 {
     OwlKalmanTempConfig cfg;
     OwlKalmanTempConfigDefault(&cfg);
+    assert(fabs(cfg.q - OWL_CFG_KF_Q) < 1e-18);
+    assert(fabs(cfg.r_base - OWL_CFG_KF_R_BASE) < 1e-18);
+    assert(cfg.max_missing == OWL_CFG_KF_MAX_MISSING);
     OwlKalmanTemp kf;
     OwlKalmanStepResult res;
 

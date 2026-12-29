@@ -1,12 +1,13 @@
 #include "forecast_eval.h"
+#include "../../config/thermo_owl_config.h"
 
 #include <math.h>
 #include <string.h>
 
 static int HorizonIndex(uint32_t horizon_s)
 {
-    if (horizon_s == 30u) return 0;
-    if (horizon_s == 60u) return 1;
+    if (horizon_s == OWL_CFG_FCAST_HORIZON_SHORT_S) return 0;
+    if (horizon_s == OWL_CFG_FCAST_HORIZON_LONG_S) return 1;
     return -1;
 }
 
@@ -15,7 +16,7 @@ int OwlForecastEvalInit(OwlForecastEval *ev, uint32_t sample_period_ms)
     if (!ev || sample_period_ms == 0u) return -1;
     memset(ev, 0, sizeof(*ev));
     ev->sample_period_ms = sample_period_ms;
-    ev->linreg_window_ms = 60000u;
+    ev->linreg_window_ms = OWL_CFG_FCAST_LINREG_WINDOW_MS;
     return 0;
 }
 

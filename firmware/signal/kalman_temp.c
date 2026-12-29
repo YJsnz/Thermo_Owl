@@ -1,4 +1,5 @@
 #include "kalman_temp.h"
+#include "../../config/thermo_owl_config.h"
 
 #include <math.h>
 #include <string.h>
@@ -9,16 +10,16 @@
 void OwlKalmanTempConfigDefault(OwlKalmanTempConfig *cfg)
 {
     if (!cfg) return;
-    cfg->q = 1e-4;
-    cfg->r_base = 0.25;             /* ~0.5 degC std dev (DHT11 class) */
-    cfg->p0_temp = 1.0;
-    cfg->p0_vel = 0.05;
-    cfg->nis_outlier_thresh = 9.0;  /* ~3-sigma single-axis innovation gate */
-    cfg->outlier_r_scale = 25.0;
-    cfg->q_boost_scale = 25.0;
-    cfg->max_dt_s = 60.0;
-    cfg->consec_boost_count = 3u;
-    cfg->max_missing = 3u;
+    cfg->q = OWL_CFG_KF_Q;
+    cfg->r_base = OWL_CFG_KF_R_BASE;
+    cfg->p0_temp = OWL_CFG_KF_P0_TEMP;
+    cfg->p0_vel = OWL_CFG_KF_P0_VEL;
+    cfg->nis_outlier_thresh = OWL_CFG_KF_NIS_OUTLIER_THRESH;
+    cfg->outlier_r_scale = OWL_CFG_KF_OUTLIER_R_SCALE;
+    cfg->q_boost_scale = OWL_CFG_KF_Q_BOOST_SCALE;
+    cfg->max_dt_s = OWL_CFG_KF_MAX_DT_S;
+    cfg->consec_boost_count = OWL_CFG_KF_CONSEC_BOOST_COUNT;
+    cfg->max_missing = OWL_CFG_KF_MAX_MISSING;
 }
 
 static int ConfigValid(const OwlKalmanTempConfig *cfg)
