@@ -34,6 +34,7 @@ typedef struct {
     unsigned int gesture, window, idle_count;
     OwlOledPage page;
     OwlMapLayer layer;
+    bool f2_saw_active, f2_saw_uncalibrated;
     bool inhibited, sampled;
 } OwlInputState;
 
