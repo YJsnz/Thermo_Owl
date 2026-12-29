@@ -42,7 +42,7 @@ int OwlForecastEvalPushSample(OwlForecastEval *ev, uint32_t now_ms, double temp_
     ev->last_push_ts_ms = now_ms;
     ev->hist[ev->hist_head].ts_ms = now_ms;
     ev->hist[ev->hist_head].temp_c = temp_c;
-    ev->hist_head = (uint8_t)((ev->hist_head + 1u) % OWL_FCAST_LINREG_CAP);
+    ev->hist_head = (ev->hist_head + 1u) % OWL_FCAST_LINREG_CAP;
     if (ev->hist_count < OWL_FCAST_LINREG_CAP) ev->hist_count++;
     return 0;
 }
@@ -62,8 +62,8 @@ int OwlForecastEvalLinregPredict(const OwlForecastEval *ev,
     double rel_t[OWL_FCAST_LINREG_CAP];
     double rel_y[OWL_FCAST_LINREG_CAP];
 
-    for (uint8_t i = 0; i < ev->hist_count; ++i) {
-        uint8_t idx = (uint8_t)((ev->hist_head + OWL_FCAST_LINREG_CAP - 1u - i) % OWL_FCAST_LINREG_CAP);
+    for (uint32_t i = 0; i < ev->hist_count; ++i) {
+        uint32_t idx = (ev->hist_head + OWL_FCAST_LINREG_CAP - 1u - i) % OWL_FCAST_LINREG_CAP;
         uint32_t age_ms = (uint32_t)(now_ms - ev->hist[idx].ts_ms);
         if (age_ms > ev->linreg_window_ms) continue;
         double t_s = -((double)age_ms * 0.001);
@@ -115,6 +115,9 @@ int OwlForecastEvalRegister(OwlForecastEval *ev,
     int hi = HorizonIndex(horizon_s);
     if (!ev || hi < 0) return -1;
     if (!TempInRange(hold_pred_c) || !TempInRange(linreg_pred_c) || !TempInRange(kalman_pred_c)) {
+        for (int m = 0; m < (int)OWL_FCAST_MODEL_COUNT; ++m) {
+            ev->stats[hi][m].dropped_count++;
+        }
         return -1;
     }
 

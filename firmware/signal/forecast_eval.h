@@ -9,6 +9,13 @@
 #define OWL_FCAST_MAX_PENDING   OWL_CFG_FCAST_MAX_PENDING
 #define OWL_FCAST_LINREG_CAP    OWL_CFG_FCAST_LINREG_CAP
 
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(OWL_FCAST_MAX_PENDING >= 2u && OWL_FCAST_MAX_PENDING <= 4096u,
+               "OWL_CFG_FCAST_MAX_PENDING must be in [2, 4096]");
+_Static_assert(OWL_FCAST_LINREG_CAP >= 2u && OWL_FCAST_LINREG_CAP <= 4096u,
+               "OWL_CFG_FCAST_LINREG_CAP must be in [2, 4096]");
+#endif
+
 typedef enum {
     OWL_FCAST_HOLD   = 0, /* Hold latest valid reading */
     OWL_FCAST_LINREG = 1, /* 60 s ordinary least-squares linear fit */
@@ -41,8 +48,8 @@ typedef struct {
     uint32_t sample_period_ms;
     uint32_t linreg_window_ms;
     OwlForecastHistPoint hist[OWL_FCAST_LINREG_CAP];
-    uint8_t hist_head;
-    uint8_t hist_count;
+    uint32_t hist_head;
+    uint32_t hist_count;
     uint8_t has_last_push_ts;
     uint32_t last_push_ts_ms;
     uint8_t has_last_observe_ts;

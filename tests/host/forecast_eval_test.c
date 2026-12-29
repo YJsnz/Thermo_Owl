@@ -103,6 +103,17 @@ int main(void)
     assert(m_hold.matched_count == 0u && m_hold.missed_count == 1u);
     assert(fabs(m_hold.coverage) < 1e-12);
 
+    /* 7. Out-of-range model prediction (e.g. LINREG 180C) counts in dropped_count & coverage. */
+    assert(OwlForecastEvalInit(&ev, 2000u) == 0);
+    assert(OwlForecastEvalRegister(&ev, 0u, 30u, 1u, 30.0, 180.0, 32.0) != 0);
+    assert(OwlForecastEvalRegister(&ev, 2000u, 30u, 1u, 22.0, 22.5, 22.4) == 0);
+    assert(OwlForecastEvalObserveValid(&ev, 32000u, 22.5) == 1);
+    for (int m = 0; m < (int)OWL_FCAST_MODEL_COUNT; ++m) {
+        assert(OwlForecastEvalGetMetrics(&ev, 30u, (OwlForecastModel)m, &m_hold) == 0);
+        assert(m_hold.matched_count == 1u && m_hold.missed_count == 0u && m_hold.dropped_count == 1u);
+        assert(fabs(m_hold.coverage - 0.5) < 1e-12);
+    }
+
     puts("Forecast evaluator: OK");
     return 0;
 }
