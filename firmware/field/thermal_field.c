@@ -20,6 +20,7 @@ void OwlFieldConfigDefault(OwlFieldConfig *cfg)
     cfg->eps_mm = OWL_CFG_FIELD_EPS_MM;
     cfg->support_radius_mm = OWL_CFG_FIELD_SUPPORT_RADIUS_MM;
     cfg->min_weight_sum = OWL_CFG_FIELD_MIN_WEIGHT_SUM;
+    cfg->max_age_s = OWL_CFG_FIELD_MAX_AGE_S;
     cfg->min_neighbors = OWL_CFG_FIELD_MIN_NEIGHBORS;
     cfg->max_neighbors = OWL_CFG_FIELD_MAX_NEIGHBORS;
 }
@@ -35,10 +36,34 @@ static int ConfigValid(const OwlFieldConfig *cfg)
     if (!isfinite(cfg->eps_mm) || cfg->eps_mm <= 0.0) return 0;
     if (!isfinite(cfg->support_radius_mm) || cfg->support_radius_mm <= 0.0) return 0;
     if (!isfinite(cfg->min_weight_sum) || cfg->min_weight_sum <= 0.0) return 0;
+    if (!isfinite(cfg->max_age_s) || cfg->max_age_s <= 0.0) return 0;
     if (cfg->min_neighbors == 0u || cfg->max_neighbors < cfg->min_neighbors ||
         cfg->max_neighbors > OWL_TF_MAX_NEIGHBOR_CAP) {
         return 0;
     }
+    return 1;
+}
+
+static int SampleUsable(const OwlFieldConfig *cfg,
+                        const OwlFieldSample *s,
+                        uint32_t now_ms,
+                        double *out_age_s)
+{
+    if (!s || !s->valid) return 0;
+    if (!isfinite(s->x_mm) || !isfinite(s->y_mm) ||
+        !isfinite(s->surface_temp_c) ||
+        !isfinite(s->variance_c2) || s->variance_c2 < 0.0 ||
+        !isfinite(s->area_mm2) || s->area_mm2 < 0.0) {
+        return 0;
+    }
+    if (s->surface_temp_c < OWL_CFG_TEMP_MIN_C || s->surface_temp_c > OWL_CFG_TEMP_MAX_C) {
+        return 0;
+    }
+    int32_t age_ms = (int32_t)(now_ms - s->ts_ms);
+    if (age_ms < 0) return 0; /* Reject future timestamps. */
+    double age_s = (double)age_ms * 0.001;
+    if (age_s > cfg->max_age_s) return 0; /* Reject expired samples. */
+    if (out_age_s) *out_age_s = age_s;
     return 1;
 }
 
@@ -86,16 +111,7 @@ int OwlFieldReconstruct(const OwlFieldConfig *cfg,
 
     for (size_t i = 0; i < count; ++i) {
         const OwlFieldSample *s = &samples[i];
-        if (!s->valid) continue;
-        if (!isfinite(s->x_mm) || !isfinite(s->y_mm) ||
-            !isfinite(s->surface_temp_c) ||
-            !isfinite(s->variance_c2) || s->variance_c2 < 0.0 ||
-            !isfinite(s->area_mm2) || s->area_mm2 < 0.0) {
-            continue;
-        }
-        if (s->surface_temp_c < OWL_CFG_TEMP_MIN_C || s->surface_temp_c > OWL_CFG_TEMP_MAX_C) {
-            continue;
-        }
+        if (!SampleUsable(cfg, s, now_ms, NULL)) continue;
         valid_count++;
         if (!have_ts) {
             have_ts = 1u;
@@ -110,7 +126,7 @@ int OwlFieldReconstruct(const OwlFieldConfig *cfg,
     out_grid->first_ms = first_ms;
     out_grid->last_ms = last_ms;
     out_grid->valid_sample_count = valid_count;
-    if (valid_count < cfg->min_neighbors) {
+    if (valid_count == 0u) {
         return 0;
     }
 
@@ -128,40 +144,39 @@ int OwlFieldReconstruct(const OwlFieldConfig *cfg,
             NeighborItem nb[OWL_TF_MAX_NEIGHBOR_CAP];
             uint8_t n_count = 0u;
             int exact_hit = 0;
+            uint32_t best_exact_ts = 0u;
+            double best_exact_ci = -1.0;
             double exact_temp = 0.0;
 
             for (size_t i = 0; i < count; ++i) {
                 const OwlFieldSample *s = &samples[i];
-                if (!s->valid) continue;
-                if (!isfinite(s->x_mm) || !isfinite(s->y_mm) ||
-                    !isfinite(s->surface_temp_c) ||
-                    !isfinite(s->variance_c2) || s->variance_c2 < 0.0 ||
-                    !isfinite(s->area_mm2) || s->area_mm2 < 0.0) {
-                    continue;
-                }
-                if (s->surface_temp_c < OWL_CFG_TEMP_MIN_C || s->surface_temp_c > OWL_CFG_TEMP_MAX_C) {
-                    continue;
-                }
+                double age_s = 0.0;
+                if (!SampleUsable(cfg, s, now_ms, &age_s)) continue;
 
                 double dx = gx - s->x_mm;
                 double dy = gy - s->y_mm;
                 double d2 = dx * dx + dy * dy;
                 if (d2 > radius_sq) continue;
 
-                if (d2 <= exact_sq) {
-                    exact_hit = 1;
-                    exact_temp = s->surface_temp_c;
-                    break;
-                }
-
-                double age_s = 0.0;
-                int32_t age_ms = (int32_t)(now_ms - s->ts_ms);
-                if (age_ms > 0) age_s = (double)age_ms * 0.001;
-
                 double ci = exp(-age_s / cfg->tau_s) /
                             ((1.0 + s->variance_c2 / cfg->v0_c2) *
                              (1.0 + s->area_mm2 / cfg->a0_mm2));
                 if (!isfinite(ci) || ci <= 0.0) continue;
+
+                if (d2 <= exact_sq) {
+                    /* Deterministically pick newest exact hit; tie-break by higher quality. */
+                    if (!exact_hit ||
+                        (int32_t)(s->ts_ms - best_exact_ts) > 0 ||
+                        (s->ts_ms == best_exact_ts && ci > best_exact_ci)) {
+                        exact_hit = 1;
+                        best_exact_ts = s->ts_ms;
+                        best_exact_ci = ci;
+                        exact_temp = s->surface_temp_c;
+                    }
+                    continue;
+                }
+
+                if (exact_hit) continue;
 
                 /* Insert into sorted nearest-neighbor list up to max_neighbors. */
                 if (n_count < cfg->max_neighbors || d2 < nb[n_count - 1u].dist_sq) {

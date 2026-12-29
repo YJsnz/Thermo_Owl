@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "thermal_field.h"
 #include "../../esp32/tft_isotherm_demo/field_grid.h"
@@ -102,6 +103,24 @@ int main(void)
     assert(risk.level == OWL_DEW_WATCH);
     assert(OwlCondensationAssess(24.0, 25.0, 70.0, 2.0, 1000u, 20000u, 10000u, 0u, &risk) == 0);
     assert(risk.level == OWL_DEW_SAFE && (risk.low_conf_flags & OWL_DEW_FLAG_STALE_ENV) != 0u);
+
+    /* 6. Exact-hit picks newest valid sample, rejects future & expired samples. */
+    OwlFieldSample revisit[3] = {
+        { -500.0, 300.0, 20.0, 0.01, 1000.0, 1000u, 1u }, /* old */
+        { -500.0, 300.0, 30.0, 0.01, 1000.0, 2000u, 1u }, /* newer -> must win */
+        { -500.0, 300.0, 40.0, 0.01, 1000.0, 3000u, 1u }, /* future -> must reject */
+    };
+    assert(OwlFieldReconstruct(&cfg, revisit, 3, 2000u, &grid) == 0);
+    assert(grid.valid_sample_count == 2u && grid.last_ms == 2000u);
+    assert(OwlFieldGridIsCovered(&grid, 0, 0) == 1 && grid.centi_c[0][0] == 3000);
+    assert(OwlFieldGridIsCovered(&grid, 1, 0) == 0); /* interpolation needs min_neighbors */
+
+    /* Expired sample rejected. */
+    OwlFieldSample expired[1] = {
+        { -500.0, 300.0, 25.0, 0.01, 1000.0, 0u, 1u },
+    };
+    assert(OwlFieldReconstruct(&cfg, expired, 1, 700000u, &grid) == 0);
+    assert(grid.valid_sample_count == 0u && OwlFieldGridIsCovered(&grid, 0, 0) == 0);
 
     puts("Thermal field & dew risk: OK");
     return 0;

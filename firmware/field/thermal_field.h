@@ -21,6 +21,7 @@ typedef struct {
     double eps_mm;
     double support_radius_mm;
     double min_weight_sum;
+    double max_age_s;
     uint8_t min_neighbors;
     uint8_t max_neighbors;
 } OwlFieldConfig;

@@ -178,6 +178,11 @@
 #define OWL_CFG_FIELD_MIN_WEIGHT_SUM 1e-9
 #endif
 
+/* 表面温度样本允许的最大样本龄，单位：秒。超过则拒绝参与重建与精确命中。 */
+#ifndef OWL_CFG_FIELD_MAX_AGE_S
+#define OWL_CFG_FIELD_MAX_AGE_S 600.0
+#endif
+
 /* 结露关注带宽，单位：°C（margin <= band 为关注带，margin < 0 为结露风险）。 */
 #ifndef OWL_CFG_FIELD_DEW_WATCH_BAND_C
 #define OWL_CFG_FIELD_DEW_WATCH_BAND_C 2.0

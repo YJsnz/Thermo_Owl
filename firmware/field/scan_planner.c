@@ -97,6 +97,7 @@ int OwlScanScoreCandidate(const OwlRefineCandidate *cand,
 {
     if (!cand || !out_score_s || !out_priority) return -1;
     if (!cand->reachable || cand->occluded) return -1;
+    if (!isfinite(cand->cost_ms) || cand->cost_ms < OWL_CFG_SCAN_COST_EPS_MS) return -1;
 
     double g = Clamp01(cand->grad_norm);
     double d = Clamp01(cand->hist_diff_norm);
@@ -117,8 +118,7 @@ int OwlScanScoreCandidate(const OwlRefineCandidate *cand,
              OWL_CFG_SCAN_W_AGE * a) / w_sum;
     }
 
-    double cost = (isfinite(cand->cost_ms) && cand->cost_ms > OWL_CFG_SCAN_COST_EPS_MS)
-                  ? cand->cost_ms : OWL_CFG_SCAN_COST_EPS_MS;
+    double cost = cand->cost_ms;
     double prio = s / cost;
     if (!isfinite(s) || !isfinite(prio)) return -1;
 
@@ -137,6 +137,7 @@ int OwlScanSelectRefinement(const OwlRefineCandidate *candidates,
         return -1;
     }
     if (count > 0u && !candidates) return -1;
+    if (remaining_budget_ms <= 0.0) return 0;
 
     int selected = 0;
     double budget = remaining_budget_ms;
@@ -154,7 +155,7 @@ int OwlScanSelectRefinement(const OwlRefineCandidate *candidates,
             if (used[i / 8u] & (uint8_t)(1u << (i % 8u))) continue;
             const OwlRefineCandidate *c = &candidates[i];
             if (!c->reachable || c->occluded) continue;
-            if (!isfinite(c->cost_ms) || c->cost_ms < 0.0 || c->cost_ms > budget) continue;
+            if (!isfinite(c->cost_ms) || c->cost_ms < OWL_CFG_SCAN_COST_EPS_MS || c->cost_ms > budget) continue;
 
             double s = 0.0, prio = 0.0;
             if (OwlScanScoreCandidate(c, &s, &prio) != 0) continue;

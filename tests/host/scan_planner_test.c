@@ -47,7 +47,15 @@ int main(void)
     assert(n_sel == 2);
     assert(sel[0].point_id == 5u && sel[1].point_id == 10u);
 
-    /* 5. Quadtree subdivision succeeds for large cell, stops when spacing < ratio * L. */
+    /* 5. Zero budget & zero/invalid cost rejected (never treated as free). */
+    OwlRefineCandidate zero_cost[1] = {
+        { 1u, 0, 0, 1.0, 0.0, 1.0, 1.0, 0.0, 0u, 1u, 0u },
+    };
+    assert(OwlScanScoreCandidate(&zero_cost[0], &s1, &p1) != 0);
+    assert(OwlScanSelectRefinement(zero_cost, 1, 0.0, sel, 4) == 0);
+    assert(OwlScanSelectRefinement(zero_cost, 1, 500.0, sel, 4) == 0);
+
+    /* 6. Quadtree subdivision succeeds for large cell, stops when spacing < ratio * L. */
     OwlQuadChild children[4];
     assert(OwlScanSubdivideQuad(0.0, 500.0, 200.0, 200.0, 750.0, 10.0, 85.0, 0.5, children) == 0);
     assert(OwlScanSubdivideQuad(0.0, 500.0, 50.0, 50.0, 750.0, 10.0, 85.0, 0.5, children) != 0);
