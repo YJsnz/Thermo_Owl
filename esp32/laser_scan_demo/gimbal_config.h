@@ -1,0 +1,10 @@
+#ifndef OWL_ESP32_SCAN_GIMBAL_CONFIG_H
+#define OWL_ESP32_SCAN_GIMBAL_CONFIG_H
+
+#define OWL_GIMBAL_PIN_PAN 13
+#define OWL_GIMBAL_PIN_TILT 14
+#define OWL_GIMBAL_PWM_HZ 50
+#define OWL_GIMBAL_SAFE_HOLD 0 /* Detach PWM on STOP / complete / timeout */
+#define OWL_SERIAL_BUDGET_BYTES 64u
+
+#endif
