@@ -13,17 +13,19 @@ void OwlSquareConfigDefault(OwlSquareConfig *cfg)
     if (!cfg) return;
     cfg->approach_ms = 1200u;
     cfg->edge_ms = 1500u;
-    cfg->dwell_ms = 400u;
+    cfg->dwell_ms = 250u;
     cfg->return_ms = 800u;
-    cfg->lpf_alpha = 0.65f;
+    cfg->target_deg_s = 65.0f;
+    cfg->lpf_alpha = 1.0f; /* Quintic profile is already C2 smooth; bypass EMA tail lag. */
     cfg->deadband_us = 0u; /* Zero deadband in motion avoids SG90 stick-slip; dwell locks exact pulse. */
 }
 
+/* Quintic minimum-jerk profile: zero velocity AND zero acceleration at u=0 and u=1. */
 static float SCurve(float u)
 {
     if (u <= 0.0f) return 0.0f;
     if (u >= 1.0f) return 1.0f;
-    return 0.5f * (1.0f - cosf((float)M_PI * u));
+    return u * u * u * (10.0f + u * (-15.0f + 6.0f * u));
 }
 
 static uint16_t ClampU16(int32_t v, uint16_t lo, uint16_t hi)
@@ -155,6 +157,24 @@ int OwlSquareStart(OwlSquareDemo *sq,
         sq->corners_x[i] = cx[i];
         sq->corners_y[i] = cy[i];
     }
+    /* Compute constant-angular-speed duration per edge (clamped to [600, 2000] ms). */
+    for (int i = 0; i < 4; ++i) {
+        int j = (i + 1) % 4;
+        int32_t p0 = 0, t0 = 0, p1 = 0, t1 = 0;
+        uint32_t dur = sq->cfg.edge_ms ? sq->cfg.edge_ms : 1500u;
+        if (sq->cfg.target_deg_s > 1.0f &&
+            OwlGroundPointToAngles(geom, cx[i], cy[i], &p0, &t0) == 0 &&
+            OwlGroundPointToAngles(geom, cx[j], cy[j], &p1, &t1) == 0) {
+            int32_t dp = abs(p1 - p0);
+            int32_t dt = abs(t1 - t0);
+            float max_deg = (float)(dp > dt ? dp : dt) * 0.01f;
+            float ms = (max_deg / sq->cfg.target_deg_s) * 1000.0f;
+            if (ms < 600.0f) ms = 600.0f;
+            if (ms > 2000.0f) ms = 2000.0f;
+            dur = (uint32_t)lroundf(ms);
+        }
+        sq->edge_dur_ms[i] = dur;
+    }
     sq->center_x = mid_x;
     sq->center_y = mid_y;
     sq->start_x_mm = mid_x;
@@ -202,9 +222,9 @@ int OwlSquareTick(OwlSquareDemo *sq, uint32_t now_ms)
     }
 
     if (sq->phase == OWL_SQ_EDGE) {
-        uint32_t dur = sq->cfg.edge_ms ? sq->cfg.edge_ms : 1u;
         uint8_t i0 = sq->cur_edge;
         uint8_t i1 = (uint8_t)((sq->cur_edge + 1u) % 4u);
+        uint32_t dur = sq->edge_dur_ms[i0] ? sq->edge_dur_ms[i0] : 1u;
         float u = (float)elapsed / (float)dur;
         if (u > 1.0f) u = 1.0f;
         float s = SCurve(u);

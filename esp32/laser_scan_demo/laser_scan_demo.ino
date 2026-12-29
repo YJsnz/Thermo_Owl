@@ -101,6 +101,10 @@ static uint8_t sq_ui_div = 0;
 static int sq_last_px = -1;
 static int sq_last_py = -1;
 static uint8_t sq_prev_edge = 0xFF;
+static uint32_t sq_last_tick_us = 0;
+static uint32_t sq_ticks = 0;
+static uint32_t sq_max_dt_us = 0;
+static uint32_t sq_overruns = 0;
 static int8_t pan_dir = -1;
 static int8_t tilt_dir = -1;
 static char status_label[24] = "READY";
@@ -326,9 +330,9 @@ static void drawSquareFrame() {
 
   tft.setTextColor(COL_MUTED, COL_PANEL);
   tft.setCursor(PANEL_X + 10, GRID_Y + 172);
-  tft.print("DUAL-CORE S-CURVE");
+  tft.print("QUINTIC 65deg/s");
   tft.setCursor(PANEL_X + 10, GRID_Y + 188);
-  tft.print("EMA=0.65  DB=0us");
+  tft.print("CORE0 UI / CORE1 50Hz");
 
   /* Bottom progress bar based on lap + edge */
   uint32_t total_edges = (uint32_t)sq.total_laps * 4u;
@@ -717,6 +721,14 @@ static void handleCommand(char *line) {
     last_external_ping_ms = now;
     demo_mode = OWL_DEMO_SQUARE;
     sq_ui_div = 0;
+    sq_ticks = 0;
+    sq_max_dt_us = 0;
+    sq_overruns = 0;
+#ifdef ARDUINO_ARCH_ESP32
+    sq_last_tick_us = micros();
+#else
+    sq_last_tick_us = now * 1000u;
+#endif
     ctrl.pwm_enabled = 1u;
     ctrl.state = OWL_GIMBAL_STATE_MOVING;
     ctrl.pan_us = sq.out_pan_us;
@@ -809,6 +821,18 @@ void loop() {
   if ((uint32_t)(now - last_loop_ms) >= 20u) {
     last_loop_ms = now;
     if (demo_mode == OWL_DEMO_SQUARE) {
+#ifdef ARDUINO_ARCH_ESP32
+      uint32_t tick_us = micros();
+#else
+      uint32_t tick_us = now * 1000u;
+#endif
+      uint32_t dt_us = (uint32_t)(tick_us - sq_last_tick_us);
+      sq_last_tick_us = tick_us;
+      if (sq_ticks > 0u) {
+        if (dt_us > sq_max_dt_us) sq_max_dt_us = dt_us;
+        if (dt_us > 25000u) sq_overruns++;
+      }
+      sq_ticks++;
       if (OwlSquareTick(&sq, now)) {
         ctrl.pan_us = sq.out_pan_us;
         ctrl.tilt_us = sq.out_tilt_us;
@@ -838,7 +862,9 @@ void loop() {
         }
 #endif
         if (sq.phase == OWL_SQ_DONE) {
-          Serial.printf("SQUARE_DONE laps=%u\n", (unsigned)sq.total_laps);
+          Serial.printf("SQUARE_DONE laps=%u ticks=%lu max_dt_us=%lu overruns=%lu\n",
+                        (unsigned)sq.total_laps, (unsigned long)sq_ticks,
+                        (unsigned long)sq_max_dt_us, (unsigned long)sq_overruns);
           stopAllMotion("SQ DONE");
         }
       }
