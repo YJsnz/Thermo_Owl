@@ -12,7 +12,23 @@ $sp.DtrEnable = $false
 $sp.RtsEnable = $false
 $sp.Open()
 
-$session = 1
+function Get-UnixSeconds {
+    return [uint32][Math]::Floor(([DateTime]::UtcNow - [DateTime]'1970-01-01').TotalSeconds)
+}
+
+function Get-NextSession {
+    $nowSec = Get-UnixSeconds
+    if ($script:session -lt $nowSec) {
+        $script:session = $nowSec
+    }
+    $sid = $script:session
+    if ($script:session -lt [uint32]::MaxValue) {
+        $script:session++
+    }
+    return $sid
+}
+
+$session = Get-UnixSeconds
 $autoPing = $true
 $pingIntervalMs = 1500
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -36,6 +52,12 @@ function Flush-Rx {
     while ($script:rxBuf -match "([^\r\n]*)\r?\n") {
         $t = $matches[1].Trim()
         $script:rxBuf = $script:rxBuf.Substring($matches[0].Length)
+        if ($t -match "^OK ARM session=(\d+)$") {
+            $ackSid = [uint32]$matches[1]
+            if ($ackSid -ge $script:session -and $ackSid -lt [uint32]::MaxValue) {
+                $script:session = $ackSid + 1
+            }
+        }
         if ($t -and ($ShowPong -or $t -ne "OK PONG")) {
             Write-Host ""
             Write-Host $t -ForegroundColor Green
@@ -75,11 +97,9 @@ try {
                     Send-Raw "CAL_DEFAULT VERIFIED"
                     Start-Sleep -Milliseconds 200
                     Flush-Rx
-                    Send-Raw ("ARM " + $session)
-                    $session++
+                    Send-Raw ("ARM " + (Get-NextSession))
                 } elseif ($lower -eq "rearm") {
-                    Send-Raw ("ARM " + $session)
-                    $session++
+                    Send-Raw ("ARM " + (Get-NextSession))
                 } elseif ($lower -eq "h" -or $lower -eq "home") {
                     Send-Raw "HOME"
                 } elseif ($lower -eq "s") {
