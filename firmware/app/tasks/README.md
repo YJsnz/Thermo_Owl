@@ -4,4 +4,39 @@
 
 调度线程只派发许可。传感器、双屏和网络各自在线程内执行 I/O。
 
+## InputTask 与显示请求
+
+任务启动调用 OwlButtonsInit 和 OwlInputInit，各自只初始化一次。每 10 ms 读取一次两键，在任务内处理，复用 board 的三次采样消抖。启动、读失败、采样间隔超过 30 ms 或长按触发后，须先读到连续三次全松开。下例放在任务循环中，now_ms 由单调时钟提供。
+
+```c
+unsigned int mask = 0;
+bool ok = OwlButtonsRead(&mask) == 0;
+OwlInputEvent e = OwlInputPoll(&input, now_ms, ok, mask, calibrated, scan_active);
+```
+
+| 事件 | 接收方与处理 |
+|---|---|
+| OWL_OLED_REQUEST | 清宇的 OLEDTask 按值复制 e.oled。F1 短按轮换温度、湿度、照度，长按轮换 300、1800、7200、86400 秒 |
+| OWL_TFT_REQUEST | F2 短按只变更 e.layer，依次为热场、等温、差分、可信度、风险。不改变温标 |
+| OWL_HOME | 两键同时稳定按住 800 ms 后同时发送 e.oled 和 e.layer，不改标定或运动 |
+| OWL_NEED_CALIBRATION | F2 长按期间始终空闲，但至少一次未标定。OLED 提示待标定，标定完成后须松开重按 |
+| OWL_START_REQUEST | 从首次读到 F2 按下到触发，所有观测均为空闲且已标定，才允许发出启动请求 |
+| OWL_STOP_REQUEST | 同一次 F2 长按期间只要观测到扫描中，即使本轮已结束或标定失效，仍优先发出一次停止请求 |
+| OWL_INPUT_NONE | 不投递 |
+
+按键时间从消抖确认起算，释放也要消抖。双键从第二个键稳定起算，短组合不产生单键操作。由线程框架提供状态快照与投递，当前不创建线程、不直接写屏或启动电机。主机测试用模拟电平覆盖长按阈值、计时回绕、超时和读失败。
+
+### 启停交接与回归
+
+长按锁定后，需连续三次读到两键全松开才接受新手势。F2 短按仍只切换图层，双键长按仍只回首页。轮询只能记录调用方提供的状态，无法识别两次采样之间的会话或标定版本切换。
+
+消费方须先分流 STOP，通过独立事件通知控制线程，禁止排入普通显示队列。按会话和扫描代次核对目标，已结束的扫描按幂等停止处理，禁止用切换命令代替 STOP。执行 START 前复核会话、权限、标定版本、空闲状态、链路和限位。本接口只产生请求，尚未验证跨线程投递、板端时延或实际停机，不提供硬件急停。
+
+复现 Dot 对 093c5aa 的反例时，先连续三次读取全松开，再按住 F2，前 60 次处于扫描中，后 23 次空闲。第 83 次应只产生 OWL_STOP_REQUEST。测试另对 83 个位置逐一注入一次扫描中、未标定或两者同时出现，共 249 个用例，并覆盖松开不足三次、标定恢复和停止后持续按住。
+
+```sh
+gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/board -Ifirmware/app/tasks tests/host/input_task_test.c firmware/board/button_debounce.c firmware/app/tasks/input_task.c -o input_test
+./input_test
+```
+
 [开发清单](../../../TODO.md)
