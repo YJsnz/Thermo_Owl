@@ -1,0 +1,40 @@
+>>> STATUS
+STATUS mode=UNCONFIGURED state=IDLE cal=0 armed=0 pwm=0 pos_known=0 session=0 max_seq=0 cal_id=0 pan_cdeg=0 pan_us=0 tilt_cdeg=0 tilt_us=0
+>>> MOVE 1 7 10 1 1 5 0
+ERR MOVE code=-2
+>>> BENCH -30 30 -20 20
+OK BENCH mode=BENCH_REF scan_disabled=1
+>>> ARM 1
+OK ARM session=1
+>>> MOVE 1 1 0 0 1 10 10
+ERR MOVE bench_step_only
+>>> STEP pan 6.0
+ERR STEP exceeds_5deg
+>>> STEP pan 5.0
+OK STEP pan_cdeg=500 tilt_cdeg=0
+SETTLED scan_id=0 point_id=0 seq=1 pan_cdeg=500 tilt_cdeg=0 est=1
+>>> STEP pan -5.0
+OK STEP pan_cdeg=0 tilt_cdeg=0
+SETTLED scan_id=0 point_id=0 seq=2 pan_cdeg=0 tilt_cdeg=0 est=1
+>>> STEP tilt 5.0
+OK STEP pan_cdeg=0 tilt_cdeg=500
+SETTLED scan_id=0 point_id=0 seq=3 pan_cdeg=0 tilt_cdeg=500 est=1
+>>> STEP tilt -5.0
+OK STEP pan_cdeg=0 tilt_cdeg=0
+SETTLED scan_id=0 point_id=0 seq=4 pan_cdeg=0 tilt_cdeg=0 est=1
+>>> STOP
+OK STOP scan_id=0 pwm=0 armed=0
+>>> STATUS
+STATUS mode=BENCH_REF state=STOPPED cal=0 armed=0 pwm=0 pos_known=0 session=1 max_seq=4 cal_id=1 pan_cdeg=0 pan_us=1500 tilt_cdeg=0 tilt_us=1500
+>>> ARM 2
+OK ARM session=2
+>>> STEP pan 2.0
+OK STEP pan_cdeg=200 tilt_cdeg=0
+SETTLED scan_id=0 point_id=0 seq=5 pan_cdeg=200 tilt_cdeg=0 est=1
+... waiting 5.5s without HB to trigger watchdog timeout ...
+>>> STATUS
+STATUS mode=BENCH_REF state=FAULT_TIMEOUT cal=0 armed=0 pwm=0 pos_known=0 session=2 max_seq=5 cal_id=1 pan_cdeg=200 pan_us=1520 tilt_cdeg=0 tilt_us=1500
+>>> HB
+OK HB
+>>> STATUS
+STATUS mode=BENCH_REF state=FAULT_TIMEOUT cal=0 armed=0 pwm=0 pos_known=0 session=2 max_seq=5 cal_id=1 pan_cdeg=200 pan_us=1520 tilt_cdeg=0 tilt_us=1500
