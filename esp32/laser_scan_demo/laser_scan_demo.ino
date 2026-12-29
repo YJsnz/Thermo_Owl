@@ -457,7 +457,7 @@ static bool stopIfUnsafe() {
     }
     return true;
   }
-  if (demo_mode != OWL_DEMO_IDLE &&
+  if ((demo_mode != OWL_DEMO_IDLE || ctrl.armed || ctrl.pwm_enabled) &&
       OwlDemoWatchdogExpired(millis(), last_external_ping_ms, OWL_DEMO_WATCHDOG_MS)) {
     stopAllMotion("WDG TIMEOUT");
     Serial.println("FAULT WATCHDOG_TIMEOUT pwm=0 armed=0");
@@ -673,6 +673,7 @@ static void handleCommand(char *line) {
     OwlGimbalStatus st = OwlGimbalBeginSession(&ctrl, sid, now);
     if (st == OWL_GIMBAL_OK) {
       cmd_seq = 1;
+      last_external_ping_ms = now;
       drawInfoPanel(nullptr);
       Serial.printf("OK ARM session=%lu\n", (unsigned long)sid);
     } else {
@@ -923,22 +924,30 @@ void loop() {
         }
 #endif
         if (sq.phase == OWL_SQ_DONE) {
-          Serial.printf("SQUARE_DONE laps=%u ticks=%lu max_dt_us=%lu overruns=%lu (returning HOME, hold armed=1)\n",
-                        (unsigned)sq.total_laps, (unsigned long)sq_ticks,
-                        (unsigned long)sq_max_dt_us, (unsigned long)sq_overruns);
           demo_mode = OWL_DEMO_IDLE;
           OwlSquareStop(&sq);
-          strncpy(status_label, "SQ HOME", sizeof(status_label) - 1);
-          status_label[sizeof(status_label) - 1] = '\0';
+          ctrl.state = OWL_GIMBAL_STATE_IDLE;
           OwlGimbalMoveCmd m = {};
-          m.scan_id = scan_id_counter;
-          m.cmd_seq = cmd_seq++;
+          m.session_id = ctrl.active_session_id;
+          m.cal_id = ctrl.cal.cal_id;
+          m.scan_id = 0u;
+          m.point_id = 0u;
+          m.seq = cmd_seq++;
           m.target_pan_cdeg = 0;
           m.target_tilt_cdeg = 0;
           m.settle_ms = 150u;
-          OwlGimbalCommandMove(&ctrl, &m, now);
-          OwlGimbalHeartbeat(&ctrl, now);
-          applyOutputs();
+          OwlGimbalStatus st = OwlGimbalCommandMove(&ctrl, &m, now);
+          if (st == OWL_GIMBAL_OK) {
+            strncpy(status_label, "SQ HOME", sizeof(status_label) - 1);
+            status_label[sizeof(status_label) - 1] = '\0';
+            applyOutputs();
+            Serial.printf("SQUARE_DONE laps=%u ticks=%lu max_dt_us=%lu overruns=%lu returning_home=1 armed=1 (hold until STOP/watchdog)\n",
+                          (unsigned)sq.total_laps, (unsigned long)sq_ticks,
+                          (unsigned long)sq_max_dt_us, (unsigned long)sq_overruns);
+          } else {
+            stopAllMotion("SQ HOME ERR");
+            Serial.printf("ERR SQ_HOME code=%d pwm=0 armed=0 (laser_power=external_manual)\n", (int)st);
+          }
         }
       }
       return;
