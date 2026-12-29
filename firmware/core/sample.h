@@ -22,6 +22,6 @@ typedef struct {
 
 static inline bool OwlSampleUsable(const OwlSample *s)
 {
-    return s && !(s->flags & (OWL_INVALID | OWL_STALE | OWL_ERRORS));
+    return s && !OwlQualityInvalid(s->flags) && !(s->flags & OWL_STALE);
 }
 #endif

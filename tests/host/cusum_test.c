@@ -73,6 +73,9 @@ int main(void)
 {
     TestNumericLimits();
     assert(OwlCusumInit(&s, &cfg, 7));
+    OwlSignalResult unknown = Feed(2500, UINT32_C(1) << 31);
+    assert(!unknown.accepted && !unknown.change && !s.seen && !s.count);
+    assert(unknown.sample.flags == (OWL_INVALID | (UINT32_C(1) << 31)));
     t = UINT32_MAX - 15000;
     seq = UINT32_MAX - 4;
     for (int i = 0; i < 1200; ++i) {

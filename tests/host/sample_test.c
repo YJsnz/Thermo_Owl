@@ -2,8 +2,37 @@
 #include <stddef.h>
 #include "validate.h"
 
+static void TestQualityMapping(void)
+{
+    OwlSamplePolicy p = {OWL_AIR_TEMP, -4000, 8000, 10};
+    OwlSample r = {1, 1, 0, OWL_AIR_TEMP, 0, OWL_CENTI_C, 0};
+    /* All combinations of the 15 defined bits, including bare driver errors. */
+    for (uint32_t f = 0; f < (UINT32_C(1) << 15); ++f) {
+        r.flags = f;
+        OwlSample s = OwlValidate(r, &p, 1, 5);
+        bool bad = (f & ~(uint32_t)(OWL_SUSPECT | OWL_STALE)) != 0;
+        uint32_t expected = (bad ? 1u : 0u) | ((f & OWL_STALE) ? 2u : 0u);
+        assert(s.flags == (f | (bad ? OWL_INVALID : 0u)));
+        assert(OwlSampleUsable(&r) == (expected == 0));
+        assert(OwlSampleUsable(&s) == (expected == 0));
+        assert(OwlEnvV1Flags(f) == expected && OwlEnvV1Flags(s.flags) == expected);
+    }
+    for (unsigned bit = 15; bit < 32; ++bit) {
+        r.flags = UINT32_C(1) << bit;
+        assert(!OwlSampleUsable(&r) && OwlEnvV1Flags(r.flags) == 1);
+        OwlSample s = OwlValidate(r, &p, 1, 5);
+        assert(!OwlSampleUsable(&s) && s.flags == (r.flags | OWL_INVALID));
+        r.flags |= OWL_SUSPECT;
+        s = OwlValidate(r, &p, 1, 11);
+        assert(s.flags == (r.flags | OWL_INVALID | OWL_STALE));
+        assert(OwlEnvV1Flags(s.flags) == 3 && s.value == r.value);
+    }
+    assert(OwlEnvV1Flags(UINT32_MAX) == 3);
+}
+
 int main(void)
 {
+    TestQualityMapping();
     OwlSamplePolicy p = {OWL_AIR_TEMP, -4000, 8000, 10};
     OwlSample r = {1, 42, UINT32_MAX - 4, OWL_AIR_TEMP, 0, OWL_CENTI_C, 0};
     OwlSample s = OwlValidate(r, &p, 1, 5);

@@ -33,6 +33,6 @@ OwlSample OwlValidate(OwlSample raw, const OwlSamplePolicy *policy,
             else if (age > policy->max_age_ms) raw.flags |= OWL_STALE;
         }
     }
-    if (raw.flags & OWL_ERRORS) raw.flags |= OWL_INVALID;
+    if (OwlQualityInvalid(raw.flags)) raw.flags |= OWL_INVALID;
     return raw;
 }

@@ -1,6 +1,9 @@
 #ifndef OWL_QUALITY_H
 #define OWL_QUALITY_H
 
+#include <stdbool.h>
+#include <stdint.h>
+
 enum {
     OWL_INVALID = 1u << 0,
     OWL_STALE = 1u << 1,
@@ -22,4 +25,18 @@ enum {
 #define OWL_ERRORS (OWL_TIMEOUT | OWL_CHECKSUM | OWL_IO_ERROR | OWL_SATURATED | \
                     OWL_OCCLUDED | OWL_BAD_UNIT | OWL_OUT_OF_RANGE | OWL_BAD_TIME | \
                     OWL_OTHER_BOOT | OWL_BAD_KIND | OWL_BAD_POLICY | OWL_NUMERIC_ERROR)
+#define OWL_KNOWN_FLAGS (OWL_INVALID | OWL_STALE | OWL_ERRORS | OWL_SUSPECT)
+
+/* Preserve unknown bits for diagnostics, but never accept them as good data. */
+static inline bool OwlQualityInvalid(uint32_t flags)
+{
+    return (flags & (OWL_INVALID | OWL_ERRORS)) != 0 ||
+           (flags & ~(uint32_t)OWL_KNOWN_FLAGS) != 0;
+}
+
+/* Only the two summary bits exist in env v1. SUSPECT alone remains usable. */
+static inline uint32_t OwlEnvV1Flags(uint32_t flags)
+{
+    return (OwlQualityInvalid(flags) ? 1u : 0u) | ((flags & OWL_STALE) ? 2u : 0u);
+}
 #endif
