@@ -22,17 +22,20 @@
 
 上电默认处于 **未标定、未授权、无 PWM** 安全状态，不会自动动舵机。运行中（`SCAN` / `SQUARE` / `HOME` / `GOTO` 移动期）仅允许 `HELP`、`STATUS`、`PING`、`STOP`，其余命令一律返回 `ERR BUSY`。**`START`/`CORNERS` 完成后、`STOP` 或看门狗超时后均撤去 PWM 并解除授权，需重新 `ARM <session>`；`SQUARE` 自然完成后自动平滑回原点 `(0,0)` 并保持力矩（仍受 `5s` 外部心跳看门狗监督，断联满 `5s` 自动撤 PWM 并解除授权）。**
 
-1. `CAL_DEFAULT VERIFIED`：加载实测校准默认参数（`pan_dir=-1`、`tilt_dir=-1`、`pan_center_us=1350`、`tilt_center_us=800`、`tilt_ref=35°`、`y=50..150cm`、`x=±50cm`，`Pan -75°~+70°`、`Tilt -130°~+25°`，`watchdog_ms=5000`，`clearance_verified=1`）
+1. `CAL_DEFAULT VERIFIED`：加载实测校准默认参数（`pan_dir=-1`、`tilt_dir=-1`、`pan_center_us=1350`、`tilt_center_us=800`、`tilt_ref=35°`、`y=50..150cm`、`x=±50cm`，`Pan -75°~+70°`、`Tilt -130°~+30°`，`watchdog_ms=5000`，`clearance_verified=1`）
 2. `ARM <session>`：授权严格递增的非零会话号
 3. `PING`：心跳保活（运动与保持期间须每 `<5s` 发送一次；内部点位推进不续期，超时停止舵机并解除授权，迟到的 `PING` 不会恢复运动）
 4. `FLIP pan` / `FLIP tilt`：仅 `IDLE` 时允许，翻转水平或俯仰方向（受限位拒绝时保持原方向不变）
 5. `HOME` / `GOTO <pan_deg> <tilt_deg>`：平滑回原点（`0, 0`）或直达指定角度并保持力矩（受 `5s` 看门狗/`PING` 监督，`STOP` 或超时自动释放 PWM）
-6. `CORNERS`：先走 5 点（近左 → 近右 → 远右 → 远左 → 中心），用激光光斑校准地面区域
-7. `START`：启动 6×6 蛇形扫描，完成后自动撤去 PWM 释放力矩
-8. `SQUARE [laps]`：启动 **梯形速度画正方形演示**（`laps=1..5`，默认 `1`），完成后平滑回原点保持
-9. `SQSPEED <20..120>`：设置 `SQUARE` 参考角速度（默认 `95 deg/s`）
-10. `STOP`：立即撤去舵机 PWM 并取消当前运动（不等于激光断电）
-11. `GEOM <H_cm> <y_near_cm> <y_far_cm> <x_half_cm> <tilt_ref_deg> <rows> <cols>`：仅 `IDLE` 时允许，按实测高度与范围调整几何
+6. `AIM <pan_deg> <tilt_deg>`：仅 `IDLE` 且已授权时允许，可打断当前 `AIM`/`GOTO` 的低延迟实时瞄准指令（供 Web 控制台摇杆/拖拽使用，不续期外部 `5s` 看门狗，仍受软硬限位、`STOP` 与 `BOOT` 保护）
+7. `SQHOMOG <tref> <h0..h7>` / `SQHOMOG CLEAR`：下发 `3×3` 射线-平面单应矩阵（由 Web 标定台按 4+1 标定点求解，逐格预检 `[0,1]^2` 限位），生效后 `SQUARE`、`CORNERS` 与 `START` 均按透视校正模型运行
+8. `SQCORNERS <p0 t0..p3 t3>` / `SQCORNERS CLEAR`：直接下发 4 个顺时针角点角度（作为单应矩阵的轻量备用模式）
+9. `CORNERS`：先走 5 点（近左 → 近右 → 远右 → 远左 → 中心），用激光光斑校准地面区域
+10. `START`：启动 6×6 蛇形扫描，完成后自动撤去 PWM 释放力矩
+11. `SQUARE [laps]`：启动 **梯形速度画正方形演示**（`laps=1..5`，默认 `1`），完成后平滑回原点保持
+12. `SQSPEED <20..120>`：设置 `SQUARE` 参考角速度（默认 `95 deg/s`）
+13. `STOP`：立即撤去舵机 PWM 并取消当前运动（不等于激光断电）
+14. `GEOM <H_cm> <y_near_cm> <y_far_cm> <x_half_cm> <tilt_ref_deg> <rows> <cols>`：仅 `IDLE` 时允许，按实测高度与范围调整几何
 
 ## 实测证据
 新版失联停止和 BOOT 按键保持停止尚待实物复验；原始串口日志待归档。BOOT 按键保持按下时拒绝新的授权与运动，释放后需重新授权。板载按键为软件停止，不是独立硬件急停。

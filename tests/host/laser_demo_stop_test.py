@@ -195,6 +195,27 @@ int main() {
   assert(ctrl.armed && ctrl.pwm_enabled);
   for (unsigned i=0; i<260; ++i) tick(20);
   stopped();
+
+  // AIM allows rapid retargeting in IDLE, does NOT extend 5s external watchdog, and is rejected in SQUARE.
+  command("ARM 8");
+  command("AIM 10.0 -5.0");
+  assert(ctrl.armed && ctrl.pwm_enabled);
+  for (unsigned i=0; i<200; ++i) tick(20);
+  command("AIM 15.0 -4.0");
+  assert(ctrl.armed && ctrl.pwm_enabled);
+  for (unsigned i=0; i<50; ++i) tick(20); // reaches 5000ms without external PING -> must stop!
+  stopped();
+
+  // SQHOMOG validates [0,1]^2 limits and runs SQUARE cleanly; AIM rejected during SQUARE.
+  command("ARM 9");
+  command("SQHOMOG 45.0 2.0 0.0 -1.0 0.0 0.0 -1.5 0.0 2.0");
+  assert(sq_hom.valid == 1u);
+  command("SQUARE");
+  assert(demo_mode == OWL_DEMO_SQUARE);
+  command("AIM 0.0 0.0");
+  assert(demo_mode == OWL_DEMO_SQUARE); // AIM must not hijack active SQUARE
+  command("STOP");
+  stopped();
   std::puts("Laser demo stop integration (inert stubs): OK");
 }
 """
