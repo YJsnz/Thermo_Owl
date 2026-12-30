@@ -78,14 +78,30 @@ python tests/host/render_tft_preview.py "$env:TEMP\tft-preview.png"
 
 ## 清宇的网格如何接入
 
-在显示任务中，将传输层校验、重组后的整帧交给 [OwlFieldSubmit](field_grid.h)。接口只收等间距、正方形单元的 31 列 × 21 行表面测温网格。调用方先核对会话、网格尺寸、物理比例与单位，不符时拒收或在上游重采样。
+显示任务接收按各轴均匀采样的 31 列 × 21 行表面温度网格。调用方先核对会话、标定、坐标范围、单位和整帧版本。原 [OwlFieldSubmit](field_grid.h) 适合物理宽高比 3∶2 的网格。其他比例使用 OwlFieldSubmitMap，传入实际扫描宽度和纵深（毫米），按原比例居中放进 360×240 像素区域。拒收零尺寸或缩放后不足每格一像素的范围。
 
 ```cpp
-bool ok = OwlFieldSubmit(OwlDisplayInbox(), values, 651, mask, 82,
-                         version, first_ms, last_ms, done, total);
+// X 从 -500 到 500 mm，Y 从 300 到 1300 mm，显示 240×240。
+bool ok = OwlFieldSubmitMap(OwlDisplayInbox(), values, 651, mask, 82,
+                           version, first_ms, last_ms, done, total,
+                           1000, 1000, nullptr);
 ```
 
 - values 为连续 int16_t，单位 0.01°C。第 0 行对应地面最下方，屏幕上方对应 +Y。mask 为 82 字节，索引 i = y × 31 + x，第 i / 8 字节的第 i % 8 位为 1 表示有效，低位在先。四角有缺失的单元一律画斜线。
 - version 在同一会话递增，支持回绕。first_ms、last_ms 为同一次启动内的采样时刻。进度来自已执行点数 done 和计划点数 total，包含失败测点，因此进度 100% 也可能留有缺口。
 - 单线程拥有收件箱，跨线程先用队列转交。只保留最新整帧，帧间切换。重连换会话时在同一任务清零收件箱，旧会话数据由通信层隔离。未收到首帧时标明 SIM，接收后不再自动切回模拟值。
 - 每轮 loop 最多写 8 行，帧起点间隔至少 200 ms。现有驱动未实现 UART 分片重组、链路超时提示或运动控制。显示任务不能承担 STOP 处理。
+
+## 按键图层与缺测
+
+独立演示仍默认叠加等温线。接入按键时，显示任务先调用 OwlDisplayLayer(0) 对齐首页，再将已解码的 F2 或 HOME 图层传给 OwlDisplayLayer。图层编号 0～4 依次为热场、等温、差分、可信度、风险。当前帧结束后才应用最新请求，外部网格不变时也能重绘。温度图沿用固定 20～32°C 色标，白线每 2°C 一条。
+
+OwlFieldSubmitMap 的最后一个参数可提供同版本的 OwlMapCells，调用前用 OwlMapCellsInit 标记全缺测。每格索引为 y × 30 + x，左下为原点。只有四角温度都有效的格子才能显示附加值。
+
+| 图层 | 上游输入 | 无效标记 |
+|---|---|---|
+| 差分 | 当前减参考，单位 0.01°C，蓝至红显示 −4 至 +4°C | INT16_MIN |
+| 可信度 | 0～100 整数百分比 | 大于 100 |
+| 结露风险 | 0 安全、1 关注、2 风险 | 大于 2 |
+
+缺测格显示斜线，整帧未附加数据时显示 NO DATA。此接口只接收上游结果，不估算可信度或风险。数据按值复制，双缓冲新增约 4.8 KB，建议静态分配。结构体仅在显示端使用，不能直接当成 UART 报文。见[主机验证和回放命令](../../traces/tft-simulation/README.md)。

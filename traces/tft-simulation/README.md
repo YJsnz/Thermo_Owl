@@ -1,5 +1,31 @@
 # ESP32 彩屏模拟热场实验
 
+## 五图层与物理比例回放
+
+[六帧主机预览](layers.png)依次为热场、等温、差分、可信度、风险、缺少附加数据。预览使用 1∶1 区域和模拟附加值，仅检查显示。原单帧预览保持不变。
+
+在仓库根目录执行，Windows 使用 MinGW GCC 和 Python 3.12。
+
+```powershell
+$src = @('tests/host/tft_layers_test.c','firmware/app/tasks/input_task.c','firmware/board/button_debounce.c','esp32/tft_isotherm_demo/field_grid.c','esp32/tft_isotherm_demo/tft_isotherms.c')
+$opts = @('-std=c11','-O2','-Wall','-Wextra','-Werror','-Ifirmware/board','-Ifirmware/app/tasks','-Iesp32/tft_isotherm_demo')
+gcc @opts @src -lm -o "$env:TEMP/tft_layers.exe"
+& "$env:TEMP/tft_layers.exe"
+python3.12.exe tests/host/run_tft_loop.py
+python3.12.exe tests/host/render_tft_preview.py "$env:TEMP/layers.png" --layers
+```
+
+主机回放覆盖真实 F2 解析顺序、五图层整帧与分块逐字节一致、比例、无效值与版本隔离。实际 .ino 在记录桩上完成 4 帧 160 次写块，中途切换图层不混帧。常规和 UBSan 陷阱模式下 C 测试通过。未执行新版 Arduino 编译、烧录或双屏实测。
+
+可选联调使用热场分支 335a57e 的原始源文件和配置。准备该提交的独立检出目录，将其根路径赋给 $fieldRoot，沿用上面的 $opts 和 $src。
+
+```powershell
+gcc @opts @src -DOWL_WITH_FIELD "-I$fieldRoot/firmware/field" "$fieldRoot/firmware/field/thermal_field.c" -lm -o "$env:TEMP/tft_field.exe"
+& "$env:TEMP/tft_field.exe"
+```
+
+36 点模拟重建的热点 (100, 700) mm 位于屏幕 (224, 193) px，四点稀疏重建的远角保持斜线。验证网格接口，不涉及串口或真实测温。下方记录对应先前版本。
+
 [预览](preview.png)由渲染代码在主机生成，使用帧号 9。颜色对应 20～32°C，白线间隔 2°C。
 
 ## 网格交接主机回放

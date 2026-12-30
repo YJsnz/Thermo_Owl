@@ -16,6 +16,12 @@ extern "C" {
 
 typedef struct { int x, y; } OwlVertex;
 typedef struct { OwlVertex a, b; } OwlSegment;
+/* Display-side values. Keep the Arduino sketch independent of Hi3861 headers. */
+typedef enum {
+    OWL_TFT_HEAT, OWL_TFT_LINES, OWL_TFT_DIFF, OWL_TFT_CONF, OWL_TFT_RISK
+} OwlTftLayer;
+int OwlRenderLayerRows(const OwlField *field, OwlTftLayer layer, unsigned first,
+                       unsigned rows, uint8_t *out, size_t capacity);
 /* TL, TR, BR, BL in centi-C. Coordinates are local to a 12 px cell. */
 unsigned OwlContourSegments(const int16_t corner[4], int level, OwlSegment out[2]);
 
@@ -27,6 +33,9 @@ uint16_t OwlHeatColor(int centi_c);
 
 #ifdef __cplusplus
 }
+/* Provided by the Arduino sketch. Only call on the display task. */
+OwlFieldInbox *OwlDisplayInbox();
+bool OwlDisplayLayer(unsigned layer);
 #endif
 
 #endif
