@@ -92,6 +92,9 @@ typedef struct {
     double dist_sq;
     double temp_c;
     double quality;
+    double x_mm;
+    double y_mm;
+    uint32_t ts_ms;
 } NeighborItem;
 
 int OwlFieldReconstruct(const OwlFieldConfig *cfg,
@@ -178,6 +181,43 @@ int OwlFieldReconstruct(const OwlFieldConfig *cfg,
 
                 if (exact_hit) continue;
 
+                /* Deduplicate by distinct spatial location (within exact_sq). */
+                int dup_idx = -1;
+                for (uint8_t k = 0; k < n_count; ++k) {
+                    double sx = s->x_mm - nb[k].x_mm;
+                    double sy = s->y_mm - nb[k].y_mm;
+                    if (sx * sx + sy * sy <= exact_sq) {
+                        dup_idx = (int)k;
+                        break;
+                    }
+                }
+                if (dup_idx >= 0) {
+                    NeighborItem *cur = &nb[dup_idx];
+                    if ((int32_t)(s->ts_ms - cur->ts_ms) > 0 ||
+                        (s->ts_ms == cur->ts_ms && ci > cur->quality)) {
+                        cur->dist_sq = d2;
+                        cur->temp_c = s->surface_temp_c;
+                        cur->quality = ci;
+                        cur->x_mm = s->x_mm;
+                        cur->y_mm = s->y_mm;
+                        cur->ts_ms = s->ts_ms;
+                        while (dup_idx > 0 && nb[dup_idx].dist_sq < nb[dup_idx - 1].dist_sq) {
+                            NeighborItem tmp = nb[dup_idx];
+                            nb[dup_idx] = nb[dup_idx - 1];
+                            nb[dup_idx - 1] = tmp;
+                            dup_idx--;
+                        }
+                        while ((uint8_t)(dup_idx + 1) < n_count &&
+                               nb[dup_idx].dist_sq > nb[dup_idx + 1].dist_sq) {
+                            NeighborItem tmp = nb[dup_idx];
+                            nb[dup_idx] = nb[dup_idx + 1];
+                            nb[dup_idx + 1] = tmp;
+                            dup_idx++;
+                        }
+                    }
+                    continue;
+                }
+
                 /* Insert into sorted nearest-neighbor list up to max_neighbors. */
                 if (n_count < cfg->max_neighbors || d2 < nb[n_count - 1u].dist_sq) {
                     uint8_t pos = (n_count < cfg->max_neighbors) ? n_count : (uint8_t)(n_count - 1u);
@@ -188,6 +228,9 @@ int OwlFieldReconstruct(const OwlFieldConfig *cfg,
                     nb[pos].dist_sq = d2;
                     nb[pos].temp_c = s->surface_temp_c;
                     nb[pos].quality = ci;
+                    nb[pos].x_mm = s->x_mm;
+                    nb[pos].y_mm = s->y_mm;
+                    nb[pos].ts_ms = s->ts_ms;
                     if (n_count < cfg->max_neighbors) n_count++;
                 }
             }

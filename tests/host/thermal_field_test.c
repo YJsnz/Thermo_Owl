@@ -122,6 +122,33 @@ int main(void)
     assert(OwlFieldReconstruct(&cfg, expired, 1, 700000u, &grid) == 0);
     assert(grid.valid_sample_count == 0u && OwlFieldGridIsCovered(&grid, 0, 0) == 0);
 
+    /* 7. Repeated reads at the same coordinate do NOT count as 4 spatial neighbors. */
+    OwlFieldSample dup4[4] = {
+        { -500.0, 300.0, 20.0, 0.05, 10000.0, 1000u, 1u },
+        { -500.0, 300.0, 22.0, 0.05, 10000.0, 2000u, 1u },
+        { -500.0, 300.0, 25.0, 0.05, 10000.0, 3000u, 1u },
+        { -500.0, 300.0, 31.5, 0.05, 10000.0, 4000u, 1u },
+    };
+    assert(OwlFieldReconstruct(&cfg, dup4, 4, 5000u, &grid) == 0);
+    assert(grid.valid_sample_count == 4u);
+    assert(grid.covered_count == 1u);
+    assert(OwlFieldGridIsCovered(&grid, 0, 0) == 1 && grid.centi_c[0][0] == 3150);
+
+    /* 5 repeated reads at one spot + 3 distinct spots -> still reaches 4 unique neighbors. */
+    OwlFieldSample dup_plus3[8] = {
+        { -500.0, 300.0, 20.0, 0.05, 10000.0, 1000u, 1u },
+        { -500.0, 300.0, 22.0, 0.05, 10000.0, 2000u, 1u },
+        { -500.0, 300.0, 24.0, 0.05, 10000.0, 3000u, 1u },
+        { -500.0, 300.0, 26.0, 0.05, 10000.0, 4000u, 1u },
+        { -500.0, 300.0, 30.0, 0.05, 10000.0, 5000u, 1u },
+        { -300.0, 300.0, 25.0, 0.05, 10000.0, 5000u, 1u },
+        { -500.0, 500.0, 25.0, 0.05, 10000.0, 5000u, 1u },
+        { -300.0, 500.0, 25.0, 0.05, 10000.0, 5000u, 1u },
+    };
+    assert(OwlFieldReconstruct(&cfg, dup_plus3, 8, 6000u, &grid) == 0);
+    assert(grid.valid_sample_count == 8u);
+    assert(grid.covered_count > 4u);
+
     puts("Thermal field & dew risk: OK");
     return 0;
 }
