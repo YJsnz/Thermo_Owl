@@ -122,10 +122,121 @@
 #endif
 
 /* ==========================================================================
- * 三、后续模块扩展约定
+ * 三、热场重建与露点风险（firmware/field/thermal_field.{h,c}）
+ * ========================================================================== */
+
+/* 默认地面扫描与热场重建世界坐标范围，单位：mm（实验初值）。 */
+#ifndef OWL_CFG_FIELD_X_MIN_MM
+#define OWL_CFG_FIELD_X_MIN_MM (-500.0)
+#endif
+
+#ifndef OWL_CFG_FIELD_X_MAX_MM
+#define OWL_CFG_FIELD_X_MAX_MM 500.0
+#endif
+
+#ifndef OWL_CFG_FIELD_Y_NEAR_MM
+#define OWL_CFG_FIELD_Y_NEAR_MM 300.0
+#endif
+
+#ifndef OWL_CFG_FIELD_Y_FAR_MM
+#define OWL_CFG_FIELD_Y_FAR_MM 1300.0
+#endif
+
+/* 样本质量评分衰减尺度：时间 tau(s)、方差 v0(°C²)、覆盖面积 A0(mm²)。 */
+#ifndef OWL_CFG_FIELD_TAU_S
+#define OWL_CFG_FIELD_TAU_S 120.0
+#endif
+
+#ifndef OWL_CFG_FIELD_V0_C2
+#define OWL_CFG_FIELD_V0_C2 0.25
+#endif
+
+#ifndef OWL_CFG_FIELD_A0_MM2
+#define OWL_CFG_FIELD_A0_MM2 40000.0
+#endif
+
+/* 质量加权 IDW 正则项 eps(mm)，缓解牛眼伪影并避免除零。 */
+#ifndef OWL_CFG_FIELD_EPS_MM
+#define OWL_CFG_FIELD_EPS_MM 30.0
+#endif
+
+/* 插值支持半径(mm)与有效邻居数量区间 [min, max]。 */
+#ifndef OWL_CFG_FIELD_SUPPORT_RADIUS_MM
+#define OWL_CFG_FIELD_SUPPORT_RADIUS_MM 450.0
+#endif
+
+#ifndef OWL_CFG_FIELD_MIN_NEIGHBORS
+#define OWL_CFG_FIELD_MIN_NEIGHBORS 4u
+#endif
+
+#ifndef OWL_CFG_FIELD_MAX_NEIGHBORS
+#define OWL_CFG_FIELD_MAX_NEIGHBORS 8u
+#endif
+
+/* 最小有效权重和；低于此值保留未知（掩码=0）。 */
+#ifndef OWL_CFG_FIELD_MIN_WEIGHT_SUM
+#define OWL_CFG_FIELD_MIN_WEIGHT_SUM 1e-9
+#endif
+
+/* 表面温度样本允许的最大样本龄，单位：秒。超过则拒绝参与重建与精确命中。 */
+#ifndef OWL_CFG_FIELD_MAX_AGE_S
+#define OWL_CFG_FIELD_MAX_AGE_S 600.0
+#endif
+
+/* 结露关注带宽，单位：°C（margin <= band 为关注带，margin < 0 为结露风险）。 */
+#ifndef OWL_CFG_FIELD_DEW_WATCH_BAND_C
+#define OWL_CFG_FIELD_DEW_WATCH_BAND_C 2.0
+#endif
+
+/* ==========================================================================
+ * 四、视场足迹与二阶段扫描调度（firmware/field/scan_planner.{h,c}）
+ * ========================================================================== */
+
+/* 红外传感器圆锥全视场角（度）与掠射角拒绝门限（度）。 */
+#ifndef OWL_CFG_SCAN_FOV_FULL_DEG
+#define OWL_CFG_SCAN_FOV_FULL_DEG 10.0
+#endif
+
+#ifndef OWL_CFG_SCAN_MAX_GRAZING_DEG
+#define OWL_CFG_SCAN_MAX_GRAZING_DEG 85.0
+#endif
+
+/* 默认云台光学中心离地高度（mm）。 */
+#ifndef OWL_CFG_SCAN_HEIGHT_MM
+#define OWL_CFG_SCAN_HEIGHT_MM 750.0
+#endif
+
+/* 四分加密停止阈值：子中心间距 < ratio * 足迹长度 L 时停止细分。 */
+#ifndef OWL_CFG_SCAN_QUAD_MIN_SPACING_RATIO
+#define OWL_CFG_SCAN_QUAD_MIN_SPACING_RATIO 0.5
+#endif
+
+/* 二阶段复测评分权重（S = wG*G + wD*D + wU*U + wA*A，无历史时去掉 D 重归一）。 */
+#ifndef OWL_CFG_SCAN_W_GRAD
+#define OWL_CFG_SCAN_W_GRAD 0.35
+#endif
+
+#ifndef OWL_CFG_SCAN_W_HIST
+#define OWL_CFG_SCAN_W_HIST 0.30
+#endif
+
+#ifndef OWL_CFG_SCAN_W_UNCERT
+#define OWL_CFG_SCAN_W_UNCERT 0.20
+#endif
+
+#ifndef OWL_CFG_SCAN_W_AGE
+#define OWL_CFG_SCAN_W_AGE 0.15
+#endif
+
+/* 优先级分母成本下限（ms），避免除零。 */
+#ifndef OWL_CFG_SCAN_COST_EPS_MS
+#define OWL_CFG_SCAN_COST_EPS_MS 1.0
+#endif
+
+/* ==========================================================================
+ * 五、后续模块扩展约定
  * - 统一命名：OWL_CFG_<MODULE>_<PARAM_NAME>
- * - 建议后续逐步接入：CUSUM（OWL_CFG_CUSUM_*）、云台校准（OWL_CFG_GIMBAL_*）、
- *   地面扫描几何（OWL_CFG_SCAN_*）、热场重建（OWL_CFG_FIELD_*）等。
+ * - 建议后续逐步接入：CUSUM（OWL_CFG_CUSUM_*）、云台校准（OWL_CFG_GIMBAL_*）等。
  * - 涉及机械限位与安全参数时，不得仅靠宏跳过运行时校验。
  * ========================================================================== */
 
