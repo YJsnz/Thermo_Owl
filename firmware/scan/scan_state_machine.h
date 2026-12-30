@@ -26,6 +26,7 @@ typedef enum {
     OWL_SCAN_STATE_COMPLETED = 4,
     OWL_SCAN_STATE_CANCELLED = 5,
     OWL_SCAN_STATE_FAULT = 6,
+    OWL_SCAN_STATE_STOPPING = 7,
 } OwlScanState;
 
 typedef enum {
@@ -52,7 +53,11 @@ typedef struct {
     uint32_t move_timeout_ms;
     uint32_t extra_settle_ms;
     uint32_t measure_timeout_ms;
+    uint32_t stop_timeout_ms; /* 0 defaults to 1000ms */
     uint32_t budget_ms; /* 0 = unlimited */
+    uint32_t expected_boot_id; /* 0 disables boot_id check */
+    int32_t min_temp_centi_c; /* 0/0 defaults to [-5000, 15000] */
+    int32_t max_temp_centi_c;
     uint8_t max_retries;
     uint8_t max_consecutive_move_timeouts;
 } OwlScanConfig;
@@ -98,6 +103,7 @@ typedef struct {
 
 typedef struct {
     OwlScanState state;
+    OwlScanState stop_target_state;
     OwlScanConfig cfg;
 
     uint32_t active_scan_id;
@@ -163,6 +169,11 @@ OwlScanStatus OwlScanTick(OwlScanStateMachine *sm,
 OwlScanStatus OwlScanStop(OwlScanStateMachine *sm,
                           uint32_t now_ms,
                           OwlScanAction *out_action);
+
+OwlScanStatus OwlScanOnStopAck(OwlScanStateMachine *sm,
+                               uint32_t scan_id,
+                               uint32_t now_ms,
+                               OwlScanAction *out_action);
 
 double OwlScanCoverageRatio(const OwlScanStateMachine *sm);
 

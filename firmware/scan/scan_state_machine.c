@@ -1,6 +1,10 @@
 #include "scan_state_machine.h"
 #include <string.h>
 
+#define OWL_SCAN_DEFAULT_STOP_TIMEOUT_MS 1000u
+#define OWL_SCAN_DEFAULT_MIN_TEMP_CENTI  (-5000)
+#define OWL_SCAN_DEFAULT_MAX_TEMP_CENTI  15000
+
 static void clear_action(OwlScanAction *action)
 {
     if (action) {
@@ -8,11 +12,16 @@ static void clear_action(OwlScanAction *action)
     }
 }
 
-static int is_scan_active(const OwlScanStateMachine *sm)
+static int is_scan_in_flight(const OwlScanStateMachine *sm)
 {
     return sm->state == OWL_SCAN_STATE_MOVING ||
            sm->state == OWL_SCAN_STATE_SETTLING ||
            sm->state == OWL_SCAN_STATE_MEASURING;
+}
+
+static int is_scan_active(const OwlScanStateMachine *sm)
+{
+    return is_scan_in_flight(sm) || sm->state == OWL_SCAN_STATE_STOPPING;
 }
 
 static int is_scan_cancelled(const OwlScanStateMachine *sm, uint32_t scan_id)
@@ -46,6 +55,21 @@ static void record_cancelled_scan(OwlScanStateMachine *sm, uint32_t scan_id)
         sm->cancelled_scans[i - 1u] = sm->cancelled_scans[i];
     }
     sm->cancelled_scans[OWL_SCAN_CANCEL_HISTORY_CAP - 1u] = scan_id;
+}
+
+static void enter_stopping(OwlScanStateMachine *sm,
+                           OwlScanState target_state,
+                           uint32_t now_ms,
+                           OwlScanAction *action)
+{
+    sm->req_gen++;
+    sm->stop_target_state = target_state;
+    sm->stage_start_ms = now_ms;
+    sm->state = OWL_SCAN_STATE_STOPPING;
+    if (action) {
+        action->kind = OWL_SCAN_ACTION_STOP;
+        action->stop_scan_id = sm->active_scan_id;
+    }
 }
 
 static int advance_to_next_reachable(OwlScanStateMachine *sm,
@@ -86,6 +110,9 @@ static void start_measuring(OwlScanStateMachine *sm,
                             OwlScanAction *action)
 {
     const OwlScanTarget *t = &sm->targets[sm->current_index];
+    /* Every measurement / retry request gets a unique req_gen so duplicate/late
+     * responses from an earlier attempt cannot consume the new attempt's retries. */
+    sm->req_gen++;
     sm->current_attempt = attempt;
     sm->stage_start_ms = now_ms;
     sm->active_min_sample_ms = now_ms;
@@ -138,6 +165,47 @@ static void commit_point_and_advance(OwlScanStateMachine *sm,
     advance_to_next_reachable(sm, now_ms, action);
 }
 
+static int check_budget_expired(OwlScanStateMachine *sm, uint32_t now_ms, OwlScanAction *action)
+{
+    if (sm->cfg.budget_ms > 0u &&
+        (uint32_t)(now_ms - sm->scan_start_ms) >= sm->cfg.budget_ms) {
+        sm->budget_expired = 1u;
+        enter_stopping(sm, OWL_SCAN_STATE_COMPLETED, now_ms, action);
+        return 1;
+    }
+    return 0;
+}
+
+static int sample_valid_for_scan(const OwlScanStateMachine *sm,
+                                 const OwlSample *sample,
+                                 uint32_t now_ms)
+{
+    if (sample->kind != OWL_SURFACE_TEMP || sample->unit != OWL_CENTI_C) {
+        return 0;
+    }
+    if (sm->cfg.expected_boot_id != 0u && sample->boot_id != sm->cfg.expected_boot_id) {
+        return 0;
+    }
+    if (!OwlSampleUsable(sample)) {
+        return 0;
+    }
+    int32_t min_t = sm->cfg.min_temp_centi_c;
+    int32_t max_t = sm->cfg.max_temp_centi_c;
+    if (min_t == 0 && max_t == 0) {
+        min_t = OWL_SCAN_DEFAULT_MIN_TEMP_CENTI;
+        max_t = OWL_SCAN_DEFAULT_MAX_TEMP_CENTI;
+    }
+    if (sample->value < min_t || sample->value > max_t) {
+        return 0;
+    }
+    /* Wrap-safe: must not precede measurement request and must not be in the future. */
+    if ((int32_t)(sample->t_mono_ms - sm->active_min_sample_ms) < 0 ||
+        (int32_t)(now_ms - sample->t_mono_ms) < 0) {
+        return 0;
+    }
+    return 1;
+}
+
 void OwlScanInit(OwlScanStateMachine *sm)
 {
     if (!sm) {
@@ -186,6 +254,9 @@ OwlScanStatus OwlScanStart(OwlScanStateMachine *sm,
     if (sm->cfg.max_consecutive_move_timeouts == 0u) {
         sm->cfg.max_consecutive_move_timeouts = 3u;
     }
+    if (sm->cfg.stop_timeout_ms == 0u) {
+        sm->cfg.stop_timeout_ms = OWL_SCAN_DEFAULT_STOP_TIMEOUT_MS;
+    }
     memcpy(sm->targets, targets, (size_t)target_count * sizeof(OwlScanTarget));
     sm->target_count = target_count;
     sm->reachable_count = reachable;
@@ -198,6 +269,7 @@ OwlScanStatus OwlScanStart(OwlScanStateMachine *sm,
     sm->measured_count = 0u;
     sm->missed_count = 0u;
     sm->skipped_unreachable = 0u;
+    sm->stop_target_state = OWL_SCAN_STATE_IDLE;
 
     advance_to_next_reachable(sm, now_ms, out_action);
     return OWL_SCAN_OK;
@@ -220,6 +292,19 @@ OwlScanStatus OwlScanOnGimbalSettled(OwlScanStateMachine *sm,
         sm->current_index >= sm->target_count ||
         point_id != sm->targets[sm->current_index].point_id) {
         sm->late_settled_dropped++;
+        return OWL_SCAN_OK;
+    }
+
+    if (check_budget_expired(sm, now_ms, out_action)) {
+        sm->late_settled_dropped++;
+        return OWL_SCAN_OK;
+    }
+    if (sm->cfg.move_timeout_ms > 0u &&
+        (uint32_t)(now_ms - sm->stage_start_ms) >= sm->cfg.move_timeout_ms) {
+        sm->late_settled_dropped++;
+        sm->consecutive_move_timeouts++;
+        sm->missed_count++;
+        enter_stopping(sm, OWL_SCAN_STATE_FAULT, now_ms, out_action);
         return OWL_SCAN_OK;
     }
 
@@ -254,19 +339,13 @@ OwlScanStatus OwlScanOnSurfaceSample(OwlScanStateMachine *sm,
         return OWL_SCAN_OK;
     }
 
-    /* Reject wrong sample kind or pre-settle stale reading (wrap-safe). */
-    if (sample->kind != OWL_SURFACE_TEMP ||
-        (int32_t)(sample->t_mono_ms - sm->active_min_sample_ms) < 0) {
-        sm->stale_sample_rejected++;
-        if (sm->current_attempt < sm->cfg.max_retries) {
-            start_measuring(sm, now_ms, (uint8_t)(sm->current_attempt + 1u), out_action);
-            return OWL_SCAN_OK;
-        }
-        commit_point_and_advance(sm, 0, 0, sample->t_mono_ms, now_ms, out_action);
+    if (check_budget_expired(sm, now_ms, out_action)) {
+        sm->late_sample_dropped++;
         return OWL_SCAN_OK;
     }
 
-    if (!OwlSampleUsable(sample)) {
+    if (!sample_valid_for_scan(sm, sample, now_ms)) {
+        sm->stale_sample_rejected++;
         if (sm->current_attempt < sm->cfg.max_retries) {
             start_measuring(sm, now_ms, (uint8_t)(sm->current_attempt + 1u), out_action);
             return OWL_SCAN_OK;
@@ -291,15 +370,21 @@ OwlScanStatus OwlScanTick(OwlScanStateMachine *sm,
         return OWL_SCAN_OK;
     }
 
-    if (sm->cfg.budget_ms > 0u &&
-        (uint32_t)(now_ms - sm->scan_start_ms) >= sm->cfg.budget_ms) {
-        sm->req_gen++;
-        sm->budget_expired = 1u;
-        sm->state = OWL_SCAN_STATE_COMPLETED;
+    uint32_t elapsed = (uint32_t)(now_ms - sm->stage_start_ms);
+
+    if (sm->state == OWL_SCAN_STATE_STOPPING) {
+        uint32_t stop_to = (sm->cfg.stop_timeout_ms > 0u)
+                               ? sm->cfg.stop_timeout_ms
+                               : OWL_SCAN_DEFAULT_STOP_TIMEOUT_MS;
+        if (elapsed >= stop_to) {
+            sm->state = OWL_SCAN_STATE_FAULT;
+        }
         return OWL_SCAN_OK;
     }
 
-    uint32_t elapsed = (uint32_t)(now_ms - sm->stage_start_ms);
+    if (check_budget_expired(sm, now_ms, out_action)) {
+        return OWL_SCAN_OK;
+    }
 
     if (sm->state == OWL_SCAN_STATE_SETTLING) {
         if (elapsed >= sm->cfg.extra_settle_ms) {
@@ -311,16 +396,9 @@ OwlScanStatus OwlScanTick(OwlScanStateMachine *sm,
     if (sm->state == OWL_SCAN_STATE_MOVING) {
         if (sm->cfg.move_timeout_ms > 0u && elapsed >= sm->cfg.move_timeout_ms) {
             sm->consecutive_move_timeouts++;
-            sm->req_gen++;
-            if (sm->consecutive_move_timeouts >= sm->cfg.max_consecutive_move_timeouts) {
-                sm->state = OWL_SCAN_STATE_FAULT;
-                if (out_action) {
-                    out_action->kind = OWL_SCAN_ACTION_STOP;
-                    out_action->stop_scan_id = sm->active_scan_id;
-                }
-                return OWL_SCAN_OK;
-            }
-            commit_point_and_advance(sm, 0, 0, now_ms, now_ms, out_action);
+            sm->missed_count++;
+            /* Require explicit stop confirmation before any new motion or scan. */
+            enter_stopping(sm, OWL_SCAN_STATE_FAULT, now_ms, out_action);
         }
         return OWL_SCAN_OK;
     }
@@ -343,21 +421,45 @@ OwlScanStatus OwlScanStop(OwlScanStateMachine *sm,
                           uint32_t now_ms,
                           OwlScanAction *out_action)
 {
-    (void)now_ms;
     clear_action(out_action);
     if (!sm) {
         return OWL_SCAN_ERR_INVALID_ARG;
     }
     uint32_t stopped_id = sm->active_scan_id;
-    sm->req_gen++;
     if (stopped_id != 0u) {
         record_cancelled_scan(sm, stopped_id);
     }
-    sm->state = OWL_SCAN_STATE_CANCELLED;
+    if (is_scan_in_flight(sm)) {
+        enter_stopping(sm, OWL_SCAN_STATE_CANCELLED, now_ms, out_action);
+        return OWL_SCAN_OK;
+    }
+    sm->req_gen++;
+    if (sm->state != OWL_SCAN_STATE_STOPPING) {
+        sm->state = OWL_SCAN_STATE_CANCELLED;
+    } else {
+        sm->stop_target_state = OWL_SCAN_STATE_CANCELLED;
+    }
     if (out_action) {
         out_action->kind = OWL_SCAN_ACTION_STOP;
         out_action->stop_scan_id = stopped_id;
     }
+    return OWL_SCAN_OK;
+}
+
+OwlScanStatus OwlScanOnStopAck(OwlScanStateMachine *sm,
+                               uint32_t scan_id,
+                               uint32_t now_ms,
+                               OwlScanAction *out_action)
+{
+    (void)now_ms;
+    clear_action(out_action);
+    if (!sm) {
+        return OWL_SCAN_ERR_INVALID_ARG;
+    }
+    if (sm->state != OWL_SCAN_STATE_STOPPING || scan_id != sm->active_scan_id) {
+        return OWL_SCAN_OK;
+    }
+    sm->state = sm->stop_target_state;
     return OWL_SCAN_OK;
 }
 
