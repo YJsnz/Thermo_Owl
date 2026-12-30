@@ -14,6 +14,15 @@
 
 #define OWL_FIELD_POINTS (OWL_FIELD_COLS * OWL_FIELD_ROWS)
 #define OWL_MASK_BYTES ((OWL_FIELD_POINTS + 7) / 8)
+#define OWL_MAP_CELLS ((OWL_FIELD_COLS - 1) * (OWL_FIELD_ROWS - 1))
+
+/* Same origin as the temperature grid. One value per cell, not per vertex.
+ * INT16_MIN = no difference, 255 = no confidence/risk. */
+typedef struct {
+    int16_t difference[OWL_MAP_CELLS]; /* current minus reference, 0.01 C */
+    uint8_t confidence[OWL_MAP_CELLS]; /* 0..100 percent */
+    uint8_t risk[OWL_MAP_CELLS];       /* 0 safe, 1 watch, 2 risk */
+} OwlMapCells;
 
 /* Rows run from the floor origin upward. Validity uses bit (i % 8), LSB first. */
 typedef struct {
@@ -22,6 +31,9 @@ typedef struct {
     uint32_t version, first_ms, last_ms;
     uint16_t done, total;
     bool simulated;
+    uint16_t width_px, height_px; /* both zero for the original 360x240 layout */
+    bool has_cells;
+    OwlMapCells cells;
 } OwlField;
 
 typedef struct {
@@ -39,6 +51,12 @@ bool OwlFieldSubmit(OwlFieldInbox *box, const int16_t *values, size_t count,
                     const uint8_t *mask, size_t bytes, uint32_t version,
                     uint32_t first_ms, uint32_t last_ms, uint16_t done, uint16_t total);
 bool OwlFieldTake(OwlFieldInbox *box, OwlField *display);
+/* Physical extents of this grid, in millimetres. Optional cells belong to this version. */
+bool OwlFieldSubmitMap(OwlFieldInbox *box, const int16_t *values, size_t count,
+                       const uint8_t *mask, size_t bytes, uint32_t version,
+                       uint32_t first_ms, uint32_t last_ms, uint16_t done, uint16_t total,
+                       uint16_t width_mm, uint16_t height_mm, const OwlMapCells *cells);
+void OwlMapCellsInit(OwlMapCells *cells);
 bool OwlCellCovered(const OwlField *field, int col, int row);
 int OwlFieldAt(const OwlField *field, int x, int y);
 

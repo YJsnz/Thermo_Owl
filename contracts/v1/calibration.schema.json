@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thermo-owl.local/contracts/v1/calibration.schema.json",
+  "title": "Thermo_Owl Gimbal Calibration Package v1",
+  "description": "云台本体参数、地面几何外参、标定控制点与独立验证误差包。仅当 clearance_verified=true 且验证通过时允许启用。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "cal_id",
+    "device_id",
+    "created_at",
+    "clearance_verified",
+    "pan",
+    "tilt",
+    "geometry",
+    "control_points",
+    "validation_points",
+    "validation_rmse_mm",
+    "validation_max_err_mm",
+    "validation_passed"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "cal_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "device_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "clearance_verified": {
+      "type": "boolean"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "pan": { "$ref": "#/$defs/axisCalibration" },
+    "tilt": { "$ref": "#/$defs/axisCalibration" },
+    "geometry": { "$ref": "#/$defs/geometry" },
+    "control_points": {
+      "type": "array",
+      "minItems": 4,
+      "items": { "$ref": "#/$defs/controlPoint" }
+    },
+    "validation_points": {
+      "type": "array",
+      "minItems": 2,
+      "items": { "$ref": "#/$defs/validationPoint" }
+    },
+    "validation_rmse_mm": {
+      "type": "number",
+      "minimum": 0
+    },
+    "validation_max_err_mm": {
+      "type": "number",
+      "minimum": 0
+    },
+    "validation_passed": {
+      "type": "boolean"
+    }
+  },
+  "$defs": {
+    "axisCalibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "center_us",
+        "min_us",
+        "max_us",
+        "min_cdeg",
+        "max_cdeg",
+        "us_per_100deg",
+        "direction",
+        "backlash_cdeg"
+      ],
+      "properties": {
+        "center_us": { "type": "integer", "minimum": 500, "maximum": 2500 },
+        "min_us": { "type": "integer", "minimum": 500, "maximum": 2500 },
+        "max_us": { "type": "integer", "minimum": 500, "maximum": 2500 },
+        "min_cdeg": { "type": "integer", "minimum": -18000, "maximum": 18000 },
+        "max_cdeg": { "type": "integer", "minimum": -18000, "maximum": 18000 },
+        "us_per_100deg": { "type": "integer", "minimum": 200, "maximum": 2500 },
+        "direction": { "type": "integer", "enum": [-1, 1] },
+        "backlash_cdeg": { "type": "integer", "minimum": 0, "maximum": 2000 }
+      }
+    },
+    "geometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "height_mm",
+        "tilt_ref_cdeg",
+        "pan_offset_cdeg",
+        "y_near_mm",
+        "y_far_mm",
+        "x_half_mm"
+      ],
+      "properties": {
+        "height_mm": { "type": "number", "minimum": 100, "maximum": 5000 },
+        "tilt_ref_cdeg": { "type": "number", "minimum": -18000, "maximum": 18000 },
+        "pan_offset_cdeg": { "type": "number", "minimum": -4500, "maximum": 4500 },
+        "y_near_mm": { "type": "number", "minimum": 50, "maximum": 5000 },
+        "y_far_mm": { "type": "number", "minimum": 100, "maximum": 6000 },
+        "x_half_mm": { "type": "number", "minimum": 50, "maximum": 3000 }
+      }
+    },
+    "controlPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "x_mm", "y_mm", "pan_deg", "tilt_deg"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "x_mm": { "type": "number" },
+        "y_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "pan_deg": { "type": "number", "minimum": -180, "maximum": 180 },
+        "tilt_deg": { "type": "number", "minimum": -180, "maximum": 180 }
+      }
+    },
+    "validationPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "x_mm", "y_mm", "measured_dx_mm", "measured_dy_mm", "error_mm"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "x_mm": { "type": "number" },
+        "y_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "measured_dx_mm": { "type": "number" },
+        "measured_dy_mm": { "type": "number" },
+        "error_mm": { "type": "number", "minimum": 0 }
+      }
+    }
+  }
+}

@@ -60,5 +60,23 @@ int main()
     clock_ms += 5000;
     loop();
     assert(pushes == 80 && phase == 1);
-    std::puts("TFT loop: retry, wrap, 80 tiles, 2 snapshots, latest frame wins, no mixing");
+    /* Changing layer must redraw the last external frame, not wait for a new FIELD. */
+    assert(!OwlDisplayLayer(5));
+    assert(OwlDisplayLayer(OWL_TFT_HEAT));
+    for (int i = 0; i < 40; ++i) {
+        if (i == 10) assert(OwlDisplayLayer(OWL_TFT_CONF));
+        if (i == 30) assert(OwlDisplayLayer(OWL_TFT_RISK));
+        loop();
+    }
+    assert(!OwlRenderLayerRows(&latest, OWL_TFT_HEAT, 0, 320, expected, sizeof expected));
+    assert(pushes == 120 && !std::memcmp(screen, expected, sizeof screen));
+    clock_ms += OWL_TFT_FRAME_INTERVAL_MS;
+    for (int i = 0; i < 40; ++i) loop();
+    assert(!OwlRenderLayerRows(&latest, OWL_TFT_RISK, 0, 320, expected, sizeof expected));
+    assert(pushes == 160 && yields == pushes && !std::memcmp(screen, expected, sizeof screen));
+    assert(phase == 1 && field.version == 8);
+    clock_ms += 5000;
+    loop();
+    assert(pushes == 160);
+    std::puts("TFT loop: 160 tiles, frame-boundary layer changes, no mixing or SIM fallback");
 }
