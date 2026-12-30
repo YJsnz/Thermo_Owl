@@ -243,7 +243,18 @@ static void draw_ui(OwlDht11Status st, const OwlSample &ts, const OwlSample &rs,
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("Thermo_Owl ESP32 DHT11 test ready (GPIO 25, 3s period)");
+  Serial.printf("Thermo_Owl ESP32 DHT11 test ready (DATA=%d VCC=%d GND=%d, 3s period)\n",
+                OWL_DHT11_PIN, OWL_DHT11_VCC_PIN, OWL_DHT11_GND_PIN);
+
+  /* Optional GPIO power rail for bench DHT11 (<5mA) when hardware 3V3/GND pins are occupied. */
+#if OWL_DHT11_GND_PIN >= 0
+  pinMode(OWL_DHT11_GND_PIN, OUTPUT);
+  digitalWrite(OWL_DHT11_GND_PIN, LOW);
+#endif
+#if OWL_DHT11_VCC_PIN >= 0
+  pinMode(OWL_DHT11_VCC_PIN, OUTPUT);
+  digitalWrite(OWL_DHT11_VCC_PIN, HIGH);
+#endif
 
   /* Ensure TFT CS is high before bus init; never touch servo pins 13/14. */
   pinMode(OWL_TFT_PIN_CS, OUTPUT);
