@@ -147,18 +147,35 @@ static void test_stop_budget_and_timeout_ack(void)
     assert(OwlScanStart(&sm, 26u, &cfg, t, 1u, 2801u, &act) == OWL_SCAN_ERR_FAULT_LOCKED);
     assert(OwlScanOnStopAck(&sm, 25u, stop_gen25, 2900u, &act) == OWL_SCAN_OK);
     assert(sm.fault_locked == 1u);
+    /* Repeated OwlScanStop during FAULT lockout must preserve FAULT so ClearFault stays usable. */
+    assert(OwlScanStop(&sm, 2950u, &act) == OWL_SCAN_OK);
+    assert(sm.state == OWL_SCAN_STATE_FAULT && sm.fault_locked == 1u);
+    assert(OwlScanStart(&sm, 26u, &cfg, t, 1u, 2960u, &act) == OWL_SCAN_ERR_FAULT_LOCKED);
     assert(OwlScanClearFault(&sm, 1u, 0u) == OWL_SCAN_ERR_INVALID_ARG);
     assert(OwlScanClearFault(&sm, 1u, 1u) == OWL_SCAN_OK);
     assert(sm.state == OWL_SCAN_STATE_IDLE && sm.fault_locked == 0u);
 
+    /* Matching STOP ACK arriving at/after deadline before Tick must still transition to FAULT. */
+    cfg.budget_ms = 500u;
+    cfg.stop_timeout_ms = 1000u;
+    assert(OwlScanStart(&sm, 27u, &cfg, t, 1u, 0u, &act) == OWL_SCAN_OK);
+    assert(OwlScanTick(&sm, 500u, &act) == OWL_SCAN_OK);
+    assert(sm.state == OWL_SCAN_STATE_STOPPING);
+    uint32_t stop_gen27 = act.stop_req_gen;
+    uint32_t dropped_before = sm.late_stop_ack_dropped;
+    assert(OwlScanOnStopAck(&sm, 27u, stop_gen27, 1501u, &act) == OWL_SCAN_OK);
+    assert(sm.state == OWL_SCAN_STATE_FAULT && sm.fault_locked == 1u);
+    assert(sm.late_stop_ack_dropped == dropped_before + 1u);
+    assert(OwlScanClearFault(&sm, 1u, 1u) == OWL_SCAN_OK);
+
     /* Late OnGimbalSettled arriving after move_timeout_ms (before Tick) triggers STOPPING. */
     cfg.budget_ms = 0u;
     cfg.move_timeout_ms = 400u;
-    assert(OwlScanStart(&sm, 26u, &cfg, t, 1u, 3000u, &act) == OWL_SCAN_OK);
-    uint32_t gen26 = act.move_req.req_gen;
-    assert(OwlScanOnGimbalSettled(&sm, 26u, 1u, gen26, 3450u, &act) == OWL_SCAN_OK);
+    assert(OwlScanStart(&sm, 28u, &cfg, t, 1u, 3000u, &act) == OWL_SCAN_OK);
+    uint32_t gen28 = act.move_req.req_gen;
+    assert(OwlScanOnGimbalSettled(&sm, 28u, 1u, gen28, 3450u, &act) == OWL_SCAN_OK);
     assert(sm.state == OWL_SCAN_STATE_STOPPING);
-    assert(act.kind == OWL_SCAN_ACTION_STOP && act.stop_scan_id == 26u);
+    assert(act.kind == OWL_SCAN_ACTION_STOP && act.stop_scan_id == 28u);
 }
 
 static void test_measure_timeout_before_tick(void)
