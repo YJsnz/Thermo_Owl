@@ -14,7 +14,10 @@ typedef struct {
     uint32_t time_ms;
 } OwlControlRequest;
 
-/* Nonblocking, copy before returning. true = accepted, not hardware completion. */
+/* Nonblocking, copy before returning. true acknowledges delivery only.
+ * STOP also returns true for a confirmed obsolete or ended target (no-op).
+ * If ownership is uncertain and delivery failed, return false to retry.
+ * STOP_SENT ends retries. Report execution, failure or discard separately. */
 typedef struct {
     void *ctx;
     bool (*stop)(void *, OwlControlRequest);

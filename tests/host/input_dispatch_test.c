@@ -7,6 +7,8 @@ static OwlScanSnapshot scan = {42, 8, 5, false, true, true};
 static uint32_t now = UINT32_MAX - 99;
 static unsigned oled_calls, tft_calls, starts, stops;
 static bool full = true, blocked = true, deny, prompt;
+static bool owner_known;
+static unsigned discarded;
 static OwlControlRequest request;
 static OwlOledRequest page;
 static OwlMapLayer layer;
@@ -16,6 +18,11 @@ static bool Stop(void *ctx, OwlControlRequest r)
     assert(ctx == &d && r.target.active);
     request = r;
     ++stops;
+    if (owner_known && (r.target.session != scan.session ||
+                        r.target.generation != scan.generation || !scan.active)) {
+        ++discarded;
+        return true;
+    }
     return !blocked;
 }
 
@@ -128,5 +135,30 @@ int main(void)
     assert(Run(OWL_BUTTON_F2, 1) == OWL_DISPATCH_STOP_SENT);
     assert(Run(OWL_BUTTON_F2, 42) == OWL_DISPATCH_START_REJECTED);
     assert(starts == 2);
-    puts("Dispatch: full displays, STOP retry, original target, guarded START and HOME OK");
+    for (unsigned i = 0; i < 3; ++i) {
+        Run(0, 3);
+        scan.active = blocked = full = true;
+        owner_known = false;
+        Run(OWL_BUTTON_F1, 5); Run(0, 3);
+        assert(d.oled_pending);
+        assert(Run(OWL_BUTTON_F2, 83) == OWL_DISPATCH_STOP_PENDING);
+        OwlControlRequest original = request;
+        if (i == 0) scan.session++;
+        if (i == 1) scan.generation++;
+        if (i == 2) scan.active = false;
+        full = false;
+        assert(Run(OWL_BUTTON_F2, 2) == OWL_DISPATCH_STOP_PENDING);
+        assert(d.oled_pending && discarded == i);
+        owner_known = true;
+        assert(Run(OWL_BUTTON_F2, 1) == OWL_DISPATCH_STOP_SENT);
+        assert(!d.stop_pending && discarded == i + 1 && request.time_ms == original.time_ms);
+        assert(request.target.session == original.target.session &&
+               request.target.generation == original.target.generation);
+        assert(Run(OWL_BUTTON_F2, 1) == OWL_DISPATCH_DISPLAY);
+        Run(OWL_BUTTON_F2, 100);
+        assert(!d.oled_pending && discarded == i + 1 && starts == 2);
+    }
+    Run(0, 3);
+    assert(Run(OWL_BUTTON_F2, 83) == OWL_DISPATCH_START_SENT && starts == 3);
+    puts("Dispatch: full displays, STOP retry and obsolete ACK, guarded START and HOME OK");
 }
