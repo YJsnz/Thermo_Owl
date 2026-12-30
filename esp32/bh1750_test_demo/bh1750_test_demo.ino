@@ -94,6 +94,7 @@ static int hist_count = 0;
 
 static const char *status_label(OwlBh1750Status st, uint32_t flags) {
   if (st == OWL_BH1750_OK) return "NORMAL";
+  if ((flags & OWL_STALE) != 0u) return "STALE";
   if ((flags & OWL_OCCLUDED) != 0u) return "OCCLUDED";
   if ((flags & OWL_SATURATED) != 0u) return "SATURATED";
   if (st == OWL_BH1750_IO_ERROR) return "IO_ERROR";
@@ -308,6 +309,9 @@ void loop() {
   OwlSample s;
   OwlBh1750Reading r;
   OwlBh1750Status st = OwlBh1750Read(&bh, now, &s, &r);
+  if (st == OWL_BH1750_NOT_READY) {
+    return;
+  }
   bool usable = OwlSampleUsable(&s);
   push_history(usable, s.value);
   draw_ui(st, s, r);

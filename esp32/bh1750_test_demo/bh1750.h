@@ -17,6 +17,9 @@ extern "C" {
 #define OWL_BH1750_MIN_MTREG     31u
 #define OWL_BH1750_MAX_MTREG     254u
 
+/* With default 180 ms conversion wait, 820 ms delay matches a 1000 ms slot. */
+#define OWL_BH1750_DEFAULT_MAX_READ_DELAY_MS 820u
+
 typedef enum {
     OWL_BH1750_OK = 0,
     OWL_BH1750_NOT_READY = 1,
@@ -26,10 +29,10 @@ typedef enum {
 } OwlBh1750Status;
 
 typedef enum {
-    OWL_BH1750_CONT_HIGH_RES     = 0x10u,
-    OWL_BH1750_ONE_TIME_HIGH_RES = 0x20u,
+    OWL_BH1750_CONT_HIGH_RES      = 0x10u,
+    OWL_BH1750_ONE_TIME_HIGH_RES  = 0x20u,
     OWL_BH1750_ONE_TIME_HIGH_RES2 = 0x21u,
-    OWL_BH1750_ONE_TIME_LOW_RES  = 0x23u
+    OWL_BH1750_ONE_TIME_LOW_RES   = 0x23u
 } OwlBh1750Mode;
 
 /*
@@ -52,6 +55,7 @@ typedef struct {
     uint32_t ok_count;
     uint32_t occluded_count;
     uint32_t saturated_count;
+    uint32_t stale_count;
     uint32_t io_error_count;
     uint32_t consecutive_failures;
 } OwlBh1750Stats;
@@ -61,10 +65,18 @@ typedef struct {
     uint8_t addr7;
     OwlBh1750Mode mode;
     uint8_t mtreg;
-    bool detect_occlusion;
+    bool config_dirty;   /* true until known MTreg is written to device */
+    bool config_unknown; /* true after partial/failed MTreg write; blocks Start */
+    bool occlusion_enabled;
+    uint16_t occlusion_raw_max;
+    uint8_t occlusion_min_streak;
+    uint8_t dark_streak;
+    uint32_t max_read_delay_ms;
     uint32_t boot_id;
     uint32_t seq;
     bool pending;
+    OwlBh1750Mode active_mode;
+    uint8_t active_mtreg;
     uint32_t start_ms;
     uint32_t conv_ms;
     OwlBh1750Stats stats;
@@ -73,15 +85,35 @@ typedef struct {
 int OwlBh1750Init(OwlBh1750 *dev, const OwlBh1750Hal *hal,
                   uint8_t addr7, OwlBh1750Mode mode, uint32_t boot_id);
 
+/*
+ * Only allowed when idle (pending == false). Any partial/failed write sets
+ * config_unknown = true and blocks sampling until a full rewrite succeeds.
+ */
 OwlBh1750Status OwlBh1750SetMtreg(OwlBh1750 *dev, uint8_t mtreg);
 
+int OwlBh1750SetMaxReadDelay(OwlBh1750 *dev, uint32_t max_delay_ms);
+
+/*
+ * Explicit occlusion policy. Disabled by default so real 0 lx darkness
+ * stays valid (flags == 0) per ROHM BH1750FVI datasheet and env v1 contract.
+ */
+int OwlBh1750SetOcclusionPolicy(OwlBh1750 *dev, bool enable,
+                                uint16_t raw_max, uint8_t min_streak);
+
 OwlBh1750Status OwlBh1750DecodeRaw(uint16_t raw16, OwlBh1750Mode mode,
-                                   uint8_t mtreg, bool detect_occlusion,
+                                   uint8_t mtreg, bool mark_zero_occluded,
                                    OwlBh1750Reading *out);
 
 /* Split command and read so the I2C bus is released during conversion. */
 OwlBh1750Status OwlBh1750Start(OwlBh1750 *dev, uint32_t t_mono_ms, uint32_t *due_ms);
 
+/*
+ * Returns OWL_BH1750_NOT_READY without modifying outputs when no conversion
+ * is pending or conversion is not yet complete.
+ * On completion, sample_out->t_mono_ms is the scheduled measurement completion
+ * timestamp (start_ms + conv_ms). Late reads beyond max_read_delay_ms return
+ * OWL_BH1750_TIMEOUT with OWL_STALE | OWL_TIMEOUT.
+ */
 OwlBh1750Status OwlBh1750Read(OwlBh1750 *dev, uint32_t t_mono_ms,
                               OwlSample *sample_out, OwlBh1750Reading *reading_out);
 
