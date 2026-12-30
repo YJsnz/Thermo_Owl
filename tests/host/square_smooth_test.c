@@ -116,5 +116,39 @@ int main(void)
     assert(max_dp <= 25 && max_dt <= 25);
     printf("Custom 4-corner square: OK (max_dp=%d us, max_dt=%d us, duration=%u ms)\n",
            max_dp, max_dt, (unsigned)now);
+
+    /* 4. 3x3 Ray-Plane Homography square trajectory (tref=45 deg, H=750, 1m x 1m). */
+    OwlHomography hom = {0};
+    hom.valid = 1u;
+    hom.tref_deg = 45.0;
+    hom.h[0] = 2.0; hom.h[1] = 0.0; hom.h[2] = -1.0;
+    hom.h[3] = 0.0; hom.h[4] = 0.0; hom.h[5] = -1.5;
+    hom.h[6] = 0.0; hom.h[7] = 2.0;
+    assert(OwlSquareStartHomography(&sq, &geom, &cal, NULL, 1, &hom, 1350, 1500, 0) == 0);
+    prev_p = sq.out_pan_us;
+    prev_t = sq.out_tilt_us;
+    max_dp = 0; max_dt = 0;
+    saw_dwell = 0; dwell_changes = 0;
+    now = 0;
+    for (int step = 0; step < 2000 && sq.phase != OWL_SQ_DONE; ++step) {
+        now += 20u;
+        OwlSquarePhase prev_phase = sq.phase;
+        assert(OwlSquareTick(&sq, now) == 1);
+        int dp = abs((int)sq.out_pan_us - (int)prev_p);
+        int dt = abs((int)sq.out_tilt_us - (int)prev_t);
+        if (dp > max_dp) max_dp = dp;
+        if (dt > max_dt) max_dt = dt;
+        if (prev_phase == OWL_SQ_DWELL && sq.phase == OWL_SQ_DWELL) {
+            saw_dwell = 1;
+            if (sq.output_changed) dwell_changes++;
+        }
+        prev_p = sq.out_pan_us;
+        prev_t = sq.out_tilt_us;
+    }
+    assert(sq.phase == OWL_SQ_DONE);
+    assert(saw_dwell == 1 && dwell_changes == 0);
+    assert(max_dp <= 25 && max_dt <= 25);
+    printf("Homography square: OK (max_dp=%d us, max_dt=%d us, duration=%u ms)\n",
+           max_dp, max_dt, (unsigned)now);
     return 0;
 }

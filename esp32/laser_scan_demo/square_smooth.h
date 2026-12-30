@@ -41,6 +41,10 @@ typedef struct {
     int32_t corner_pan_cdeg[4];
     int32_t corner_tilt_cdeg[4];
     uint8_t use_custom_angles;
+    uint8_t use_homography;
+    OwlHomography hom;
+    double start_u;
+    double start_v;
     uint32_t edge_dur_ms[4]; /* Dynamic constant-angular-speed duration per edge */
     int32_t center_x;
     int32_t center_y;
@@ -96,6 +100,21 @@ int OwlSquareStartCorners(OwlSquareDemo *sq,
                           uint16_t init_pan_us,
                           uint16_t init_tilt_us,
                           uint32_t now_ms);
+
+/*
+ * Traces the calibrated ground square in projective (u, v) space using a 3x3
+ * ray-plane homography (clockwise TL(0,1)->TR(1,1)->BR(1,0)->BL(0,0)), yielding
+ * mathematically straight lines on the floor without angle-interpolation bulging.
+ */
+int OwlSquareStartHomography(OwlSquareDemo *sq,
+                             const OwlGroundGeom *geom,
+                             const OwlGimbalCalibration *cal,
+                             const OwlSquareConfig *cfg,
+                             uint8_t laps,
+                             const OwlHomography *hom,
+                             uint16_t init_pan_us,
+                             uint16_t init_tilt_us,
+                             uint32_t now_ms);
 
 void OwlSquareStop(OwlSquareDemo *sq);
 

@@ -76,6 +76,30 @@ int OwlGroundScanBuildFromCorners(OwlGroundScan *scan,
                                   const int32_t tilt_cdeg[4],
                                   int corners_only);
 
+typedef struct {
+    uint8_t valid;
+    double tref_deg;
+    double h[8]; /* h00, h01, h02, h10, h11, h12, h20, h21 (h22 = 1.0) */
+} OwlHomography;
+
+/*
+ * Evaluates a 3x3 ray-plane homography at unit-square coordinates (u, v) in [0, 1]^2:
+ *   (0, 0)=BL, (1, 0)=BR, (1, 1)=TR, (0, 1)=TL
+ * Maps [u, v, 1]^T -> ray tangent [tan(pan), tan(tilt - tref)/cos(pan), 1]^T.
+ */
+int OwlHomographyEval(const OwlHomography *hom, double u, double v,
+                      int32_t *out_pan_cdeg, int32_t *out_tilt_cdeg);
+
+/*
+ * Builds either a serpentine rows x cols grid or a 5-point alignment sequence
+ * using a calibrated 3x3 ray-plane homography (projectively accurate on flat floor).
+ */
+int OwlGroundScanBuildFromHomography(OwlGroundScan *scan,
+                                     const OwlGroundGeom *geom,
+                                     const OwlGimbalCalibration *cal,
+                                     const OwlHomography *hom,
+                                     int corners_only);
+
 #ifdef __cplusplus
 }
 #endif

@@ -307,6 +307,106 @@ int OwlSquareStartCorners(OwlSquareDemo *sq,
     return 0;
 }
 
+static const double kHomCornersUV[4][2] = {
+    {0.0, 1.0}, /* 0: TL */
+    {1.0, 1.0}, /* 1: TR */
+    {1.0, 0.0}, /* 2: BR */
+    {0.0, 0.0}, /* 3: BL */
+};
+
+static void ApplyTargetUV(OwlSquareDemo *sq, double u, double v, int lock_exact)
+{
+    sq->cur_x_mm = -sq->geom.x_half_mm + (int32_t)llround(2.0 * (double)sq->geom.x_half_mm * u);
+    sq->cur_y_mm = sq->geom.y_near_mm + (int32_t)llround((double)(sq->geom.y_far_mm - sq->geom.y_near_mm) * v);
+    int32_t pan = 0, tilt = 0;
+    if (OwlHomographyEval(&sq->hom, u, v, &pan, &tilt) != 0) return;
+    ApplyTargetAngles(sq, pan, tilt, lock_exact);
+}
+
+int OwlSquareStartHomography(OwlSquareDemo *sq,
+                             const OwlGroundGeom *geom,
+                             const OwlGimbalCalibration *cal,
+                             const OwlSquareConfig *cfg,
+                             uint8_t laps,
+                             const OwlHomography *hom,
+                             uint16_t init_pan_us,
+                             uint16_t init_tilt_us,
+                             uint32_t now_ms)
+{
+    if (!sq || !geom || !cal || !hom || !hom->valid || laps == 0u || laps > 5u) return -1;
+
+    /* Validate a 5x5 grid over [0, 1]^2 so every edge and interior point stays within limits. */
+    for (int r = 0; r <= 4; ++r) {
+        double v = (double)r * 0.25;
+        for (int c = 0; c <= 4; ++c) {
+            double u = (double)c * 0.25;
+            int32_t p = 0, t = 0;
+            uint16_t pu = 0, tu = 0;
+            if (OwlHomographyEval(hom, u, v, &p, &t) != 0) return -1;
+            if (OwlGimbalAngleToPulse(&cal->pan, p, &pu) != 0) return -1;
+            if (OwlGimbalAngleToPulse(&cal->tilt, t, &tu) != 0) return -1;
+        }
+    }
+
+    memset(sq, 0, sizeof(*sq));
+    if (cfg) {
+        sq->cfg = *cfg;
+    } else {
+        OwlSquareConfigDefault(&sq->cfg);
+    }
+    if (sq->cfg.lpf_alpha <= 0.0f || sq->cfg.lpf_alpha > 1.0f) {
+        sq->cfg.lpf_alpha = 1.0f;
+    }
+
+    sq->geom = *geom;
+    sq->cal = *cal;
+    sq->use_homography = 1u;
+    sq->hom = *hom;
+    sq->total_laps = laps;
+    sq->phase = OWL_SQ_APPROACH;
+    sq->phase_start_ms = now_ms;
+
+    sq->corners_x[0] = -geom->x_half_mm; sq->corners_y[0] = geom->y_far_mm;
+    sq->corners_x[1] =  geom->x_half_mm; sq->corners_y[1] = geom->y_far_mm;
+    sq->corners_x[2] =  geom->x_half_mm; sq->corners_y[2] = geom->y_near_mm;
+    sq->corners_x[3] = -geom->x_half_mm; sq->corners_y[3] = geom->y_near_mm;
+
+    for (int i = 0; i < 4; ++i) {
+        OwlHomographyEval(hom, kHomCornersUV[i][0], kHomCornersUV[i][1],
+                          &sq->corner_pan_cdeg[i], &sq->corner_tilt_cdeg[i]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        int j = (i + 1) % 4;
+        uint32_t dur = sq->cfg.edge_ms ? sq->cfg.edge_ms : 1500u;
+        if (sq->cfg.target_deg_s > 1.0f) {
+            int32_t dp = abs(sq->corner_pan_cdeg[j] - sq->corner_pan_cdeg[i]);
+            int32_t dt = abs(sq->corner_tilt_cdeg[j] - sq->corner_tilt_cdeg[i]);
+            float max_deg = (float)(dp > dt ? dp : dt) * 0.01f;
+            float ms = (max_deg / sq->cfg.target_deg_s) * 1000.0f;
+            if (ms < 500.0f) ms = 500.0f;
+            if (ms > 2500.0f) ms = 2500.0f;
+            dur = (uint32_t)lroundf(ms);
+        }
+        sq->edge_dur_ms[i] = dur;
+    }
+
+    sq->center_x = 0;
+    sq->center_y = (geom->y_near_mm + geom->y_far_mm) / 2;
+    sq->start_u = 0.5;
+    sq->start_v = 0.5;
+    sq->cur_x_mm = sq->center_x;
+    sq->cur_y_mm = sq->center_y;
+
+    uint16_t p0 = ClampU16((int32_t)init_pan_us, cal->pan.min_us, cal->pan.max_us);
+    uint16_t t0 = ClampU16((int32_t)init_tilt_us, cal->tilt.min_us, cal->tilt.max_us);
+    sq->filt_pan_us = (float)p0;
+    sq->filt_tilt_us = (float)t0;
+    sq->out_pan_us = p0;
+    sq->out_tilt_us = t0;
+    sq->output_changed = 1u;
+    return 0;
+}
+
 void OwlSquareStop(OwlSquareDemo *sq)
 {
     if (!sq) return;
@@ -327,7 +427,11 @@ int OwlSquareTick(OwlSquareDemo *sq, uint32_t now_ms)
         float s = SCurve(u);
         int32_t x = sq->start_x_mm + (int32_t)lroundf((float)(sq->corners_x[0] - sq->start_x_mm) * s);
         int32_t y = sq->start_y_mm + (int32_t)lroundf((float)(sq->corners_y[0] - sq->start_y_mm) * s);
-        if (sq->use_custom_angles) {
+        if (sq->use_homography) {
+            double uu = sq->start_u + (kHomCornersUV[0][0] - sq->start_u) * (double)s;
+            double vv = sq->start_v + (kHomCornersUV[0][1] - sq->start_v) * (double)s;
+            ApplyTargetUV(sq, uu, vv, u >= 1.0f);
+        } else if (sq->use_custom_angles) {
             int32_t p = sq->start_pan_cdeg + (int32_t)lroundf((float)(sq->corner_pan_cdeg[0] - sq->start_pan_cdeg) * s);
             int32_t t = sq->start_tilt_cdeg + (int32_t)lroundf((float)(sq->corner_tilt_cdeg[0] - sq->start_tilt_cdeg) * s);
             sq->cur_x_mm = x;
@@ -353,7 +457,11 @@ int OwlSquareTick(OwlSquareDemo *sq, uint32_t now_ms)
         float s = TrapProfile(u);
         int32_t x = sq->corners_x[i0] + (int32_t)lroundf((float)(sq->corners_x[i1] - sq->corners_x[i0]) * s);
         int32_t y = sq->corners_y[i0] + (int32_t)lroundf((float)(sq->corners_y[i1] - sq->corners_y[i0]) * s);
-        if (sq->use_custom_angles) {
+        if (sq->use_homography) {
+            double uu = kHomCornersUV[i0][0] + (kHomCornersUV[i1][0] - kHomCornersUV[i0][0]) * (double)s;
+            double vv = kHomCornersUV[i0][1] + (kHomCornersUV[i1][1] - kHomCornersUV[i0][1]) * (double)s;
+            ApplyTargetUV(sq, uu, vv, u >= 1.0f);
+        } else if (sq->use_custom_angles) {
             int32_t p = sq->corner_pan_cdeg[i0] + (int32_t)lroundf((float)(sq->corner_pan_cdeg[i1] - sq->corner_pan_cdeg[i0]) * s);
             int32_t t = sq->corner_tilt_cdeg[i0] + (int32_t)lroundf((float)(sq->corner_tilt_cdeg[i1] - sq->corner_tilt_cdeg[i0]) * s);
             sq->cur_x_mm = x;
@@ -372,7 +480,9 @@ int OwlSquareTick(OwlSquareDemo *sq, uint32_t now_ms)
     if (sq->phase == OWL_SQ_DWELL) {
         /* Hold exact corner integer pulse with zero hunting/jitter. */
         uint8_t corner_idx = (uint8_t)((sq->cur_edge + 1u) % 4u);
-        if (sq->use_custom_angles) {
+        if (sq->use_homography) {
+            ApplyTargetUV(sq, kHomCornersUV[corner_idx][0], kHomCornersUV[corner_idx][1], 1);
+        } else if (sq->use_custom_angles) {
             sq->cur_x_mm = sq->corners_x[corner_idx];
             sq->cur_y_mm = sq->corners_y[corner_idx];
             ApplyTargetAngles(sq, sq->corner_pan_cdeg[corner_idx], sq->corner_tilt_cdeg[corner_idx], 1);
@@ -394,6 +504,8 @@ int OwlSquareTick(OwlSquareDemo *sq, uint32_t now_ms)
                 sq->start_y_mm = sq->corners_y[0];
                 sq->start_pan_cdeg = sq->corner_pan_cdeg[0];
                 sq->start_tilt_cdeg = sq->corner_tilt_cdeg[0];
+                sq->start_u = kHomCornersUV[0][0];
+                sq->start_v = kHomCornersUV[0][1];
                 sq->phase = OWL_SQ_RETURN_CENTER;
                 sq->phase_start_ms = now_ms;
             }
@@ -408,7 +520,11 @@ int OwlSquareTick(OwlSquareDemo *sq, uint32_t now_ms)
         float s = SCurve(u);
         int32_t x = sq->start_x_mm + (int32_t)lroundf((float)(sq->center_x - sq->start_x_mm) * s);
         int32_t y = sq->start_y_mm + (int32_t)lroundf((float)(sq->center_y - sq->start_y_mm) * s);
-        if (sq->use_custom_angles) {
+        if (sq->use_homography) {
+            double uu = sq->start_u + (0.5 - sq->start_u) * (double)s;
+            double vv = sq->start_v + (0.5 - sq->start_v) * (double)s;
+            ApplyTargetUV(sq, uu, vv, u >= 1.0f);
+        } else if (sq->use_custom_angles) {
             int32_t p = sq->start_pan_cdeg + (int32_t)lroundf((float)(sq->center_pan_cdeg - sq->start_pan_cdeg) * s);
             int32_t t = sq->start_tilt_cdeg + (int32_t)lroundf((float)(sq->center_tilt_cdeg - sq->start_tilt_cdeg) * s);
             sq->cur_x_mm = x;

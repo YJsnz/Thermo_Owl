@@ -26,6 +26,8 @@ typedef enum {
     OWL_CMD_GOTO = 11,
     OWL_CMD_SQSPEED = 12,
     OWL_CMD_SQCORNERS = 13,
+    OWL_CMD_SQHOMOG = 14,
+    OWL_CMD_AIM = 15,
 } OwlDemoCommandKind;
 
 #ifdef __cplusplus
