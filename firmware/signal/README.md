@@ -64,7 +64,17 @@ if (r.action == OWL_AIR_MISSING)
 return 0;  /* SKIP，不产生新的估计 */
 ```
 
-仅新鲜且顺序正确的采样槽可以触发一次测量或缺测。故障值不转成 0°C。缺测也推进交接序号和时标，重放不会重复计缺测或回填基线。跨启动、错通道、未来、过期、倒序或重复记录仅保留诊断。完全未到达的采样由上层按采样计划处理，不能按全局序号跳变推算缺测。SUSPECT 原样交接，滤波器自行判别创新异常。本入口不改滤波参数或预测评估策略。
+仅新鲜且顺序正确的采样槽可以触发一次测量或缺测。收到故障记录时推进序号和时标，故障值不转成 0°C。跨启动、错通道、未来、过期、倒序或重复记录仅保留诊断。SUSPECT 原样交接，滤波器自行判别创新异常。本入口不改滤波参数或预测评估策略。
+
+若整条消息未到，AlgorithmTask 按采样计划判断超时，按槽顺序串行处理超时与到达事件。每个槽的 slot_ms 必须与该槽记录的 t_mono_ms 一致，使用同一启动的单调时钟，比较间隔小于 2³¹ ms。不要用队列到达时间代替采样时间。若实际采集有抖动，调用方须先统一槽标识。重启后重新初始化交接对象与滤波器。
+
+```c
+if (OwlAirSettleMissing(&air, boot_id, slot_ms, now_ms))
+    return OwlKalmanTempStepMissing(&kf, slot_ms);
+return 0;  /* 已结算、跨启动或时间无效 */
+```
+
+超时只推进时标，不猜测全局序号，也不构造原始值。不能绕过交接入口直接给滤波器计缺测。例：4000 ms 槽在 4500 ms 结算后，即使 5000 ms 才到的读数仍在有效期内，也只返回 SKIP，不能再次更新滤波器或 CUSUM。
 
 ```sh
 gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/core -Ifirmware/signal tests/host/air_handoff_test.c firmware/signal/air_handoff.c firmware/signal/validate.c firmware/signal/cusum.c firmware/signal/kalman_temp.c -lm -o air_handoff_test

@@ -26,6 +26,40 @@ static OwlAirResult Feed(OwlSample s, uint32_t now, OwlAirAction expected)
     return r;
 }
 
+static void CheckTimeout(const OwlCusumConfig *c, const OwlKalmanTempConfig *cfg)
+{
+    OwlSample s = {42, 1, 1000, OWL_AIR_TEMP, 2500, OWL_CENTI_C, 0};
+    assert(!OwlAirSettleMissing(NULL, 42, 0, 0));
+    assert(!OwlAirSettleMissing(&(OwlAirHandoff){0}, 42, 0, 0));
+    assert(OwlAirInit(&air, c, 42) && !OwlKalmanTempInit(&filter, cfg));
+    Feed(s, 1000, OWL_AIR_MEASURE);
+    assert(!OwlAirSettleMissing(&air, 42, 1000, 2000));
+    assert(!OwlAirSettleMissing(&air, 43, 4000, 4500));
+    assert(!OwlAirSettleMissing(&air, 42, 4000, 3999));
+    assert(OwlAirSettleMissing(&air, 42, 4000, 4500));
+    assert(!OwlKalmanTempStepMissing(&filter, 4000));
+    assert(!OwlAirSettleMissing(&air, 42, 4000, 5000));
+    assert(!OwlAirSettleMissing(&air, 42, 3999, 5000));
+    s.seq++; s.t_mono_ms = 4000; s.value = 2700;
+    assert(Feed(s, 5000, OWL_AIR_SKIP).signal.sample.flags & OWL_STALE);
+    assert(filter.missing_count == 1 && filter.last_ts_ms == 4000 && filter.temp_c == 25);
+    assert(air.detector.count == 1 && air.seq == 1);
+    s.t_mono_ms = 7000;
+    Feed(s, 7000, OWL_AIR_MEASURE);
+    assert(!filter.missing_count && filter.last_ts_ms == 7000);
+
+    /* Timeout before the first message of the next boot, across clock wrap. */
+    assert(OwlAirInit(&air, c, 43) && !OwlKalmanTempInit(&filter, cfg));
+    assert(!OwlAirSettleMissing(&air, 42, 0, 0));
+    assert(OwlAirSettleMissing(&air, 43, UINT32_MAX - 999, 0));
+    assert(!OwlKalmanTempStepMissing(&filter, UINT32_MAX - 999));
+    s.boot_id = 43; s.seq = 0; s.t_mono_ms = UINT32_MAX - 999;
+    Feed(s, 0, OWL_AIR_SKIP);
+    s.t_mono_ms = 2000;
+    Feed(s, 2000, OWL_AIR_MEASURE);
+    assert(step.reinitialized && air.seq == 0);
+}
+
 int main(void)
 {
     OwlCusumConfig c = {{OWL_AIR_TEMP, -4000, 8000, 3000}, 2, 6000, 9000, 10, 0.5, 5};
@@ -76,6 +110,7 @@ int main(void)
     s.seq++; s.t_mono_ms += 3000;
     Feed(s, s.t_mono_ms, OWL_AIR_MEASURE);
     assert(step.reinitialized && step.est_temp_c == 25 && air.detector.count == 1);
+    CheckTimeout(&c, &cfg);
     c.policy.kind = OWL_LIGHT;
     assert(!OwlAirInit(&air, &c, 42));
     Feed(s, s.t_mono_ms, OWL_AIR_SKIP);
