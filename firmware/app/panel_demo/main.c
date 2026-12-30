@@ -4,6 +4,14 @@
 #include "panel.h"
 #include "oled_i2c.h"
 
+#ifdef OWL_PANEL_DHT11
+#include "panel_dht11.h"
+static OwlDht11 device;
+#define SOURCE_NAME "DHT"
+#else
+#define SOURCE_NAME "SIM"
+#endif
+
 static OwlPanel panel;
 static OwlSsd1309 oled;
 static uint8_t frame[OWL_SSD1309_BYTES];
@@ -88,9 +96,16 @@ static void Dashboard(void *arg)
                    (unsigned)panel.view.window_seconds, (unsigned)panel.layer);
         }
         if (now - sample_ms <= INT32_MAX) {
+#ifdef OWL_PANEL_DHT11
+            /* One read per scheduled slot. A delayed previous transaction may
+             * still be rate-limited. Settle the missed deadline only once. */
+            if (!OwlPanelReadDht11(&panel, &device, now))
+                OwlPanelMissing(&panel, now, now);
+#else
             OwlPanelSample(&panel, now);
+#endif
             sample_ms += ((now - sample_ms) / OWL_PERIOD_MS + 1) * OWL_PERIOD_MS;
-            printf("[panel] SIM seq=%u raw=%d flags=%u change=%d\n",
+            printf("[panel] " SOURCE_NAME " seq=%u raw=%d flags=%u change=%d\n",
                    (unsigned)panel.air.sample.seq, (int)panel.air.sample.value,
                    (unsigned)panel.air.sample.flags, (int)panel.air.change);
         }
@@ -116,12 +131,24 @@ static void Dashboard(void *arg)
     }
 }
 
+static bool InitSource(void)
+{
+#ifdef OWL_PANEL_DHT11
+    OwlDht11Hal hal = {0};
+    uint32_t boot = 0;
+    return OwlPanelDht11Platform(&hal, &boot) && boot &&
+           !OwlDht11Init(&device, &hal, boot, 0) && OwlPanelInitSensor(&panel, boot);
+#else
+    return OwlPanelInit(&panel);
+#endif
+}
+
 static void StartPanel(void)
 {
     hz = osKernelGetTickFreq();
     /* Bus init owns GpioInit. Repeating it may reset the I2C pin mux. */
-    if (hz < 100 || OwlOledBusInit() || OwlButtonsConfigure() || !OwlPanelInit(&panel)) {
-        printf("[panel] check tick rate, I2C and GPIO\n");
+    if (hz < 100 || OwlOledBusInit() || OwlButtonsConfigure() || !InitSource()) {
+        printf("[panel] check clock, I2C, GPIO and source\n");
         return;
     }
     requests = osMessageQueueNew(8, sizeof(OwlInputEvent), NULL);
@@ -136,7 +163,7 @@ static void StartPanel(void)
         .name = "owl_screen", .stack_size = 6144, .priority = osPriorityNormal
     };
     epoch = osKernelGetTickCount();
-    printf("[panel] BearPi SIM, F1/F2, no motion\n");
+    printf("[panel] BearPi " SOURCE_NAME ", F1/F2, no motion\n");
     if (!osThreadNew(Dashboard, NULL, &screen)) {
         printf("[panel] cannot create display task\n");
         return;

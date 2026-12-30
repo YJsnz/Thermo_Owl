@@ -22,16 +22,18 @@ assert "thermo_panel_demo:thermo_panel_demo" in (s / "BUILD.gn").read_text()
 d = s / "thermo_panel_demo"
 gn = (d / "BUILD.gn").read_text()
 files = re.findall(r'"([a-z0-9_/]+\.c)"', gn)
-assert len(files) == 12 and all((d / f).exists() for f in files)
+sensor = os.environ["CASE"] == "sensor"
+assert ("OWL_PANEL_DHT11" in gn) == sensor
+assert len(files) == (15 if sensor else 12) and all((d / f).exists() for f in files)
 inc = ["-I" + str(d / p) for p in re.findall(r'"([a-z_/]+)"', gn) if not p.startswith("/")]
 if os.environ["CASE"] == "fail":
     sys.exit(3)
 if os.environ["CASE"] == "no_image":
     sys.exit(0)
 subprocess.run([os.getenv("CC", "gcc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                "-fsyntax-only", "-I.", *inc, *(d / f for f in files)], check=True)
+                "-fsyntax-only", "-I.", *(["-DOWL_PANEL_DHT11"] if sensor else []), *inc, *(d / f for f in files)], check=True)
 image = Path("out/BearPi-HM_Nano/Hi3861_wifiiot_app_allinone.bin")
-image.parent.mkdir(parents=True)
+image.parent.mkdir(parents=True, exist_ok=True)
 image.write_bytes(b"not firmware")
 ''', encoding="utf-8")
     headers = {
@@ -69,14 +71,18 @@ int I2cInit(int, int), I2cWrite(int, int, WifiIotI2cData *);
     }
     for name, contents in headers.items():
         (sdk / name).write_text(contents, encoding="utf-8")
-    for case in ("success", "fail", "no_image", "occupied"):
+    hal = sdk / "hal.c"
+    hal.write_text('#include "panel_dht11.h"\n'
+                   'bool OwlPanelDht11Platform(OwlDht11Hal *h, uint32_t *b) '
+                   '{ (void)h; (void)b; return false; }\n')
+    for case in ("success", "sensor", "fail", "no_image", "occupied"):
         demo = sample / "thermo_panel_demo"
         if case == "occupied":
             demo.mkdir()
             (demo / "keep").write_text("keep")
-        proc = subprocess.run([sys.executable, script, sdk], env=dict(os.environ, CASE=case),
+        proc = subprocess.run([sys.executable, script, sdk, *(["--dht11-hal", hal] if case == "sensor" else [])], env=dict(os.environ, CASE=case),
                               capture_output=True, text=True)
-        assert (proc.returncode == 0) == (case == "success"), proc.stderr
+        assert (proc.returncode == 0) == (case in ("success", "sensor")), proc.stderr
         assert cfg.read_bytes() == before
         if case == "occupied":
             assert (demo / "keep").read_text() == "keep"

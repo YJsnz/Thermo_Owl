@@ -1,0 +1,5 @@
+DHT11 seq=3 t_ms=7814 status=OK T=21.8C RH=22% dew=-0.9C raw=16,01,15,08,34 flags=0x0 ok=3 to=0 ck=0
+DHT11 seq=4 t_ms=10830 status=OK T=21.8C RH=22% dew=-0.9C raw=16,07,15,08,3A flags=0x0 ok=4 to=0 ck=0
+DHT11 seq=5 t_ms=13846 status=OK T=21.8C RH=23% dew=-0.3C raw=17,03,15,08,37 flags=0x0 ok=5 to=0 ck=0
+DHT11 seq=6 t_ms=16863 status=OK T=21.8C RH=23% dew=-0.3C raw=17,03,15,08,37 flags=0x0 ok=6 to=0 ck=0
+DHT11 seq=7 t_ms=19880 status=OK T=21.9C RH=35% dew=5.7C raw=23,02,15,09,43 flags=0x0 ok=7 to=0 ck=0

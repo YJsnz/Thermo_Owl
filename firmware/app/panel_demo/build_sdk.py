@@ -11,7 +11,7 @@ FW = HERE.parents[2]
 PRODUCT = "BearPi-HM_Nano"
 
 
-def build(sdk):
+def build(sdk, hal=None):
     sdk = sdk.resolve(strict=True)
     sample = sdk / "applications" / "BearPi" / PRODUCT / "sample"
     config = sample / "BUILD.gn"
@@ -28,11 +28,20 @@ def build(sdk):
     gn = (HERE / "BUILD.gn").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(dir=sample, prefix="owl_stage_") as tmp:
         stage = Path(tmp)
-        shutil.copyfile(HERE / "BUILD.gn", stage / "BUILD.gn")
+        if hal is not None:
+            gn = gn.replace("  sources = [", """  defines = [ "OWL_PANEL_DHT11" ]
+  sources = [
+    "firmware/app/panel_demo/panel_dht11.c",
+    "firmware/drivers/dht11.c",
+    "firmware/board/panel_hal.c",""")
+        (stage / "BUILD.gn").write_text(gn, encoding="utf-8")
         sources = re.findall(r'"([a-z0-9_/]+\.c)"', gn)
         for name in sources:
             dest = stage / name
             dest.parent.mkdir(parents=True, exist_ok=True)
+            if name == "firmware/board/panel_hal.c":
+                shutil.copyfile(hal, dest)
+                continue
             shutil.copyfile(FW / name, dest)
             if (FW / name).with_suffix(".h").is_file():
                 shutil.copyfile((FW / name).with_suffix(".h"), dest.with_suffix(".h"))
@@ -60,6 +69,9 @@ def build(sdk):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python3 build_sdk.py /path/to/bearpi")
-    build(Path(sys.argv[1]))
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("sdk", type=Path)
+    parser.add_argument("--dht11-hal", type=Path, help="board implementation of OwlPanelDht11Platform")
+    args = parser.parse_args()
+    build(args.sdk, args.dht11_hal)

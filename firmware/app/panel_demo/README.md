@@ -1,6 +1,6 @@
 # 小熊派、双键与四针 OLED 联调
 
-联调分支为 `feat/bearpi-panel-integration`。仅使用 BearPi-HM Nano、板载 F1/F2 和 SSD1309 128×64 四针 I²C OLED。无 ESP32、舵机及传感器时可运行。所有数值均为模拟，屏幕始终显示 SIM。未启用 SPI、UART 控制协议或运动输出。
+联调分支为 `feat/bearpi-panel-integration`。仅使用 BearPi-HM Nano、板载 F1/F2 和 SSD1309 128×64 四针 I²C OLED。无 ESP32、舵机及传感器时可运行。默认数值均为模拟，屏幕显示 SIM。未启用 SPI、UART 控制协议或运动输出。
 
 ## 先接 OLED
 
@@ -61,8 +61,12 @@ python3 firmware/app/panel_demo/build_sdk.py /path/to/bearpi
 
 ## DHT11 适配边界
 
-主机可运行 python3.12.exe tests/host/run_panel.py --dht11 --ubsan。需本地 Git 历史包含 #38 的 200b296，必要时先执行 git fetch origin feat/dht11-driver。脚本只在临时目录读取该版驱动，模拟引脚脉冲。默认 GN 清单不依赖未合入的驱动。
+主机运行 python3.12.exe tests/host/run_panel.py --dht11 --ubsan。直接编译 main 已合入的 DHT11 驱动，模拟引脚脉冲。有效波形下 0°C 和 0%RH 均可保留。过短脉冲、超时、校验失败和 IO 错误记为缺测。
 
-传感器模式先用 OwlPanelInitSensor 初始化空图表，与 OwlDht11Init 使用同一 boot_id。采样任务每 3 秒调用 OwlPanelReadDht11，限频时保留当前时段，到期仍无样本则调用 OwlPanelMissing。驱动返回的超时、校验或 IO 故障已结算，不能重复补缺。未接入光照时显示空值。模拟模式不调用传感器。
+构建默认 SIM 时不需要传感器。传感器模式需板级负责人提供独立的 HAL 源文件，实现 panel_dht11.h 中的 OwlPanelDht11Platform，填写非零启动号、引脚读写、延时和微秒时钟。须先确认引脚复用，保留现有 I²C 和按键 GPIO 配置。再运行以下命令。
 
-温湿度同时为零的帧暂按可疑缺测处理，这会丢弃可能的真实双零组合。正常湿度下 0°C 仍有效。此保护无法判定其他畸形波形。待 #38 完成时序和超时修复、确认引脚及微秒时钟后再接入真实 HAL，当前没有启用传感器上板模式。
+~~~sh
+python3 firmware/app/panel_demo/build_sdk.py /path/to/bearpi --dht11-hal /path/to/panel_hal.c
+~~~
+
+传感器模式从空图表开始，每 3 秒在采样时点读取一次。若上一轮被延迟导致当前到期仍受限频，驱动不产生事件，由面板单独结算一次缺测。驱动返回的超时、校验或 IO 故障已结算，不重复补缺。未接入光照时显示空值。初始化失败会终止演示，不会悄悄改用模拟值。两种构建路径已在替代头文件下通过语法检查，尚无真实 Hi3861 HAL、SDK 编译或实板时序证据。

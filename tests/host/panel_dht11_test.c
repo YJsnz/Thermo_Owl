@@ -6,6 +6,7 @@ typedef struct {
     uint32_t us;
     uint8_t bytes[5];
     int fault;
+    unsigned zero_us;
 } Bus;
 
 static void Low(void *ctx) { ((Bus *)ctx)->us = 0; }
@@ -21,7 +22,7 @@ static int Read(void *ctx)
     if (t < 190) return t < 30 || t >= 110;
     t -= 190;
     for (unsigned i = 0; i < 40; ++i) {
-        unsigned end = 50 + ((b->bytes[i / 8] & (128u >> (i % 8))) ? 70 : 26);
+        unsigned end = 50 + ((b->bytes[i / 8] & (128u >> (i % 8))) ? 70 : (b->zero_us ? b->zero_us : 26));
         if (t < end) return t >= 50;
         t -= end;
     }
@@ -48,10 +49,13 @@ int main(void)
     assert(OwlPanelReadDht11(&p, &dev, 6000) && (p.air.sample.flags & OWL_IO_ERROR));
     bus.fault = 1;
     assert(OwlPanelReadDht11(&p, &dev, 9000) && (p.air.sample.flags & OWL_TIMEOUT));
-    bus = (Bus){0};
+    bus = (Bus){.zero_us = 6};
     assert(OwlPanelReadDht11(&p, &dev, 12000) && !p.valid[0] && !p.valid[1]);
     bus = (Bus){.bytes = {58, 3, 24, 6, 91}};
     assert(OwlPanelReadDht11(&p, &dev, 15000));
     assert(p.valid[0] && p.air.sample.value == 2460 && p.values[1] == 58);
-    puts("DHT11 #38: zero, rate limit, checksum, IO, timeout, ambiguous pair, recovery OK");
+    bus = (Bus){0};
+    assert(OwlPanelReadDht11(&p, &dev, 18000) && p.valid[0] && p.valid[1]);
+    assert(!p.air.sample.value && !p.values[1]);
+    puts("DHT11 #38: zero, rate limit, checksum, IO, timeout, short pulse, recovery OK");
 }

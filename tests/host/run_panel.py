@@ -29,14 +29,9 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([exe, frames], check=True)
     data = frames.read_bytes()
     if "--dht11" in sys.argv:
-        # Keep the unmerged driver isolated. Never install it into the SDK.
-        rev = "200b296a4fe92e20b6356526742677a85958e783"
-        for file in ("dht11.c", "dht11.h"):
-            (Path(tmp) / file).write_bytes(subprocess.check_output(
-                ["git", "show", rev + ":firmware/drivers/" + file], cwd=root))
-        subprocess.run([*flags, "-I" + tmp, *common,
-                        fw / "app/panel_demo/panel_dht11.c", Path(tmp) / "dht11.c",
-                        root / "tests/host/panel_dht11_test.c", "-lm", "-o", exe], check=True)
+        subprocess.run([*flags, *common, fw / "app/panel_demo/panel_dht11.c",
+                        fw / "drivers/dht11.c", root / "tests/host/panel_dht11_test.c",
+                        "-lm", "-o", exe], check=True)
         subprocess.run([exe], check=True)
 assert len(data) == 8 * 1024
 rows = bytearray()
