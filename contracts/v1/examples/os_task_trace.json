@@ -1,0 +1,17 @@
+{
+  "schema": "ts/v1/os",
+  "device": "bearpi-01",
+  "boot_id": "boot-20261230-01",
+  "seq": 5,
+  "t_mono_ms": 123020,
+  "kind": "task_trace",
+  "task": "sensor",
+  "instance": 42,
+  "release_ms": 123000,
+  "start_ms": 123010,
+  "finish_ms": 123020,
+  "due_ms": 123050,
+  "wait_ms": 10,
+  "budget_ms": 100,
+  "reason": "ok"
+}

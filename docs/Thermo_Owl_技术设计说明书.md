@@ -479,10 +479,12 @@ flowchart TD
 
 ### 通信契约
 
-主题前缀 ts/v1/{device}。环境状态 env、测点 point、诊断 os、命令 cmd、回执 ack 分流。每条消息带 schema、device、boot_id、seq、t_mono_ms、kind。服务端增加接收时间及可选时钟偏移。无时钟同步时禁止跨设备直接比较毫秒时标。
+主题前缀 ts/v1/{device}。环境状态 env、测点 point、诊断 os、命令 cmd、回执 ack 分流。设备上行的 env、point、os、ack 使用公共信封 schema、device、boot_id、seq、t_mono_ms、kind；服务端下行的 cmd 使用命令信封 schema、device、boot_id、seq、kind，不携带 t_mono_ms。point 的 t_mono_ms 是消息产生时间，表面温度采样时间由 t_ms 表示。服务端增加接收时间及可选时钟偏移。无时钟同步时禁止跨设备直接比较毫秒时标。
 
 ```text
-cmd = {cmd_id, boot_id, ttl_ms, cal_id, action, roi_id, limit_ms}
+cmd 信封 = {schema, device, boot_id, seq, kind}
+cmd = {cmd_id, ttl_ms, action, cal_id, roi_id, limit_ms}
+ack 信封 = {schema, device, boot_id, seq, t_mono_ms, kind}
 ack = {cmd_id, state, reason, scan_id, last_point}
 ```
 
@@ -490,7 +492,7 @@ ack = {cmd_id, state, reason, scan_id, last_point}
 
 ### 后端落库
 
-SQLite 采用单写队列和批事务。samples 唯一键为设备、启动号、序号。points 用设备、启动号、扫描号和点号。重复测量原始值另加 attempt。calibrations 按版本只追加，events 保存阈值与原因，traces 保存任务代次和时间。
+SQLite 采用单写队列和批事务。samples 唯一键为设备、启动号、序号。points 用设备、启动号、扫描号、点号和 attempt 作为唯一键，attempt 区分同一测点的多次读取。calibrations 按版本只追加，events 保存阈值与原因，traces 保存任务代次和时间。
 
 WebSocket 推最新状态，缺口经 REST 按游标回补。断线指数退避并加随机扰动，板端缓存满时汇报缺口。局域网消息代理配置设备级账号和主题权限，关闭匿名控制。
 
@@ -509,8 +511,10 @@ A 为单线程基线，B 为固定优先级多线程，C 在 B 上增加截止�
 使用相同版本、相同输入种子、相同显示更新请求和相同网络条件。每组先预热 30 s，再记录 5 min，至少重复 3 轮并轮换顺序。施加有上限的本地计算负载，禁止无限忙循环。长周期任务样本不足时延长试验。
 
 ```text
-trace = {task, instance, release, start, finish, due, wait, budget, reason}
+trace = {task, instance, release_ms, start_ms, finish_ms, due_ms, wait_ms, budget_ms, reason}
 ```
+
+该结构对应 os 消息的 `kind=task_trace`；本版只上报单个任务实例的执行 trace，负载指数和队列汇总待 MonitorTask 数据格式确定后再加入。
 
 $$
 DMR=\frac{N_{miss}}{N_{released}},\quad J_k=|(start_k-start_{k-1})-P|

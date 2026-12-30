@@ -26,6 +26,8 @@
 ```powershell
 python -m pip install -r tests/host/requirements.txt
 python -B tests/host/contracts_v1_test.py
+python -B tests/host/contracts_v1_messages_test.py
+python -B tests/host/calibration_contract_test.py
 ```
 
 需要 Python 3.9 及以上；依赖版本见 [requirements.txt](requirements.txt)。

@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Thermo_Owl 控制命令 cmd v1",
+  "description": "服务端下发给目标设备的一条控制命令。命令使用命令信封，不带 t_mono_ms；boot_id 是目标启动会话，seq 是服务端命令序号。ttl_ms 是命令有效期，limit_ms 是请求的扫描时间上限。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "device",
+    "boot_id",
+    "seq",
+    "kind",
+    "cmd_id",
+    "ttl_ms",
+    "action"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ts/v1/cmd",
+      "description": "消息契约标识和版本。"
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "目标设备编号，必须与 MQTT 主题中的 {device} 相同。"
+    },
+    "boot_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "目标设备的启动会话；命令只对同一 boot_id 的设备会话有效。"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "description": "服务端向该目标启动会话发送命令时使用的无符号 32 位命令序号。"
+    },
+    "kind": {
+      "const": "scan",
+      "description": "当前命令族为扫描控制。"
+    },
+    "cmd_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "命令标识；同一条命令重发时保持不变，用于去重和回执关联。"
+    },
+    "ttl_ms": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600000,
+      "description": "这条命令的有效期，单位 ms；不是扫描时长上限。"
+    },
+    "action": {
+      "enum": [
+        "start",
+        "stop"
+      ],
+      "description": "命令动作：start 启动扫描，stop 请求停止当前扫描。"
+    },
+    "cal_id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "description": "start 时要求的标定版本编号；stop 不依赖此字段执行。"
+    },
+    "roi_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "start 时要求的区域标识；它不是区域几何本身。"
+    },
+    "limit_ms": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3600000,
+      "description": "start 时请求的扫描时间上限，单位 ms；不是命令有效期。"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "start"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "cal_id",
+          "roi_id",
+          "limit_ms"
+        ]
+      }
+    }
+  ]
+}

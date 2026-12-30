@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Thermo_Owl 调度诊断 os v1",
+  "description": "一个任务的一次执行实例的调度 trace 记录。release_ms、start_ms、finish_ms、due_ms 是启动后单调时间轴上的绝对时刻；wait_ms 和 budget_ms 是时长/额度。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "device",
+    "boot_id",
+    "seq",
+    "t_mono_ms",
+    "kind",
+    "task",
+    "instance",
+    "release_ms",
+    "start_ms",
+    "finish_ms",
+    "due_ms",
+    "wait_ms",
+    "budget_ms",
+    "reason"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ts/v1/os",
+      "description": "消息契约标识和版本。"
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "发出调度诊断的设备编号，必须与 MQTT 主题中的 {device} 相同。"
+    },
+    "boot_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "任务实例所属设备启动会话。"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "description": "os 消息在 (device, boot_id) 的 os 消息流中从 0 递增的无符号 32 位序号。"
+    },
+    "t_mono_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "os 消息产生时的设备启动后单调毫秒数。"
+    },
+    "kind": {
+      "const": "task_trace",
+      "description": "本版 os 消息只承载单个任务实例的调度 trace。"
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[A-Za-z]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_]"
+      },
+      "description": "任务类型标识，例如 scheduler、sensor、algorithm、oled、input、gimbal、field_publish、network、monitor。"
+    },
+    "instance": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "description": "该任务的一次执行实例编号。"
+    },
+    "release_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "该实例被调度器释放（就绪）的绝对时刻，单位 ms。"
+    },
+    "start_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "该实例实际开始执行的绝对时刻，单位 ms。"
+    },
+    "finish_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "该实例实际完成的绝对时刻，单位 ms。"
+    },
+    "due_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "该实例的截止时刻（绝对时刻），单位 ms。"
+    },
+    "wait_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "该实例从释放到实际开始的等待时长，单位 ms。"
+    },
+    "budget_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "调度器分给该实例的预算额度，单位 ms；不是实际耗时。"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "该实例完成、超时、跳过或取消的原因代码或短字符串。"
+    }
+  }
+}

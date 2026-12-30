@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Thermo_Owl 命令回执 ack v1",
+  "description": "设备对一条命令的一次状态回执。cmd_id 关联原命令，state 表示该命令在设备上的生命周期状态，scan_id 和 last_point 用于关联扫描进度。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "device",
+    "boot_id",
+    "seq",
+    "t_mono_ms",
+    "kind",
+    "cmd_id",
+    "state"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ts/v1/ack",
+      "description": "消息契约标识和版本。"
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "发出回执的设备编号，必须与 MQTT 主题中的 {device} 相同。"
+    },
+    "boot_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "产生这条回执的设备启动会话。"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "description": "ack 消息在 (device, boot_id) 的 ack 消息流中从 0 递增的无符号 32 位序号。"
+    },
+    "t_mono_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "回执产生时的设备启动后单调毫秒数。"
+    },
+    "kind": {
+      "const": "scan",
+      "description": "当前回执对应的命令族为扫描控制。"
+    },
+    "cmd_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "被回执的原命令标识，与 cmd.cmd_id 相同。"
+    },
+    "state": {
+      "enum": [
+        "accepted",
+        "running",
+        "completed",
+        "canceled",
+        "failed"
+      ],
+      "description": "命令在设备上的生命周期状态：accepted、running、completed、canceled 或 failed。"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "失败或取消原因代码/短字符串；failed 与 canceled 时必须提供。"
+    },
+    "scan_id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "description": "命令所创建或影响的扫描编号；running、completed、canceled 时要求提供。"
+    },
+    "last_point": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "description": "最近完成测点的 point_id，不是测点坐标或温度。"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "failed",
+              "canceled"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "running",
+              "completed",
+              "canceled"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "scan_id"
+        ]
+      }
+    }
+  ]
+}
