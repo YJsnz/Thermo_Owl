@@ -172,28 +172,26 @@ OwlBh1750Status OwlBh1750Start(OwlBh1750 *dev, uint32_t t_mono_ms, uint32_t *due
     if (!dev || !hal_valid(&dev->hal)) {
         return OWL_BH1750_IO_ERROR;
     }
-    if (dev->config_unknown) {
-        dev->stats.io_error_count++;
-        dev->stats.consecutive_failures++;
-        return OWL_BH1750_IO_ERROR;
-    }
     if (dev->pending) {
         uint32_t dt_ms = (uint32_t)(t_mono_ms - dev->start_ms);
         if (dt_ms < 0x80000000u && dt_ms <= dev->conv_ms + dev->max_read_delay_ms) {
             return OWL_BH1750_NOT_READY;
         }
         dev->pending = false;
+        dev->dark_streak = 0u;
         dev->stats.stale_count++;
     }
 
-    if (dev->config_dirty) {
+    if (dev->config_dirty || dev->config_unknown) {
         if (write_mtreg_full(dev, dev->mtreg) != 0) {
             dev->config_unknown = true;
             dev->config_dirty = true;
+            dev->dark_streak = 0u;
             dev->stats.io_error_count++;
             dev->stats.consecutive_failures++;
             return OWL_BH1750_IO_ERROR;
         }
+        dev->config_unknown = false;
         dev->config_dirty = false;
     }
 
@@ -202,6 +200,7 @@ OwlBh1750Status OwlBh1750Start(OwlBh1750 *dev, uint32_t t_mono_ms, uint32_t *due
     if (dev->hal.i2c_write(dev->hal.ctx, dev->addr7, &pwr, 1u) != 0 ||
         dev->hal.i2c_write(dev->hal.ctx, dev->addr7, &cmd, 1u) != 0) {
         dev->pending = false;
+        dev->dark_streak = 0u;
         dev->stats.io_error_count++;
         dev->stats.consecutive_failures++;
         return OWL_BH1750_IO_ERROR;
@@ -235,6 +234,7 @@ OwlBh1750Status OwlBh1750Read(OwlBh1750 *dev, uint32_t t_mono_ms,
         memset(&bad, 0, sizeof(bad));
         bad.flags = OWL_INVALID | OWL_BAD_TIME;
         dev->pending = false;
+        dev->dark_streak = 0u;
         dev->stats.io_error_count++;
         dev->stats.consecutive_failures++;
         fill_sample(dev, t_mono_ms, &bad, sample_out);
@@ -252,6 +252,7 @@ OwlBh1750Status OwlBh1750Read(OwlBh1750 *dev, uint32_t t_mono_ms,
         OwlBh1750Reading stale;
         memset(&stale, 0, sizeof(stale));
         stale.flags = OWL_STALE | OWL_TIMEOUT;
+        dev->dark_streak = 0u;
         dev->stats.stale_count++;
         dev->stats.consecutive_failures++;
         fill_sample(dev, measure_ms, &stale, sample_out);
@@ -268,6 +269,7 @@ OwlBh1750Status OwlBh1750Read(OwlBh1750 *dev, uint32_t t_mono_ms,
 
     if (dev->hal.i2c_read(dev->hal.ctx, dev->addr7, buf, 2u) != 0) {
         reading.flags = OWL_INVALID | OWL_IO_ERROR;
+        dev->dark_streak = 0u;
         dev->stats.io_error_count++;
         dev->stats.consecutive_failures++;
         st = OWL_BH1750_IO_ERROR;

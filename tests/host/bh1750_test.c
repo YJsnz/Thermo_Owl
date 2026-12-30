@@ -122,14 +122,39 @@ static void test_mtreg_partial_write_and_pending_guard(void)
     /* Simulated device now holds partial MTreg (133 != 69) */
     assert(bus.dev_mtreg == 133u);
 
-    /* Subsequent Start MUST be refused while config_unknown is true (never emit 193 lx!) */
+    /* Subsequent Start while bus still fails stays IO_ERROR */
     bus.fail_on_write_n = 0;
+    bus.fail_write = 1;
     assert(OwlBh1750Start(&dev, 2000u, &due) == OWL_BH1750_IO_ERROR);
+    assert(dev.config_unknown == true);
 
-    /* Full rewrite recovers config_unknown and yields accurate 100 lx */
+    /* Once bus recovers, Start automatically rewrites full MTreg=69 and yields accurate 100 lx */
+    bus.fail_write = 0;
+    assert(OwlBh1750Start(&dev, 2500u, &due) == OWL_BH1750_OK);
+    assert(dev.config_unknown == false && bus.dev_mtreg == 69u);
+    set_read_lux(&bus, 100);
+    assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_OK);
+    assert(OwlSampleUsable(&s) && s.value == 100);
+
+    /* Explicit SetMtreg(138) also works when idle */
     assert(OwlBh1750SetMtreg(&dev, 138u) == OWL_BH1750_OK);
     assert(dev.config_unknown == false && bus.dev_mtreg == 138u);
-    assert(OwlBh1750Start(&dev, 3000u, &due) == OWL_BH1750_OK);
+    assert(OwlBh1750Start(&dev, 3500u, &due) == OWL_BH1750_OK);
+    set_read_lux(&bus, 100);
+    assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_OK);
+    assert(OwlSampleUsable(&s) && s.value == 100);
+
+    /* Initial Start transient NACK must self-recover on next Start */
+    memset(&bus, 0, sizeof(bus));
+    bus.dev_mtreg = 69u;
+    bus.fail_write = 1;
+    assert(OwlBh1750Init(&dev, &hal, OWL_BH1750_ADDR_LOW,
+                         OWL_BH1750_ONE_TIME_HIGH_RES, 11u) == 0);
+    assert(OwlBh1750Start(&dev, 1000u, &due) == OWL_BH1750_IO_ERROR);
+    assert(dev.config_unknown == true);
+    bus.fail_write = 0;
+    assert(OwlBh1750Start(&dev, 2000u, &due) == OWL_BH1750_OK);
+    assert(dev.config_unknown == false);
     set_read_lux(&bus, 100);
     assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_OK);
     assert(OwlSampleUsable(&s) && s.value == 100);
@@ -203,6 +228,21 @@ static void test_timestamp_staleness_wrap_and_occlusion_policy(void)
     assert(OwlBh1750Start(&dev, 5000u, &due) == OWL_BH1750_OK);
     assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_OK);
     assert(OwlSampleUsable(&s) && s.value == 100 && dev.dark_streak == 0u);
+
+    /* dark -> IO_ERROR -> dark must NOT falsely trigger OCCLUDED */
+    bus.next_read[0] = 0x00u;
+    bus.next_read[1] = 0x00u;
+    assert(OwlBh1750Start(&dev, 6000u, &due) == OWL_BH1750_OK);
+    assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_OK);
+    assert(dev.dark_streak == 1u);
+    bus.fail_read = 1;
+    assert(OwlBh1750Start(&dev, 7000u, &due) == OWL_BH1750_OK);
+    assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_IO_ERROR);
+    assert(dev.dark_streak == 0u);
+    bus.fail_read = 0;
+    assert(OwlBh1750Start(&dev, 8000u, &due) == OWL_BH1750_OK);
+    assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_OK);
+    assert(OwlSampleUsable(&s) && s.value == 0 && dev.dark_streak == 1u);
 }
 
 int main(void)
