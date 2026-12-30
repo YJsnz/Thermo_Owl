@@ -1,0 +1,160 @@
+:root {
+  color: #172033;
+  background: #f3f6fb;
+  font-family:
+    "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, -apple-system,
+    sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --bg: #f3f6fb;
+  --surface: #ffffff;
+  --surface-muted: #f8fafd;
+  --border: #dce4ef;
+  --ink: #172033;
+  --muted: #66748a;
+  --accent: #1e5eff;
+  --accent-soft: #eaf1ff;
+  --danger: #b42318;
+  --warning: #9a5a00;
+  --success: #087443;
+  --shadow: 0 14px 34px rgba(35, 58, 99, 0.08);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 92% 0%, rgba(30, 94, 255, 0.08), transparent 30rem),
+    var(--bg);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  font: inherit;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 20px 28px 12px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand-logo {
+  width: 42px;
+  height: auto;
+  display: block;
+}
+
+.brand-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.brand-name {
+  color: var(--ink);
+  font-size: 1.05rem;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+}
+
+.brand-subtitle {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.app-nav {
+  display: flex;
+  gap: 8px;
+}
+
+.nav-link {
+  padding: 8px 14px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 650;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease;
+}
+
+.nav-link:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.nav-link.router-link-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.app-main {
+  flex: 1;
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 12px 28px 36px;
+}
+
+.app-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 20px;
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 16px 28px 24px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+@media (max-width: 720px) {
+  .app-header {
+    padding: 16px 18px 8px;
+  }
+
+  .brand-logo {
+    width: 34px;
+  }
+
+  .app-main {
+    padding: 8px 18px 28px;
+  }
+
+  .app-footer {
+    padding: 14px 18px 20px;
+  }
+}
