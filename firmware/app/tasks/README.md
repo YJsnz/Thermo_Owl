@@ -40,3 +40,17 @@ gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/board -Ifirmware/app/tasks tes
 ```
 
 [开发清单](../../../TODO.md)
+
+## 将按键交给显示和控制任务
+
+[OwlDispatchPoll](input_dispatch.h) 在 InputTask 内部调用 OwlInputPoll。采用此入口时，启动调用一次 OwlDispatchInit，每 10 ms 传入按键电平、读状态及一致的扫描快照，勿同时调用旧轮询入口。状态由按键任务独占，ports 和状态指针必须有效。王嘉萌的线程框架提供四个非阻塞回调，按值复制参数，返回 true 仅代表接收成功。
+
+- stop 独立唤醒控制任务，先于任何常规投递。失败时锁存首次观察到的活动会话、扫描代次和请求时间，每轮优先重试。等待期间禁止启动，显示请求暂存。新一轮扫描的停止手势可替代已结束代次的待发通知。接收方按会话与代次执行幂等停止。
+- start 仅在整个手势期间均获准且会话、代次、标定版本不变时尝试一次。拒绝后不重放，须松开重按。控制方仍须复核请求有效期、权限、标定、链路、空闲状态和限位，撤销停止前的排队请求。快照中的 start_allowed 由控制方提供，缺省应为 false。
+- oled 接收页面、时间窗和待标定提示，tft 接收图层。两个出口各自保留最新请求，失败时下一轮再试，双键首页同时替换两个待发值。禁止把 STOP 接到显示队列。
+- 这里验证的是任务内分流。未接 RTOS 事件、UART 或舵机，不能以主机测试推断硬件停机时延。
+
+```sh
+gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/board -Ifirmware/app/tasks tests/host/input_dispatch_test.c firmware/board/button_debounce.c firmware/app/tasks/input_task.c firmware/app/tasks/input_dispatch.c -o input_dispatch_test
+./input_dispatch_test
+```
