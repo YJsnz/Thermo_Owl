@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+from jsonschema import Draft202012Validator
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -18,7 +20,8 @@ from contracts.v1.semantic import (  # noqa: E402
     validate_point_semantics,
 )
 
-EXAMPLE_DIR = ROOT / "contracts" / "v1" / "examples"
+CONTRACT_DIR = ROOT / "contracts" / "v1"
+EXAMPLE_DIR = CONTRACT_DIR / "examples"
 
 
 def load_json(name: str) -> dict:
@@ -48,6 +51,21 @@ def main() -> int:
                 f"{name}: expected error containing {substring!r}, got {errors}"
             )
         checks += 1
+
+    schemas = {
+        "point": Draft202012Validator(
+            json.loads((CONTRACT_DIR / "point.schema.json").read_text(encoding="utf-8"))
+        ),
+        "os": Draft202012Validator(
+            json.loads((CONTRACT_DIR / "os.schema.json").read_text(encoding="utf-8"))
+        ),
+    }
+
+    def schema_accepts(schema_name: str, value: dict) -> None:
+        if not schemas[schema_name].is_valid(value):
+            raise AssertionError(
+                f"{schema_name}: regression case should pass JSON Schema before semantic validation"
+            )
 
     for path in sorted(EXAMPLE_DIR.glob("point_*.json")):
         point = load_json(path.name)
@@ -81,6 +99,32 @@ def main() -> int:
         "y_mm",
     )
 
+    for sample_value in (124000, 124000.0, 1.24e5):
+        for message_value in (123400, 123400.0, 1.234e5):
+            candidate = message(
+                point,
+                t_ms=sample_value,
+                t_mono_ms=message_value,
+            )
+            schema_accepts("point", candidate)
+            has_error(
+                f"point t_ms encoding {sample_value!r} vs {message_value!r}",
+                validate_point_semantics(candidate),
+                "t_ms",
+            )
+    for sample_value in (123390, 123390.0, 1.2339e5):
+        for message_value in (123400, 123400.0, 1.234e5):
+            candidate = message(
+                point,
+                t_ms=sample_value,
+                t_mono_ms=message_value,
+            )
+            schema_accepts("point", candidate)
+            clean(
+                f"point t_ms valid encoding {sample_value!r} vs {message_value!r}",
+                validate_point_semantics(candidate),
+            )
+
     trace = load_json("os_task_trace.json")
     has_error(
         "os start before release",
@@ -102,6 +146,53 @@ def main() -> int:
         validate_os_semantics(message(trace, finish_ms=123040, t_mono_ms=123020)),
         "finish_ms",
     )
+
+    for start_value in (123020, 123020.0, 1.2302e5):
+        candidate = message(trace, start_ms=start_value, finish_ms=123010)
+        schema_accepts("os", candidate)
+        has_error(
+            f"os start encoding {start_value!r} after finish",
+            validate_os_semantics(candidate),
+            "release_ms",
+        )
+    for finish_value in (123010, 123010.0, 1.2301e5):
+        candidate = message(trace, start_ms=123020, finish_ms=finish_value)
+        schema_accepts("os", candidate)
+        has_error(
+            f"os finish encoding {finish_value!r} before start",
+            validate_os_semantics(candidate),
+            "release_ms",
+        )
+    for message_value in (123020, 123020.0, 1.2302e5):
+        candidate = message(trace, finish_ms=123040, t_mono_ms=message_value)
+        schema_accepts("os", candidate)
+        has_error(
+            f"os message time encoding {message_value!r} before finish",
+            validate_os_semantics(candidate),
+            "finish_ms",
+        )
+    for wait_value in (999, 999.0, 9.99e2):
+        candidate = message(trace, wait_ms=wait_value)
+        schema_accepts("os", candidate)
+        has_error(
+            f"os wait encoding {wait_value!r}",
+            validate_os_semantics(candidate),
+            "wait_ms",
+        )
+    for wait_value in (10, 10.0, 1.0e1):
+        candidate = message(
+            trace,
+            release_ms=123000.0,
+            start_ms=123010.0,
+            finish_ms=123020.0,
+            wait_ms=wait_value,
+            t_mono_ms=123020.0,
+        )
+        schema_accepts("os", candidate)
+        clean(
+            f"os valid integral-float encodings wait {wait_value!r}",
+            validate_os_semantics(candidate),
+        )
 
     command_start = load_json("cmd_scan_start.json")
     command_stop = load_json("cmd_scan_stop.json")

@@ -3,6 +3,9 @@
 JSON Schema 2020-12 不能表达字段之间的数值比较、非有限数字的有限性检查 (在某些
 Python 解码器下可出现 inf/NaN)，也不能按原命令动作核对 ack。消费端应先执行
 JSON Schema 校验，再把通过 schema 的消息交给这里检查。
+
+整数字段统一采用 JSON Schema 的 integer 语义：`124000`、`124000.0`、`1.24e5`
+被视为同一个整数值并参与比较，不能因为数值写成小数或科学计数法而跳过校验。
 """
 
 from __future__ import annotations
@@ -14,7 +17,14 @@ IDLE_STOP_REASON = "already_idle"
 
 
 def _is_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+    """按 JSON Schema 的 integer 语义判断：无小数部分的有限 ABI 数值，排除布尔值。"""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value) and value.is_integer()
+    return False
 
 
 def _is_number(value: Any) -> bool:

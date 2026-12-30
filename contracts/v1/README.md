@@ -205,6 +205,8 @@ JSON Schema 2020-12 只表达字段类型、范围和条件必填。以下关系
 - os：`release_ms <= start_ms <= finish_ms`、`wait_ms == start_ms - release_ms`、`finish_ms <= t_mono_ms`；未执行或跳过的实例不产生 v1 `task_trace`；
 - ack 与原 cmd：`cmd_id`、`device`、`boot_id`、`kind` 一致；`start` 命令的 `running`/`completed` 回执必须有 `scan_id`；`stop` 在空闲时的 `completed` 回执必须使用 `reason=already_idle` 且不得虚构扫描号。
 
+整数字段沿用 JSON Schema 的 integer 语义：`124000`、`124000.0`、`1.24e5` 是同一个整数值，语义校验必须对这些等价表述做同样的时间比较，不能因编码形式跳过；布尔值不按整数处理。
+
 可执行入口为 `validate_point_semantics(message)`、`validate_os_semantics(message)` 和 `validate_ack_against_command(command, ack)`；`validate_message_semantics(message)` 用于不需要原命令上下文的 point/os 分发。板端和接入层必须实现等效检查。回归见 [contracts_v1_semantics_test.py](../../tests/host/contracts_v1_semantics_test.py)。
 
 ## 校验
