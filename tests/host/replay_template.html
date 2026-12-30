@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thermo Owl · 采样与双屏回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#163442;background:#f1f5f5;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1140px;margin:auto;padding:30px 4%}header,.bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid #bdccce;padding-bottom:14px}strong{letter-spacing:.12em}small,p,footer{color:#526c78}h1{font-size:clamp(24px,4vw,34px);margin:24px 0 8px}
+h2{font-size:19px;margin:0 0 15px}p{margin:5px 0 18px}section{background:white;border:1px solid #dbe3e4;border-radius:16px;padding:24px;margin:18px 0}
+.grid{display:grid;grid-template-columns:1fr 1.12fr;align-items:center;gap:5%}
+img{width:100%;display:block;image-rendering:pixelated;border-radius:6px}figure{margin:0}figcaption{margin-bottom:8px;font-size:13px;color:#486574}
+button{font:inherit;font-size:14px;cursor:pointer;color:#174358;background:#edf3f4;border:1px solid transparent;padding:7px 12px;border-radius:7px}
+button:hover,button[aria-pressed=true]{background:#085961;color:white}nav{display:flex;gap:6px;flex-wrap:wrap}
+output{font:600 15px monospace;color:#066963}input{width:100%;accent-color:#087472;margin:18px 0}b{color:#086561}#note{min-height:3em}
+footer{font-size:13px}#select{margin-bottom:20px}#step{margin-top:17px}
+@media(max-width:740px){.grid{grid-template-columns:1fr;gap:16px}section{padding:16px}}
+</style>
+<main><header><strong>THERMO OWL</strong><small>主机模拟　／　离线回放　／　无运动输出</small></header>
+<h1>温度采样与双屏联调</h1>
+<p>回看驱动输出的像素。两组独立实验分别展示采样质量与双屏状态同步。</p>
+<section><h2>01　温度变化与故障恢复</h2>
+<div class="grid"><figure><figcaption>SSD1309 · 128 × 64 · 单色显示着色预览</figcaption>
+<img id="curve" alt="OLED 温度曲线与事件状态"></figure><div>
+<div class="bar"><b id="event"></b><output id="stamp"></output></div>
+<input type="range" min="0" max="119" value="24" id="slot" aria-label="采样槽">
+<nav id="jump"></nav><p id="note"></p></div></div>
+<small>七天虚拟时钟共 201,600 个采样槽。此处展示第二个六分钟周期，每格 3 秒，横轴为最近 300 秒。</small></section>
+<section><h2>02　按键、图层与扫描进度</h2>
+<nav id="select"></nav>
+<div class="grid">
+<div><figure><figcaption>小熊派 · OLED 状态页</figcaption><img id="oled" alt="OLED 状态与进度"></figure>
+<p id="step"></p></div>
+<figure><figcaption>ESP32 · 480 × 320 · RGB565 分块输出</figcaption><img id="tft" alt="热场和图层状态"></figure>
+</div><small>T 表示温度页，H 表示湿度页。斜线表示未覆盖区域，ERR 表示未标定。进度和网格由模拟输入分别提供。</small></section>
+<footer>主机测试使用模拟输入和记录总线。状态条用于比较两块屏的输出，尚未验证实机显示、总线时延和物理按键。</footer></main>
+<script>
+const frames=__DATA__
+const el=id=>document.getElementById(id)
+const events=new Map([[0,'正常波动'],[24,'突升'],[52,'突降'],[70,'断线开始'],[72,'确认断线'],[73,'恢复'],[83,'校验错'],[90,'丢包'],[96,'迟到'],[100,'重复'],[106,'延迟'],[112,'过期']])
+const notes={24:'从约 23°C 升至 26°C，CUSUM 触发 UP。',52:'回落至约 23°C，CUSUM 触发 DOWN。',70:'未收到消息，500 ms 后在曲线中留出缺口。',71:'第二次连续缺测，继续保留缺口。',72:'连续三次缺测，滤波器进入断线状态，OLED 显示 OFF。',73:'重新收到数据，滤波器重新初始化，CUSUM 重新预热。',83:'校验失败，原始记录仅用于诊断。',90:'整条消息丢失，按计划结算一次缺测。',96:'550 ms 后到达，采样槽已结算，不回填曲线。',100:'重复消息没有再次推进滤波或历史。',106:'延迟 350 ms，仍在等待窗口内，正常接收。',112:'900 ms 后到达，已过有效期。'}
+function buttons(id,entries,select){
+ for(const [i,label] of entries){
+  const b=document.createElement('button')
+  b.textContent=label
+  b.dataset.key=i
+  b.onclick=()=>select(i)
+  el(id).append(b)
+ }
+}
+function mark(id,index){
+ for(const b of el(id).children)b.setAttribute('aria-pressed',Number(b.dataset.key)===index)
+}
+function sample(i){
+ el('slot').value=i
+ el('curve').src=frames.samples[i]
+ el('event').textContent=events.get(i)||(i===71?'连续缺测':'正常波动')
+ el('note').textContent=notes[i]||'采样槽正常推进，未产生新的温度变化事件。'
+ el('stamp').textContent='+'+i*3+' s  /  '+i
+ mark('jump',i)
+}
+const captions=['温度页与热场，进度 10%。','F1 短按切换湿度页，热场保持不变，进度 25%。','F2 短按切换等温线，进度 45%。','F2 长按时尚未标定，双屏提示异常，进度保持 45%。','双键长按回首页，模拟进度 80%。','再次切到等温线，进度 100%。']
+function pair(i){
+ el('oled').src=frames.pairs[i][0]
+ el('tft').src=frames.pairs[i][1]
+ el('step').textContent=captions[i]
+ mark('select',i)
+}
+buttons('jump',events,sample)
+buttons('select',['初始','切换页面','等温线','未标定','回首页','完成'].entries(),pair)
+el('slot').oninput=e=>sample(Number(e.target.value))
+sample(24)
+pair(3)
+</script></html>
