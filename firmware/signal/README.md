@@ -52,6 +52,35 @@ gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/core -Ifirmware/signal tests/h
 
 ## 卡尔曼与预测评估主机验证
 
+[空气温度交接入口](air_handoff.h)由 AlgorithmTask 单写。每次启动初始化 OwlAirHandoff 和滤波器，采样策略的量程须在滤波器支持范围内。对每条原始空气样本调用一次 OwlAirStep，不要再对同一检测器重复调用 OwlSignalStep。保留返回值中的 signal.sample 和 signal.change 供记录。滤波器由调用方持有，按以下方式消费，返回值异常须交给上层处理。
+
+```c
+OwlAirResult r = OwlAirStep(&air, raw, now_ms);
+if (r.action == OWL_AIR_MEASURE)
+    return OwlKalmanTempUpdate(&kf, r.signal.sample.t_mono_ms, r.temp_c,
+                               r.signal.change != OWL_NO_CHANGE, &step);
+if (r.action == OWL_AIR_MISSING)
+    return OwlKalmanTempStepMissing(&kf, r.signal.sample.t_mono_ms);
+return 0;  /* SKIP，不产生新的估计 */
+```
+
+仅新鲜且顺序正确的采样槽可以触发一次测量或缺测。收到故障记录时推进序号和时标，故障值不转成 0°C。跨启动、错通道、未来、过期、倒序或重复记录仅保留诊断。SUSPECT 原样交接，滤波器自行判别创新异常。本入口不改滤波参数或预测评估策略。
+
+若整条消息未到，AlgorithmTask 按采样计划判断超时，按槽顺序串行处理超时与到达事件。每个槽的 slot_ms 必须与该槽记录的 t_mono_ms 一致，使用同一启动的单调时钟，比较间隔小于 2³¹ ms。不要用队列到达时间代替采样时间。若实际采集有抖动，调用方须先统一槽标识。重启后重新初始化交接对象与滤波器。
+
+```c
+if (OwlAirSettleMissing(&air, boot_id, slot_ms, now_ms))
+    return OwlKalmanTempStepMissing(&kf, slot_ms);
+return 0;  /* 已结算、跨启动或时间无效 */
+```
+
+超时只推进时标，不猜测全局序号，也不构造原始值。不能绕过交接入口直接给滤波器计缺测。例：4000 ms 槽在 4500 ms 结算后，即使 5000 ms 才到的读数仍在有效期内，也只返回 SKIP，不能再次更新滤波器或 CUSUM。
+
+```sh
+gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/core -Ifirmware/signal tests/host/air_handoff_test.c firmware/signal/air_handoff.c firmware/signal/validate.c firmware/signal/cusum.c firmware/signal/kalman_temp.c -lm -o air_handoff_test
+./air_handoff_test
+```
+
 ```powershell
 gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/signal tests/host/kalman_temp_test.c firmware/signal/kalman_temp.c -lm -o "$env:TEMP\kalman_temp_test.exe"
 & "$env:TEMP\kalman_temp_test.exe"
