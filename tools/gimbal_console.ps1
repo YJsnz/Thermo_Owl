@@ -94,10 +94,33 @@ try {
                     Flush-Rx
                     break
                 } elseif ($lower -eq "init") {
+                    $script:rxBuf = ""
                     Send-Raw "CAL_DEFAULT VERIFIED"
-                    Start-Sleep -Milliseconds 200
-                    Flush-Rx
-                    Send-Raw ("ARM " + (Get-NextSession))
+                    $calOk = $false
+                    $waitSw = [System.Diagnostics.Stopwatch]::StartNew()
+                    while ($waitSw.ElapsedMilliseconds -lt 600) {
+                        $chunk = $sp.ReadExisting()
+                        if ($chunk) {
+                            $script:rxBuf += $chunk
+                            while ($script:rxBuf -match "([^\r\n]*)\r?\n") {
+                                $t = $matches[1].Trim()
+                                $script:rxBuf = $script:rxBuf.Substring($matches[0].Length)
+                                if ($t -match "^OK CAL_DEFAULT\b") { $calOk = $true }
+                                if ($t -and ($ShowPong -or $t -ne "OK PONG")) {
+                                    Write-Host ""
+                                    Write-Host $t -ForegroundColor Green
+                                    Write-Host ("> " + $script:lineBuf) -NoNewline
+                                }
+                            }
+                        }
+                        if ($calOk) { break }
+                        Start-Sleep -Milliseconds 20
+                    }
+                    if ($calOk) {
+                        Send-Raw ("ARM " + (Get-NextSession))
+                    } else {
+                        Write-Host "[console] CAL_DEFAULT did not succeed; skipped ARM" -ForegroundColor Red
+                    }
                 } elseif ($lower -eq "rearm") {
                     Send-Raw ("ARM " + (Get-NextSession))
                 } elseif ($lower -eq "h" -or $lower -eq "home") {
@@ -137,6 +160,7 @@ try {
     }
 } finally {
     if ($sp.IsOpen) {
+        try { $sp.WriteLine("STOP") } catch {}
         $sp.Close()
     }
     Write-Host "`n[console] Closed $Port." -ForegroundColor Cyan

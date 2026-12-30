@@ -15,7 +15,7 @@ void OwlSquareConfigDefault(OwlSquareConfig *cfg)
     cfg->edge_ms = 1500u;
     cfg->dwell_ms = 250u;
     cfg->return_ms = 800u;
-    cfg->target_deg_s = 70.0f;
+    cfg->target_deg_s = 95.0f;
     cfg->lpf_alpha = 1.0f; /* Quintic profile is already C2 smooth; bypass EMA tail lag. */
     cfg->deadband_us = 0u; /* Zero deadband in motion avoids SG90 stick-slip; dwell locks exact pulse. */
 }
