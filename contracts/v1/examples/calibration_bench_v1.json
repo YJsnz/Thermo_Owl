@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "cal_id": 1,
+  "device_id": "esp32-gimbal-01",
+  "created_at": "2026-12-30T09:00:00+08:00",
+  "clearance_verified": true,
+  "notes": "基准实测样例（1m x 1m 标准地面区域）",
+  "pan": {
+    "center_us": 1350,
+    "min_us": 600,
+    "max_us": 2350,
+    "min_cdeg": -7500,
+    "max_cdeg": 7000,
+    "us_per_100deg": 1000,
+    "direction": -1,
+    "backlash_cdeg": 120
+  },
+  "tilt": {
+    "center_us": 800,
+    "min_us": 550,
+    "max_us": 2450,
+    "min_cdeg": -13000,
+    "max_cdeg": 2500,
+    "us_per_100deg": 1000,
+    "direction": -1,
+    "backlash_cdeg": 150
+  },
+  "geometry": {
+    "height_mm": 750.0,
+    "tilt_ref_cdeg": 3500.0,
+    "pan_offset_cdeg": 0.0,
+    "y_near_mm": 500.0,
+    "y_far_mm": 1500.0,
+    "x_half_mm": 500.0
+  },
+  "control_points": [
+    { "label": "BL", "x_mm": -500.0, "y_mm": 500.0, "pan_deg": -45.0, "tilt_deg": -11.7 },
+    { "label": "BR", "x_mm": 500.0, "y_mm": 500.0, "pan_deg": 45.0, "tilt_deg": -11.7 },
+    { "label": "TR", "x_mm": 500.0, "y_mm": 1500.0, "pan_deg": 18.4, "tilt_deg": 9.5 },
+    { "label": "TL", "x_mm": -500.0, "y_mm": 1500.0, "pan_deg": -18.4, "tilt_deg": 9.5 }
+  ],
+  "validation_points": [
+    { "label": "VAL1", "x_mm": 0.0, "y_mm": 1000.0, "measured_dx_mm": 6.0, "measured_dy_mm": -4.0, "error_mm": 7.21 },
+    { "label": "VAL2", "x_mm": 250.0, "y_mm": 800.0, "measured_dx_mm": -8.0, "measured_dy_mm": 5.0, "error_mm": 9.43 }
+  ],
+  "validation_rmse_mm": 8.4,
+  "validation_max_err_mm": 9.43,
+  "validation_passed": true
+}
