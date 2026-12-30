@@ -158,6 +158,21 @@ static void test_mtreg_partial_write_and_pending_guard(void)
     set_read_lux(&bus, 100);
     assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_OK);
     assert(OwlSampleUsable(&s) && s.value == 100);
+
+    /* Non-default MTreg=138 + read failure + simulated power-on reset to 69 must re-sync 138 */
+    assert(OwlBh1750SetMtreg(&dev, 138u) == OWL_BH1750_OK);
+    assert(bus.dev_mtreg == 138u);
+    assert(OwlBh1750Start(&dev, 3000u, &due) == OWL_BH1750_OK);
+    bus.fail_read = 1;
+    assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_IO_ERROR);
+    assert(dev.config_unknown == true);
+    bus.fail_read = 0;
+    bus.dev_mtreg = 69u; /* simulated sensor brownout reset */
+    assert(OwlBh1750Start(&dev, 4000u, &due) == OWL_BH1750_OK);
+    assert(dev.config_unknown == false && bus.dev_mtreg == 138u);
+    set_read_lux(&bus, 100);
+    assert(OwlBh1750Read(&dev, due, &s, &r) == OWL_BH1750_OK);
+    assert(OwlSampleUsable(&s) && s.value == 100);
 }
 
 static void test_timestamp_staleness_wrap_and_occlusion_policy(void)

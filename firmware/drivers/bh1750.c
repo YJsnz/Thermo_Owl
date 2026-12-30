@@ -200,6 +200,8 @@ OwlBh1750Status OwlBh1750Start(OwlBh1750 *dev, uint32_t t_mono_ms, uint32_t *due
     if (dev->hal.i2c_write(dev->hal.ctx, dev->addr7, &pwr, 1u) != 0 ||
         dev->hal.i2c_write(dev->hal.ctx, dev->addr7, &cmd, 1u) != 0) {
         dev->pending = false;
+        dev->config_unknown = true;
+        dev->config_dirty = true;
         dev->dark_streak = 0u;
         dev->stats.io_error_count++;
         dev->stats.consecutive_failures++;
@@ -269,6 +271,8 @@ OwlBh1750Status OwlBh1750Read(OwlBh1750 *dev, uint32_t t_mono_ms,
 
     if (dev->hal.i2c_read(dev->hal.ctx, dev->addr7, buf, 2u) != 0) {
         reading.flags = OWL_INVALID | OWL_IO_ERROR;
+        dev->config_unknown = true;
+        dev->config_dirty = true;
         dev->dark_streak = 0u;
         dev->stats.io_error_count++;
         dev->stats.consecutive_failures++;
