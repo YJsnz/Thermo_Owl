@@ -128,6 +128,9 @@ static uint32_t sq_overruns = 0;
 static int8_t pan_dir = -1;
 static int8_t tilt_dir = -1;
 static float sq_target_deg_s = 95.0f;
+static bool sq_custom_valid = false;
+static int32_t sq_custom_pan_cdeg[4] = {};
+static int32_t sq_custom_tilt_cdeg[4] = {};
 static char status_label[24] = "READY";
 static char cmd_buf[128];
 static size_t cmd_len = 0;
@@ -731,7 +734,7 @@ static void handleCommand(char *line) {
   bool stopped = stopIfUnsafe();
   uint32_t now = millis();
   if (strcmp(argv[0], "HELP") == 0) {
-    Serial.println("CMDS: HELP | STATUS | PING | STOP | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | HOME | GOTO <pan> <tilt> | CORNERS | START | SQUARE [laps] | SQSPEED <20..120> | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
+    Serial.println("CMDS: HELP | STATUS | PING | STOP | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | HOME | GOTO <pan> <tilt> | CORNERS | START | SQUARE [laps] | SQSPEED <20..120> | SQCORNERS <p0 t0..p3 t3|CLEAR> | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
     return;
   }
   if (strcmp(argv[0], "PING") == 0 && argc == 1) {
@@ -778,6 +781,7 @@ static void handleCommand(char *line) {
     OwlGimbalStatus st = OwlGimbalSetCalibration(&ctrl, &cal, now);
     applyOutputs();
     if (st == OWL_GIMBAL_OK) {
+      sq_custom_valid = false;
       OwlGroundScanBuild(&scan, &geom, &ctrl.cal, 0);
       drawFullUI();
       Serial.printf("OK CAL_DEFAULT cal_id=1 armed=0 pan_dir=%d tilt_dir=%d watchdog_ms=%lu\n",
@@ -938,6 +942,48 @@ static void handleCommand(char *line) {
     Serial.printf("OK SQSPEED deg_s=%lu (trap cruise)\n", (unsigned long)spd);
     return;
   }
+  if (strcmp(argv[0], "SQCORNERS") == 0 && (argc == 2 || argc == 9)) {
+    if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_SQCORNERS) || isGimbalBusy()) {
+      Serial.println("ERR BUSY stop active mode first");
+      return;
+    }
+    if (argc == 2 && strcmp(argv[1], "CLEAR") == 0) {
+      sq_custom_valid = false;
+      Serial.println("OK SQCORNERS mode=geom");
+      return;
+    }
+    if (argc != 9) {
+      Serial.println("ERR SQCORNERS requires 8 angles (p0 t0 p1 t1 p2 t2 p3 t3) or CLEAR");
+      return;
+    }
+    if (!ctrl.calibrated) {
+      Serial.println("ERR SQCORNERS requires CAL_DEFAULT VERIFIED");
+      return;
+    }
+    int32_t np[4], nt[4];
+    for (int i = 0; i < 4; ++i) {
+      float pf = 0.0f, tf = 0.0f;
+      if (!parseFloatStrict(argv[1 + i * 2], &pf) || !parseFloatStrict(argv[2 + i * 2], &tf)) {
+        Serial.println("ERR SQCORNERS invalid number");
+        return;
+      }
+      np[i] = (int32_t)lround((double)pf * 100.0);
+      nt[i] = (int32_t)lround((double)tf * 100.0);
+      uint16_t pu = 0, tu = 0;
+      if (OwlGimbalAngleToPulse(&ctrl.cal.pan, np[i], &pu) != 0 ||
+          OwlGimbalAngleToPulse(&ctrl.cal.tilt, nt[i], &tu) != 0) {
+        Serial.printf("ERR SQCORNERS corner=%d out_of_limits\n", i);
+        return;
+      }
+    }
+    for (int i = 0; i < 4; ++i) {
+      sq_custom_pan_cdeg[i] = np[i];
+      sq_custom_tilt_cdeg[i] = nt[i];
+    }
+    sq_custom_valid = true;
+    Serial.println("OK SQCORNERS mode=custom_4pt");
+    return;
+  }
   if (strcmp(argv[0], "SQUARE") == 0 && (argc == 1 || argc == 2)) {
     if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_SQUARE) || isGimbalBusy()) {
       Serial.println("ERR BUSY stop active mode first");
@@ -953,8 +999,13 @@ static void handleCommand(char *line) {
     OwlSquareConfig sq_cfg;
     OwlSquareConfigDefault(&sq_cfg);
     sq_cfg.target_deg_s = sq_target_deg_s;
-    if (OwlSquareStart(&sq, &geom, &ctrl.cal, &sq_cfg, (uint8_t)laps,
-                       ctrl.pan_us, ctrl.tilt_us, now) != 0) {
+    int sq_rc = sq_custom_valid
+      ? OwlSquareStartCorners(&sq, &geom, &ctrl.cal, &sq_cfg, (uint8_t)laps,
+                              sq_custom_pan_cdeg, sq_custom_tilt_cdeg,
+                              ctrl.pan_us, ctrl.tilt_us, now)
+      : OwlSquareStart(&sq, &geom, &ctrl.cal, &sq_cfg, (uint8_t)laps,
+                       ctrl.pan_us, ctrl.tilt_us, now);
+    if (sq_rc != 0) {
       Serial.println("ERR SQUARE OOB or invalid geometry");
       return;
     }

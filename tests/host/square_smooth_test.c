@@ -83,5 +83,38 @@ int main(void)
 
     printf("Smooth square demo: OK (max_dp=%d us, max_dt=%d us, duration=%u ms)\n",
            max_dp, max_dt, (unsigned)now);
+
+    /* 3. Custom clockwise 4-corner calibrated angles (TL->TR->BR->BL). */
+    int32_t cp[4] = { -1800, 1800, 4200, -4200 };
+    int32_t ct[4] = {  1000, 1000, -1200, -1200 };
+    int32_t bad_cp[4] = { -9000, 1800, 4200, -4200 };
+    assert(OwlSquareStartCorners(&sq, &geom, &cal, NULL, 1, bad_cp, ct, 1350, 1500, 0) != 0);
+    assert(OwlSquareStartCorners(&sq, &geom, &cal, NULL, 1, cp, ct, 1350, 1500, 0) == 0);
+
+    prev_p = sq.out_pan_us;
+    prev_t = sq.out_tilt_us;
+    max_dp = 0; max_dt = 0;
+    saw_dwell = 0; dwell_changes = 0;
+    now = 0;
+    for (int step = 0; step < 2000 && sq.phase != OWL_SQ_DONE; ++step) {
+        now += 20u;
+        OwlSquarePhase prev_phase = sq.phase;
+        assert(OwlSquareTick(&sq, now) == 1);
+        int dp = abs((int)sq.out_pan_us - (int)prev_p);
+        int dt = abs((int)sq.out_tilt_us - (int)prev_t);
+        if (dp > max_dp) max_dp = dp;
+        if (dt > max_dt) max_dt = dt;
+        if (prev_phase == OWL_SQ_DWELL && sq.phase == OWL_SQ_DWELL) {
+            saw_dwell = 1;
+            if (sq.output_changed) dwell_changes++;
+        }
+        prev_p = sq.out_pan_us;
+        prev_t = sq.out_tilt_us;
+    }
+    assert(sq.phase == OWL_SQ_DONE);
+    assert(saw_dwell == 1 && dwell_changes == 0);
+    assert(max_dp <= 25 && max_dt <= 25);
+    printf("Custom 4-corner square: OK (max_dp=%d us, max_dt=%d us, duration=%u ms)\n",
+           max_dp, max_dt, (unsigned)now);
     return 0;
 }
