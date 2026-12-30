@@ -162,12 +162,16 @@ int main() {
   command("PING");
   stopped();
 
-  // GOTO moving must reject SQUARE takeover.
+  // GOTO moving must reject SQUARE, START, and CORNERS takeover without aborting GOTO.
   command("ARM 6");
   command("GOTO 20 -10");
   assert(ctrl.state == OWL_GIMBAL_STATE_MOVING);
   command("SQUARE");
-  assert(demo_mode == OWL_DEMO_IDLE);
+  assert(demo_mode == OWL_DEMO_IDLE && ctrl.state == OWL_GIMBAL_STATE_MOVING && ctrl.armed && ctrl.pwm_enabled);
+  command("START");
+  assert(demo_mode == OWL_DEMO_IDLE && ctrl.state == OWL_GIMBAL_STATE_MOVING && ctrl.armed && ctrl.pwm_enabled);
+  command("CORNERS");
+  assert(demo_mode == OWL_DEMO_IDLE && ctrl.state == OWL_GIMBAL_STATE_MOVING && ctrl.armed && ctrl.pwm_enabled);
   command("STOP");
   stopped();
 

@@ -409,6 +409,18 @@ static portMUX_TYPE ui_mux = portMUX_INITIALIZER_UNLOCKED;
 static UiSquareSnap ui_sq_snap = {};
 static volatile uint32_t ui_sq_gen = 0;
 static bool ui_task_started = false;
+static SemaphoreHandle_t tft_draw_mtx = nullptr;
+
+static bool tftLock(TickType_t wait_ticks) {
+  if (!tft_draw_mtx) return true;
+  return xSemaphoreTake(tft_draw_mtx, wait_ticks) == pdTRUE;
+}
+
+static void tftUnlock() {
+  if (tft_draw_mtx) {
+    xSemaphoreGive(tft_draw_mtx);
+  }
+}
 
 static void publishSquareSnap(bool full_init, bool dirty_trail, bool dirty_card) {
   portENTER_CRITICAL(&ui_mux);
@@ -454,22 +466,31 @@ static void tftSquareTask(void *) {
     ui_sq_snap.dirty_card = 0u;
     portEXIT_CRITICAL(&ui_mux);
 
-    if (local.gen == cur_gen) {
-      if (local.need_full_init) {
-        drawSquareFullUISnap(local.x_half_mm, local.y_near_mm, local.y_far_mm);
-      }
-      if (local.dirty_trail) {
-        drawSquareTrailOnlyWithBounds(local.cur_x_mm, local.cur_y_mm,
-                                      local.x_half_mm, local.y_near_mm, local.y_far_mm,
-                                      (int)local.phase);
-      }
-      if (local.dirty_card) {
-        drawSquareCardSnap(local.cur_x_mm, local.cur_y_mm,
-                           local.cur_pan_cdeg, local.cur_tilt_cdeg,
-                           local.out_pan_us, local.out_tilt_us,
-                           (int)local.phase, local.cur_lap,
-                           local.total_laps, local.cur_edge,
-                           local.target_deg_s);
+    if (local.gen == cur_gen &&
+        (local.need_full_init || local.dirty_trail || local.dirty_card)) {
+      if (tftLock(pdMS_TO_TICKS(50))) {
+        portENTER_CRITICAL(&ui_mux);
+        bool still_valid = (local.gen == ui_sq_gen);
+        portEXIT_CRITICAL(&ui_mux);
+        if (still_valid) {
+          if (local.need_full_init) {
+            drawSquareFullUISnap(local.x_half_mm, local.y_near_mm, local.y_far_mm);
+          }
+          if (local.dirty_trail) {
+            drawSquareTrailOnlyWithBounds(local.cur_x_mm, local.cur_y_mm,
+                                          local.x_half_mm, local.y_near_mm, local.y_far_mm,
+                                          (int)local.phase);
+          }
+          if (local.dirty_card) {
+            drawSquareCardSnap(local.cur_x_mm, local.cur_y_mm,
+                               local.cur_pan_cdeg, local.cur_tilt_cdeg,
+                               local.out_pan_us, local.out_tilt_us,
+                               (int)local.phase, local.cur_lap,
+                               local.total_laps, local.cur_edge,
+                               local.target_deg_s);
+          }
+        }
+        tftUnlock();
       }
     }
     vTaskDelay(pdMS_TO_TICKS(30));
@@ -496,8 +517,16 @@ static void stopAllMotion(const char *label) {
   OwlGimbalStop(&ctrl, scan_id_counter, millis());
   applyOutputs();
   if (strcmp(label, "SQ DONE") != 0) {
+#ifdef ARDUINO_ARCH_ESP32
+    if (tftLock(pdMS_TO_TICKS(200))) {
+      drawInfoPanel(nullptr);
+      drawProgressBar();
+      tftUnlock();
+    }
+#else
     drawInfoPanel(nullptr);
     drawProgressBar();
+#endif
   }
 }
 
@@ -566,7 +595,7 @@ static void startScan(int corners_only) {
     Serial.println("ERR START requires ARM <session_id>");
     return;
   }
-  if (demo_mode != OWL_DEMO_IDLE) {
+  if (!OwlDemoIsCommandAllowed(demo_mode, corners_only ? OWL_CMD_CORNERS : OWL_CMD_START) || isGimbalBusy()) {
     Serial.println("ERR BUSY stop active mode first");
     return;
   }
@@ -921,7 +950,13 @@ void setup() {
     drawFullUI();
   }
 #ifdef ARDUINO_ARCH_ESP32
-  ui_task_started = (xTaskCreatePinnedToCore(tftSquareTask, "tft_sq_ui", 4096, nullptr, 1, nullptr, 0) == pdPASS);
+  tft_draw_mtx = xSemaphoreCreateMutex();
+  if (tft_draw_mtx != nullptr) {
+    ui_task_started = (xTaskCreatePinnedToCore(tftSquareTask, "tft_sq_ui", 4096, nullptr, 1, nullptr, 0) == pdPASS);
+  }
+  if (!ui_task_started) {
+    Serial.println("[Thermo_Owl] WARN tftSquareTask not started; falling back to sync UI draw");
+  }
 #endif
   last_loop_ms = millis();
   Serial.println("[Thermo_Owl] 1m x 1m laser scan demo ready (disarmed, PWM disabled)");
@@ -998,7 +1033,11 @@ void loop() {
 #ifdef ARDUINO_ARCH_ESP32
         if (++sq_ui_div >= 2u || edge_changed || sq.phase == OWL_SQ_DONE) {
           sq_ui_div = 0u;
-          publishSquareSnap(false, true, edge_changed || sq.phase == OWL_SQ_DONE);
+          if (ui_task_started) {
+            publishSquareSnap(false, true, edge_changed || sq.phase == OWL_SQ_DONE);
+          } else {
+            drawSquareFrame();
+          }
         }
 #else
         if (++sq_ui_div >= 5u || edge_changed || sq.phase == OWL_SQ_DONE) {
