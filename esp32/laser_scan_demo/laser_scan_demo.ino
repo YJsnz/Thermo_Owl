@@ -89,6 +89,24 @@ static bool tft_ready = false;
 static bool servos_attached = false;
 static uint16_t last_written_pan_us = 0;
 static uint16_t last_written_tilt_us = 0;
+#ifdef ARDUINO_ARCH_ESP32
+static portMUX_TYPE ui_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint32_t ui_sq_gen = 0;
+static bool ui_task_started = false;
+static volatile bool ui_need_stop_redraw = false;
+static SemaphoreHandle_t tft_draw_mtx = nullptr;
+
+static bool tftLock(TickType_t wait_ticks) {
+  if (!tft_draw_mtx) return true;
+  return xSemaphoreTake(tft_draw_mtx, wait_ticks) == pdTRUE;
+}
+
+static void tftUnlock() {
+  if (tft_draw_mtx) {
+    xSemaphoreGive(tft_draw_mtx);
+  }
+}
+#endif
 static OwlDemoMode demo_mode = OWL_DEMO_IDLE;
 static bool dwelling = false;
 static uint16_t scan_idx = 0;
@@ -159,7 +177,7 @@ static uint16_t statusColor(OwlScanPointStatus st) {
   }
 }
 
-static void drawCell(uint8_t r, uint8_t c, uint16_t color) {
+static void drawCellUnlocked(uint8_t r, uint8_t c, uint16_t color) {
   if (!tft_ready || geom.rows == 0 || geom.cols == 0) return;
   int cw = GRID_W / geom.cols;
   int ch = GRID_H / geom.rows;
@@ -169,7 +187,18 @@ static void drawCell(uint8_t r, uint8_t c, uint16_t color) {
   tft.fillRoundRect(x, y, cw - 4, ch - 4, 3, color);
 }
 
-static void drawProgressBar() {
+static void drawCell(uint8_t r, uint8_t c, uint16_t color) {
+#ifdef ARDUINO_ARCH_ESP32
+  if (tftLock(pdMS_TO_TICKS(100))) {
+    drawCellUnlocked(r, c, color);
+    tftUnlock();
+  }
+#else
+  drawCellUnlocked(r, c, color);
+#endif
+}
+
+static void drawProgressBarUnlocked() {
   if (!tft_ready) return;
   uint16_t total = scan.reachable_count ? scan.reachable_count : 1;
   uint16_t done = done_count > scan.reachable_count ? scan.reachable_count : done_count;
@@ -181,7 +210,18 @@ static void drawProgressBar() {
   }
 }
 
-static void drawInfoPanel(const OwlScanPoint *active_pt) {
+static void drawProgressBar() {
+#ifdef ARDUINO_ARCH_ESP32
+  if (tftLock(pdMS_TO_TICKS(100))) {
+    drawProgressBarUnlocked();
+    tftUnlock();
+  }
+#else
+  drawProgressBarUnlocked();
+#endif
+}
+
+static void drawInfoPanelUnlocked(const OwlScanPoint *active_pt) {
   if (!tft_ready) return;
   tft.fillRect(PANEL_X, GRID_Y, 186, GRID_H, COL_PANEL);
   tft.drawRect(PANEL_X, GRID_Y, 186, GRID_H, COL_BORDER);
@@ -231,8 +271,22 @@ static void drawInfoPanel(const OwlScanPoint *active_pt) {
              (unsigned)ctrl.pwm_enabled);
 }
 
+static void drawInfoPanel(const OwlScanPoint *active_pt) {
+#ifdef ARDUINO_ARCH_ESP32
+  if (tftLock(pdMS_TO_TICKS(100))) {
+    drawInfoPanelUnlocked(active_pt);
+    tftUnlock();
+  }
+#else
+  drawInfoPanelUnlocked(active_pt);
+#endif
+}
+
 static void drawFullUI() {
   if (!tft_ready) return;
+#ifdef ARDUINO_ARCH_ESP32
+  if (!tftLock(pdMS_TO_TICKS(100))) return;
+#endif
   tft.fillScreen(COL_BG);
   tft.setTextSize(2);
   tft.setTextColor(COL_TEXT, COL_BG);
@@ -242,14 +296,17 @@ static void drawFullUI() {
   tft.drawRect(GRID_X - 1, GRID_Y - 1, GRID_W + 2, GRID_H + 2, COL_BORDER);
   for (uint8_t r = 0; r < geom.rows; ++r) {
     for (uint8_t c = 0; c < geom.cols; ++c) {
-      drawCell(r, c, COL_PENDING);
+      drawCellUnlocked(r, c, COL_PENDING);
     }
   }
   for (uint16_t i = 0; i < scan.count; ++i) {
-    drawCell(scan.points[i].row, scan.points[i].col, statusColor(scan.points[i].status));
+    drawCellUnlocked(scan.points[i].row, scan.points[i].col, statusColor(scan.points[i].status));
   }
-  drawInfoPanel(nullptr);
-  drawProgressBar();
+  drawInfoPanelUnlocked(nullptr);
+  drawProgressBarUnlocked();
+#ifdef ARDUINO_ARCH_ESP32
+  tftUnlock();
+#endif
 }
 
 static void sqMapXYWithBounds(int32_t x_mm, int32_t y_mm,
@@ -405,22 +462,7 @@ typedef struct {
   uint8_t dirty_card;
 } UiSquareSnap;
 
-static portMUX_TYPE ui_mux = portMUX_INITIALIZER_UNLOCKED;
 static UiSquareSnap ui_sq_snap = {};
-static volatile uint32_t ui_sq_gen = 0;
-static bool ui_task_started = false;
-static SemaphoreHandle_t tft_draw_mtx = nullptr;
-
-static bool tftLock(TickType_t wait_ticks) {
-  if (!tft_draw_mtx) return true;
-  return xSemaphoreTake(tft_draw_mtx, wait_ticks) == pdTRUE;
-}
-
-static void tftUnlock() {
-  if (tft_draw_mtx) {
-    xSemaphoreGive(tft_draw_mtx);
-  }
-}
 
 static void publishSquareSnap(bool full_init, bool dirty_trail, bool dirty_card) {
   portENTER_CRITICAL(&ui_mux);
@@ -439,7 +481,10 @@ static void publishSquareSnap(bool full_init, bool dirty_trail, bool dirty_card)
   ui_sq_snap.cur_lap = sq.cur_lap;
   ui_sq_snap.total_laps = sq.total_laps;
   ui_sq_snap.cur_edge = sq.cur_edge;
-  if (full_init) ui_sq_snap.need_full_init = 1u;
+  if (full_init) {
+    ui_sq_snap.need_full_init = 1u;
+    ui_need_stop_redraw = false;
+  }
   if (dirty_trail) ui_sq_snap.dirty_trail = 1u;
   if (dirty_card) ui_sq_snap.dirty_card = 1u;
   portEXIT_CRITICAL(&ui_mux);
@@ -493,6 +538,23 @@ static void tftSquareTask(void *) {
         tftUnlock();
       }
     }
+    bool need_stop = false;
+    portENTER_CRITICAL(&ui_mux);
+    need_stop = ui_need_stop_redraw;
+    portEXIT_CRITICAL(&ui_mux);
+    if (need_stop) {
+      if (tftLock(portMAX_DELAY)) {
+        portENTER_CRITICAL(&ui_mux);
+        bool still_need = ui_need_stop_redraw;
+        ui_need_stop_redraw = false;
+        portEXIT_CRITICAL(&ui_mux);
+        if (still_need) {
+          drawInfoPanelUnlocked(nullptr);
+          drawProgressBarUnlocked();
+        }
+        tftUnlock();
+      }
+    }
     vTaskDelay(pdMS_TO_TICKS(30));
   }
 }
@@ -518,9 +580,18 @@ static void stopAllMotion(const char *label) {
   applyOutputs();
   if (strcmp(label, "SQ DONE") != 0) {
 #ifdef ARDUINO_ARCH_ESP32
-    if (tftLock(pdMS_TO_TICKS(200))) {
-      drawInfoPanel(nullptr);
-      drawProgressBar();
+    if (ui_task_started) {
+      portENTER_CRITICAL(&ui_mux);
+      ui_need_stop_redraw = true;
+      portEXIT_CRITICAL(&ui_mux);
+    }
+    /* Non-blocking fast path: draw immediately if mutex is free; otherwise tftSquareTask guarantees redraw. */
+    if (tftLock(0)) {
+      portENTER_CRITICAL(&ui_mux);
+      ui_need_stop_redraw = false;
+      portEXIT_CRITICAL(&ui_mux);
+      drawInfoPanelUnlocked(nullptr);
+      drawProgressBarUnlocked();
       tftUnlock();
     }
 #else
