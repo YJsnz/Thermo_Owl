@@ -22,7 +22,7 @@
 
 上电默认处于 **未标定、未授权、无 PWM** 安全状态，不会自动动舵机。运行中（`SCAN` / `SQUARE` / `HOME` / `GOTO` 移动期）仅允许 `HELP`、`STATUS`、`PING`、`STOP`，其余命令一律返回 `ERR BUSY`。**`START`/`CORNERS` 完成后、`STOP` 或看门狗超时后均撤去 PWM 并解除授权，需重新 `ARM <session>`；`SQUARE` 自然完成后自动平滑回原点 `(0,0)` 并保持力矩（仍受 `5s` 外部心跳看门狗监督，断联满 `5s` 自动撤 PWM 并解除授权）。**
 
-1. `CAL_DEFAULT VERIFIED`：加载实测校准默认参数（`pan_dir=-1`、`tilt_dir=-1`、`pan_center_us=1350`、`tilt_center_us=800`、`tilt_ref=35°`、`y=50..150cm`、`x=±50cm`，`Pan -75°~+70°`、`Tilt -130°~+25°`，`watchdog_ms=5000`，`clearance_verified=1`）
+1. `CAL_DEFAULT VERIFIED`：加载实测校准默认参数（`pan_dir=-1`、`tilt_dir=-1`、`pan_center_us=1350`、`tilt_center_us=800`、`tilt_ref=35°`、`y=50..150cm`、`x=±50cm`，`Pan -75°~+70°`、`Tilt -130°~+30°`，`watchdog_ms=5000`，`clearance_verified=1`）
 2. `ARM <session>`：授权严格递增的非零会话号
 3. `PING`：心跳保活（运动与保持期间须每 `<5s` 发送一次；内部点位推进不续期，超时停止舵机并解除授权，迟到的 `PING` 不会恢复运动）
 4. `FLIP pan` / `FLIP tilt`：仅 `IDLE` 时允许，翻转水平或俯仰方向（受限位拒绝时保持原方向不变）

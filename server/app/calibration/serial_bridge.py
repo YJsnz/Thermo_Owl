@@ -295,7 +295,7 @@ class GimbalSerialBridge:
             if not self.state["armed"]:
                 return "ERR GOTO requires ARM <session_id>"
             p = max(-75.0, min(70.0, float(parts[1])))
-            t = max(-130.0, min(25.0, float(parts[2])))
+            t = max(-130.0, min(30.0, float(parts[2])))
             return f"OK GOTO pan={p:+.1f} tilt={t:+.1f} (hold until STOP/watchdog)"
         if op == "SQSPEED" and len(parts) == 2:
             spd = max(20, min(120, int(parts[1])))
@@ -333,7 +333,7 @@ class GimbalSerialBridge:
 
     def goto(self, pan_deg: float, tilt_deg: float) -> dict[str, Any]:
         p = max(-75.0, min(70.0, float(pan_deg)))
-        t = max(-130.0, min(25.0, float(tilt_deg)))
+        t = max(-130.0, min(30.0, float(tilt_deg)))
         self.send_raw(f"GOTO {p:.1f} {t:.1f}")
         with self._lock:
             self.state["pan_deg"] = round(p, 1)

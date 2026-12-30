@@ -21,10 +21,10 @@ DEFAULT_PAN_AXIS: dict[str, int] = {
 
 DEFAULT_TILT_AXIS: dict[str, int] = {
     "center_us": 800,
-    "min_us": 550,
+    "min_us": 500,
     "max_us": 2450,
     "min_cdeg": -13000,
-    "max_cdeg": 2500,
+    "max_cdeg": 3000,
     "us_per_100deg": 1000,
     "direction": -1,
     "backlash_cdeg": 0,

@@ -766,8 +766,8 @@ static void handleCommand(char *line) {
     cal.pan.min_cdeg = -7500; cal.pan.max_cdeg = 7000;
     cal.pan.center_us = 1350; cal.pan.min_us = 600; cal.pan.max_us = 2350;
     cal.pan.us_per_100deg = 1000; cal.pan.direction = pan_dir;
-    cal.tilt.min_cdeg = -13000; cal.tilt.max_cdeg = 2500;
-    cal.tilt.center_us = 800; cal.tilt.min_us = 550; cal.tilt.max_us = 2450;
+    cal.tilt.min_cdeg = -13000; cal.tilt.max_cdeg = 3000;
+    cal.tilt.center_us = 800; cal.tilt.min_us = 500; cal.tilt.max_us = 2450;
     cal.tilt.us_per_100deg = 1000; cal.tilt.direction = tilt_dir;
     cal.max_speed_cdeg_s = 7000;
     cal.max_accel_cdeg_s2 = 14000;
