@@ -36,6 +36,7 @@
 - [ ] 按线程职责表实现九个任务入口、队列、只读快照、总线互斥和跟踪缓冲。未启用的设备任务等待事件。
 - [ ] 实现任务释放、同级截止时间排序、分片许可、预算计量与每秒负载反馈。
 - [ ] 接入 BH1750、双侧 CUSUM 和温度估计。先登记预测再用新样本评估，保留原始值。
+  - 已完成平台无关纯 C BH1750 驱动 [firmware/drivers/bh1750.{h,c}](firmware/drivers/README.md)、[主机测试](tests/host/bh1750_test.c) 与 ESP32 彩屏实测（见[实测记录](traces/esp32-bh1750/README.md)）；待小熊派 Hi3861 I²C1 迁移与线程联调。
   - [x] 完成[双侧 CUSUM 主机回放](firmware/signal/README.md)，覆盖极端配置、数值故障和重新预热。
   - [x] [Sample → CUSUM → 卡尔曼主机联调](tests/host/air_handoff_test.c)覆盖整槽超时与迟到去重、跨启动、重复缺测、三次断线、恢复与真实零值。传感器、线程及真实连续采集待联调。
   - [x] [二维温度卡尔曼及预测评估](firmware/signal/README.md)主机软件验收通过；真实采样、预测精度和板端栈内存待验收。

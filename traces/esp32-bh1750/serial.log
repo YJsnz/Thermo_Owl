@@ -1,0 +1,11 @@
+BH1750 seq=7 t_ms=7293 addr=0x23 status=NORMAL lux=593 raw=0x02C7 flags=0x0 ok=7 occ=0 sat=0 io=0
+BH1750 seq=8 t_ms=8307 addr=0x23 status=NORMAL lux=604 raw=0x02D5 flags=0x0 ok=8 occ=0 sat=0 io=0
+BH1750 seq=9 t_ms=9321 addr=0x23 status=NORMAL lux=535 raw=0x0282 flags=0x0 ok=9 occ=0 sat=0 io=0
+BH1750 seq=10 t_ms=10335 addr=0x23 status=NORMAL lux=393 raw=0x01D7 flags=0x0 ok=10 occ=0 sat=0 io=0
+BH1750 seq=11 t_ms=11349 addr=0x23 status=NORMAL lux=608 raw=0x02DA flags=0x0 ok=11 occ=0 sat=0 io=0
+BH1750 seq=12 t_ms=12363 addr=0x23 status=NORMAL lux=608 raw=0x02DA flags=0x0 ok=12 occ=0 sat=0 io=0
+BH1750 seq=13 t_ms=13378 addr=0x23 status=NORMAL lux=189 raw=0x00E3 flags=0x0 ok=13 occ=0 sat=0 io=0
+BH1750 seq=14 t_ms=14393 addr=0x23 status=NORMAL lux=218 raw=0x0106 flags=0x0 ok=14 occ=0 sat=0 io=0
+BH1750 seq=15 t_ms=15408 addr=0x23 status=NORMAL lux=173 raw=0x00CF flags=0x0 ok=15 occ=0 sat=0 io=0
+BH1750 seq=16 t_ms=16423 addr=0x23 status=NORMAL lux=651 raw=0x030D flags=0x0 ok=16 occ=0 sat=0 io=0
+BH1750 seq=17 t_ms=17438 addr=0x23 status=NORMAL lux=662 raw=0x031A flags=0x0 ok=17 occ=0 sat=0 io=0
