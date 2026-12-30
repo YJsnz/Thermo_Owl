@@ -45,3 +45,6 @@ with tempfile.TemporaryDirectory() as tmp:
     if args.link or args.screens:
         run("display_link", ["tests/host/sim_link.c", "tests/host/sim_panel.c"],
             [args.screens.resolve()] if args.screens else [])
+        # The frozen host fixture and the board codec must pass the same cases.
+        run("display_link", ["-DOWL_BOARD_CODEC", "esp32/tft_isotherm_demo/display_wire.c",
+                             "tests/host/sim_panel.c"])

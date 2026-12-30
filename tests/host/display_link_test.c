@@ -1,5 +1,23 @@
 /* Two logical endpoints and a byte stream, no UART or motor commands. */
+#ifdef OWL_BOARD_CODEC
+#include "display_wire.h"
+#define SimView OwlWireView
+#define SimLink OwlWireLink
+#define SimPack OwlWirePack
+#define SimEncode OwlWireEncode
+#define SimReceive OwlWireReceive
+#define SimBeginFrame OwlWireBeginFrame
+#define SimCrc OwlWireCrc
+#define SIM_SIZE OWL_WIRE_SIZE
+#define SIM_CHUNK OWL_WIRE_CHUNK
+#define SIM_HEADER OWL_WIRE_HEADER
+#define SIM_WIRE OWL_WIRE_MAX
+#define SIM_UI OWL_WIRE_UI
+#define SIM_FIELD OWL_WIRE_FIELD
+#define SIM_TIMEOUT OWL_WIRE_TIMEOUT
+#else
 #include "sim_link.h"
+#endif
 #include "sim_panel.h"
 #include "simulated_field.h"
 #include "input_dispatch.h"
