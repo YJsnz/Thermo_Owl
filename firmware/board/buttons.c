@@ -4,8 +4,12 @@
 
 int OwlButtonsInit(void)
 {
-    if (GpioInit() != 0 ||
-        IoSetFunc(WIFI_IOT_IO_NAME_GPIO_11, WIFI_IOT_IO_FUNC_GPIO_11_GPIO) != 0 ||
+    return GpioInit() == 0 ? OwlButtonsConfigure() : -1;
+}
+
+int OwlButtonsConfigure(void)
+{
+    if (IoSetFunc(WIFI_IOT_IO_NAME_GPIO_11, WIFI_IOT_IO_FUNC_GPIO_11_GPIO) != 0 ||
         IoSetFunc(WIFI_IOT_IO_NAME_GPIO_12, WIFI_IOT_IO_FUNC_GPIO_12_GPIO) != 0 ||
         GpioSetDir(WIFI_IOT_GPIO_IDX_11, WIFI_IOT_GPIO_DIR_IN) != 0 ||
         GpioSetDir(WIFI_IOT_GPIO_IDX_12, WIFI_IOT_GPIO_DIR_IN) != 0 ||

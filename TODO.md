@@ -46,6 +46,7 @@
 
 - [x] [V2.9 局部试印预检](tests/host/README.md)核对双屏量规、主板试片和四只压片的 STL 外接尺寸与边计数。实物试装待记录。
 
+- [x] [小熊派面板主机联调](firmware/app/panel_demo/README.md)覆盖双键分发、模拟采样、滤波、OLED 差异刷新和断线恢复。真实 SDK 构建及上板待验收。
 - [x] [InputTask 主机模拟](firmware/app/tasks/README.md)覆盖单键、双键、页面、时间窗、启停请求和 F2 长按期间扫描与标定状态变化。独立停止通知、双屏及运动响应待上板。
   - [x] [按键分流主机回放](tests/host/input_dispatch_test.c)验证显示阻塞时优先重试 STOP、保留原代次、确认过期后恢复显示、拒绝过期启动和双屏首页请求。实际线程通知和停机时延待测。
 
