@@ -58,3 +58,11 @@ python3 firmware/app/panel_demo/build_sdk.py /path/to/bearpi
 按键由 OwlDispatchPoll 分别投递 OLED 和 TFT 请求。队列已满时保留每个通道的最新请求并重试。演示不注册启停回调。显示任务每 20 ms 检查一次，只有新样本、显示请求、提示到期或重新初始化才渲染。I²C 刷新失败后等 3 秒重试。20 ms 是检查间隔，未测板端响应时间。
 
 分桶按采样次数计数，适用于本演示，真实长期历史仍由 history 模块负责。
+
+## DHT11 适配边界
+
+主机可运行 python3.12.exe tests/host/run_panel.py --dht11 --ubsan。需本地 Git 历史包含 #38 的 200b296，必要时先执行 git fetch origin feat/dht11-driver。脚本只在临时目录读取该版驱动，模拟引脚脉冲。默认 GN 清单不依赖未合入的驱动。
+
+传感器模式先用 OwlPanelInitSensor 初始化空图表，与 OwlDht11Init 使用同一 boot_id。采样任务每 3 秒调用 OwlPanelReadDht11，限频时保留当前时段，到期仍无样本则调用 OwlPanelMissing。驱动返回的超时、校验或 IO 故障已结算，不能重复补缺。未接入光照时显示空值。模拟模式不调用传感器。
+
+温湿度同时为零的帧暂按可疑缺测处理，这会丢弃可能的真实双零组合。正常湿度下 0°C 仍有效。此保护无法判定其他畸形波形。待 #38 完成时序和超时修复、确认引脚及微秒时钟后再接入真实 HAL，当前没有启用传感器上板模式。

@@ -19,12 +19,25 @@ inc = ["-I" + str(fw / path) for path in ("app/panel_demo", "app/tasks", "board"
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / ("panel.exe" if os.name == "nt" else "panel")
     frames = Path(tmp) / "frames"
-    subprocess.run([os.environ.get("CC", "gcc"), "-std=c11", "-O2", "-pedantic",
-                    *(["-fsanitize=undefined", "-fsanitize-undefined-trap-on-error"]
-                      if "--ubsan" in sys.argv else []), "-Wall", "-Wextra", "-Werror", *inc, *(fw / s for s in sources),
-                    root / "tests/host/panel_test.c", "-lm", "-o", exe], check=True)
+    flags = [os.environ.get("CC", "gcc"), "-std=c11", "-O2", "-pedantic",
+             "-Wall", "-Wextra", "-Werror"]
+    if "--ubsan" in sys.argv:
+        flags.extend(["-fsanitize=undefined", "-fsanitize-undefined-trap-on-error"])
+    common = [*inc, *(fw / s for s in sources)]
+    subprocess.run([*flags, *common, root / "tests/host/panel_test.c",
+                    "-lm", "-o", exe], check=True)
     subprocess.run([exe, frames], check=True)
     data = frames.read_bytes()
+    if "--dht11" in sys.argv:
+        # Keep the unmerged driver isolated. Never install it into the SDK.
+        rev = "200b296a4fe92e20b6356526742677a85958e783"
+        for file in ("dht11.c", "dht11.h"):
+            (Path(tmp) / file).write_bytes(subprocess.check_output(
+                ["git", "show", rev + ":firmware/drivers/" + file], cwd=root))
+        subprocess.run([*flags, "-I" + tmp, *common,
+                        fw / "app/panel_demo/panel_dht11.c", Path(tmp) / "dht11.c",
+                        root / "tests/host/panel_dht11_test.c", "-lm", "-o", exe], check=True)
+        subprocess.run([exe], check=True)
 assert len(data) == 8 * 1024
 rows = bytearray()
 for pair in range(4):
