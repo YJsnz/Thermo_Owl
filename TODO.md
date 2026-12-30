@@ -69,6 +69,7 @@
 ## 05 · P1 标定与热场
 
 - [ ] 在 contracts/v1 定义标定包。分别验证照片平面映射和云台几何，记录原点、光心高度、限位、独立验证点与 cal_id。
+  - 标定包 schema、样例、服务端 validator 与契约校验已具备；`cal_id` 限制为 uint32 范围。照片平面映射、云台几何、独立验证点精度和实物机械间隙仍待实测。
 - [ ] 根据测量足迹和可达范围生成粗扫路径，在剩余时间内安排复测。
 - [ ] 实现 Point、Frame、有效掩码、质量加权插值、等温线与结露风险。空气温度和表面温度分开存储。
   - [x] ESP32 显示端完成 Marching Squares、固定色标和缺测遮罩的[主机验证](tests/host/tft_isotherms_test.c)。
@@ -78,7 +79,7 @@
 ## 06 · P1 局域网联调
 
 - [ ] 补齐 env、point、os、cmd、ack 契约及样例。配置设备级主题权限，禁用匿名控制和保留启动命令。
-  - env 环境消息契约、样例与校验已合入 main（[PR #12](https://github.com/YJsnz/Thermo_Owl/pull/12)）；point、os、cmd、ack、代理权限与启动命令保留待补。
+  - env 环境消息契约、样例与校验已合入 main（[PR #12](https://github.com/YJsnz/Thermo_Owl/pull/12)）；本次契约模块补齐 point、os、cmd、ack 的 schema、样例与校验，并按复审补充 STOP 幂等成功回执、坐标边界和共享语义校验；代理权限、启动命令保留和真实 MQTT 集成仍待完成。
 - [ ] 实现会话及有效期校验、命令去重、停止通知、回执、离线缓存与断线退避。
 - [ ] 建立 SQLite 迁移、单写队列、批事务和唯一键，保留复测次数和历次标定版本。
 - [ ] 实现 FastAPI 查询、WebSocket 推送、REST 游标回补和 Vue 环境、地图、诊断页面，接通照片标定与区域选择。

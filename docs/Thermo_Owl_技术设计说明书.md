@@ -479,18 +479,22 @@ flowchart TD
 
 ### 通信契约
 
-主题前缀 ts/v1/{device}。环境状态 env、测点 point、诊断 os、命令 cmd、回执 ack 分流。每条消息带 schema、device、boot_id、seq、t_mono_ms、kind。服务端增加接收时间及可选时钟偏移。无时钟同步时禁止跨设备直接比较毫秒时标。
+主题前缀 ts/v1/{device}。环境状态 env、测点 point、诊断 os、命令 cmd、回执 ack 分流。设备上行的 env、point、os、ack 使用公共信封 schema、device、boot_id、seq、t_mono_ms、kind；服务端下行的 cmd 使用命令信封 schema、device、boot_id、seq、kind，不携带 t_mono_ms。point 的 t_mono_ms 是消息产生时间，表面温度采样时间由 t_ms 表示。服务端增加接收时间及可选时钟偏移。无时钟同步时禁止跨设备直接比较毫秒时标。
 
 ```text
-cmd = {cmd_id, boot_id, ttl_ms, cal_id, action, roi_id, limit_ms}
+cmd 信封 = {schema, device, boot_id, seq, kind}
+cmd = {cmd_id, ttl_ms, action, cal_id, roi_id, limit_ms}
+ack 信封 = {schema, device, boot_id, seq, t_mono_ms, kind}
 ack = {cmd_id, state, reason, scan_id, last_point}
 ```
 
 启动命令不保留，服务端在设备在线且会话匹配时发送。过期检查使用同步时间或有时限的设备会话令牌。命令重复只返回原回执。收到停止立即通知控制线程。回执依次为接受、执行中、完成/取消/失败。QoS 1 仍须去重。
 
+cmd 的 start 必须携带 cal_id、roi_id、limit_ms；stop 中的这些字段即使出现也忽略，不得阻塞停止。设备已空闲时，stop 的幂等成功回执为 state=completed、reason=already_idle、不带 scan_id，不得虚构扫描号或报告 failed。point 的 x_mm/y_mm 在契约有限范围 -3000..3000 和 0<y<=6000 内；point 的 t_ms <= t_mono_ms、os 的时间顺序与等待时长、start 命令完成回执必须有 scan_id 等跨字段/跨消息关系由共享语义校验器检查，不由 JSON Schema 表达。
+
 ### 后端落库
 
-SQLite 采用单写队列和批事务。samples 唯一键为设备、启动号、序号。points 用设备、启动号、扫描号和点号。重复测量原始值另加 attempt。calibrations 按版本只追加，events 保存阈值与原因，traces 保存任务代次和时间。
+SQLite 采用单写队列和批事务。samples 唯一键为设备、启动号、序号。points 用设备、启动号、扫描号、点号和 attempt 作为唯一键，attempt 区分同一测点的多次读取。calibrations 按版本只追加，events 保存阈值与原因，traces 保存任务代次和时间。
 
 WebSocket 推最新状态，缺口经 REST 按游标回补。断线指数退避并加随机扰动，板端缓存满时汇报缺口。局域网消息代理配置设备级账号和主题权限，关闭匿名控制。
 
@@ -509,8 +513,10 @@ A 为单线程基线，B 为固定优先级多线程，C 在 B 上增加截止�
 使用相同版本、相同输入种子、相同显示更新请求和相同网络条件。每组先预热 30 s，再记录 5 min，至少重复 3 轮并轮换顺序。施加有上限的本地计算负载，禁止无限忙循环。长周期任务样本不足时延长试验。
 
 ```text
-trace = {task, instance, release, start, finish, due, wait, budget, reason}
+trace = {task, instance, release_ms, start_ms, finish_ms, due_ms, wait_ms, budget_ms, reason}
 ```
+
+该结构对应 os 消息的 `kind=task_trace`；本版只记录已开始并结束的实例，未执行或跳过的实例不产生 v1 trace，负载指数和队列汇总待 MonitorTask 数据格式确定后再加入。release_ms <= start_ms <= finish_ms、wait_ms == start_ms - release_ms、finish_ms <= t_mono_ms 由共享语义校验器检查。
 
 $$
 DMR=\frac{N_{miss}}{N_{released}},\quad J_k=|(start_k-start_{k-1})-P|

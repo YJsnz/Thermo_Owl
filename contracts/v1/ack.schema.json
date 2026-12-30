@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Thermo_Owl 命令回执 ack v1",
+  "description": "设备对一条命令的一次状态回执。cmd_id 关联原命令，state 表示该命令在设备上的生命周期状态；completed 且没有 scan_id 表示已空闲/重复停止的幂等成功回执，必须有 reason；命令动作相关的扫描号条件由跨消息语义校验器检查。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "device",
+    "boot_id",
+    "seq",
+    "t_mono_ms",
+    "kind",
+    "cmd_id",
+    "state"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ts/v1/ack",
+      "description": "消息契约标识和版本。"
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "发出回执的设备编号，必须与 MQTT 主题中的 {device} 相同。"
+    },
+    "boot_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "产生这条回执的设备启动会话。"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "description": "ack 消息在 (device, boot_id) 的 ack 消息流中从 0 递增的无符号 32 位序号。"
+    },
+    "t_mono_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "回执产生时的设备启动后单调毫秒数。"
+    },
+    "kind": {
+      "const": "scan",
+      "description": "当前回执对应的命令族为扫描控制。"
+    },
+    "cmd_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "被回执的原命令标识，与 cmd.cmd_id 相同。"
+    },
+    "state": {
+      "enum": [
+        "accepted",
+        "running",
+        "completed",
+        "canceled",
+        "failed"
+      ],
+      "description": "命令在设备上的生命周期状态：accepted、running、completed、canceled 或 failed。stop 在设备已空闲时用 completed 且不带 scan_id 表示幂等成功，不得虚构扫描号或报告 failed。"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "失败、取消或空闲成功原因代码/短字符串；failed、canceled，以及 completed 且没有 scan_id 时必须提供；空闲停止可用 already_idle。"
+    },
+    "scan_id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "description": "命令所创建或影响的扫描编号；running、canceled 时要求提供；completed 时可以省略（仅空闲/重复停止的幂等成功回执），不得为无活动扫描捏造编号。"
+    },
+    "last_point": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "description": "最近完成测点的 point_id，不是测点坐标或温度。"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "failed",
+              "canceled"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "running",
+              "canceled"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "scan_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "completed"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "scan_id"
+            ]
+          },
+          {
+            "required": [
+              "reason"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

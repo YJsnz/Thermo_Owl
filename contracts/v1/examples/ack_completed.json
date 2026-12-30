@@ -1,0 +1,12 @@
+{
+  "schema": "ts/v1/ack",
+  "device": "bearpi-01",
+  "boot_id": "boot-20261230-01",
+  "seq": 11,
+  "t_mono_ms": 124000,
+  "kind": "scan",
+  "cmd_id": "cmd-20261230-0001",
+  "state": "completed",
+  "scan_id": 7,
+  "last_point": 35
+}
