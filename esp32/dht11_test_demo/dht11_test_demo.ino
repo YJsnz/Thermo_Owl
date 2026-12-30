@@ -294,9 +294,13 @@ void loop() {
   }
   next_sample_ms = now + OWL_DHT11_SAMPLE_PERIOD_MS;
 
-  OwlSample ts, rs;
-  OwlDht11Reading raw;
+  OwlSample ts = {};
+  OwlSample rs = {};
+  OwlDht11Reading raw = {};
   OwlDht11Status st = OwlDht11Read(&dht, now, &ts, &rs, &raw);
+  if (st == OWL_DHT11_NOT_READY) {
+    return;
+  }
 
   bool usable = OwlSampleUsable(&ts);
   float dew_c = usable ? compute_dew_point_c(ts.value / 100.0f, (float)rs.value) : 0.0f;

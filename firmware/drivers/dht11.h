@@ -70,8 +70,10 @@ OwlDht11Status OwlDht11DecodeFrame(const uint8_t raw[5], OwlDht11Reading *out);
 
 /*
  * Performs one bounded DHT11 transaction when min_interval_ms has elapsed.
- * Always fills temp_out/rh_out (when non-NULL) with explicit quality flags;
- * on any failure, OWL_INVALID | <reason> is set so callers never fake 0 C.
+ * - OWL_DHT11_NOT_READY: no new event (seq/stats/outputs untouched); callers
+ *   MUST check status before reading outputs or recording history.
+ * - All other failures (including NULL dev / invalid HAL): temp_out, rh_out,
+ *   and raw_out (when non-NULL) are explicitly initialized with OWL_INVALID.
  */
 OwlDht11Status OwlDht11Read(OwlDht11 *dev,
                             uint32_t t_mono_ms,

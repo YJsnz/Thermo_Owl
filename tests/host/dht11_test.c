@@ -199,6 +199,56 @@ static void test_waveform_wrap_and_errors(void)
     fake.now_step = 10u;
     assert(OwlDht11Read(&dev, 0x00003000u, &ts, &rs, &reading) == OWL_DHT11_TIMEOUT);
     assert((ts.flags & (OWL_INVALID | OWL_TIMEOUT)) == (OWL_INVALID | OWL_TIMEOUT));
+
+    /* 7. Malformed short pulses (2 us resp + 2 us low / 10 us high bits) must NOT yield valid 0 C / 0 %RH */
+    fake.count = 0u;
+    fake.idx = 0u;
+    fake.now = 10000u;
+    fake.now_step = 1u;
+    fake.current_level = 1;
+    fake.force_io_err = 0;
+    uint32_t cur = 10000u + 20000u;
+    push_edge(&fake, 0, 5u, &cur);
+    push_edge(&fake, 1, 2u, &cur);
+    push_edge(&fake, 0, 2u, &cur);
+    for (unsigned i = 0; i < 40u; ++i) {
+        push_edge(&fake, 1, 2u, &cur);
+        push_edge(&fake, 0, 10u, &cur);
+    }
+    push_edge(&fake, 1, 5u, &cur);
+    assert(OwlDht11Read(&dev, 0x00005000u, &ts, &rs, &reading) == OWL_DHT11_BAD_DATA);
+    assert(!OwlSampleUsable(&ts) && !OwlSampleUsable(&rs));
+    assert((ts.flags & (OWL_INVALID | OWL_IO_ERROR)) == (OWL_INVALID | OWL_IO_ERROR));
+
+    /* 8. High pulse in deadband (47 us) must be rejected */
+    uint32_t deadband[40];
+    for (unsigned i = 0; i < 40u; ++i) {
+        deadband[i] = 26u;
+    }
+    deadband[7] = 47u;
+    uint8_t dummy_raw[5];
+    assert(OwlDht11DecodePulses(deadband, dummy_raw) == OWL_DHT11_BAD_DATA);
+
+    /* 9. Late edge match after timeout (single read_pin costs 1000 us > 60 us timeout) must timeout */
+    fake.count = 0u;
+    fake.idx = 0u;
+    fake.current_level = 1;
+    fake.now = 0u;
+    fake.now_step = 1000u;
+    assert(OwlDht11Read(&dev, 0x00007000u, &ts, &rs, &reading) == OWL_DHT11_TIMEOUT);
+    assert(!OwlSampleUsable(&ts) && (ts.flags & OWL_TIMEOUT) != 0u);
+
+    /* 10. NULL dev and invalid HAL overwrite stale outputs with OWL_INVALID | OWL_IO_ERROR */
+    ts.flags = 0u;
+    ts.value = 2200;
+    rs.flags = 0u;
+    rs.value = 45;
+    reading.flags = 0u;
+    assert(OwlDht11Read(NULL, 0x00008000u, &ts, &rs, &reading) == OWL_DHT11_IO_ERROR);
+    assert(!OwlSampleUsable(&ts) && !OwlSampleUsable(&rs));
+    assert(ts.flags == (OWL_INVALID | OWL_IO_ERROR) && ts.value == 0);
+    assert(rs.flags == (OWL_INVALID | OWL_IO_ERROR) && rs.value == 0);
+    assert(reading.flags == (OWL_INVALID | OWL_IO_ERROR));
 }
 
 int main(void)
