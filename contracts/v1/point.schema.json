@@ -88,12 +88,15 @@
     },
     "x_mm": {
       "type": "number",
-      "description": "该测点在当前标定地面坐标系中的 X 坐标，单位 mm。"
+      "minimum": -3000,
+      "maximum": 3000,
+      "description": "该测点在当前标定地面坐标系中的 X 坐标，单位 mm；契约范围为 -3000..3000，实际有效范围还受当前标定几何约束。"
     },
     "y_mm": {
       "type": "number",
       "exclusiveMinimum": 0,
-      "description": "该测点在当前标定地面坐标系中的 Y 坐标，单位 mm。"
+      "maximum": 6000,
+      "description": "该测点在当前标定地面坐标系中的 Y 坐标，单位 mm；契约范围为 0 < y <= 6000，实际有效范围还受当前标定几何约束。"
     },
     "t_ms": {
       "type": "integer",

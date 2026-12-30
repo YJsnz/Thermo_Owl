@@ -27,10 +27,13 @@
 python -m pip install -r tests/host/requirements.txt
 python -B tests/host/contracts_v1_test.py
 python -B tests/host/contracts_v1_messages_test.py
+python -B tests/host/contracts_v1_semantics_test.py
 python -B tests/host/calibration_contract_test.py
 ```
 
 需要 Python 3.9 及以上；依赖版本见 [requirements.txt](requirements.txt)。
+
+`contracts_v1_messages_test.py` 校验四类消息 schema 与条件；`contracts_v1_semantics_test.py` 校验 JSON Schema 无法表达的 point/os 跨字段关系和 ack/命令关联。接入层必须同时执行 schema 与共享语义检查。
 
 [开发清单](../../TODO.md)
 

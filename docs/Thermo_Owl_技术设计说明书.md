@@ -490,6 +490,8 @@ ack = {cmd_id, state, reason, scan_id, last_point}
 
 启动命令不保留，服务端在设备在线且会话匹配时发送。过期检查使用同步时间或有时限的设备会话令牌。命令重复只返回原回执。收到停止立即通知控制线程。回执依次为接受、执行中、完成/取消/失败。QoS 1 仍须去重。
 
+cmd 的 start 必须携带 cal_id、roi_id、limit_ms；stop 中的这些字段即使出现也忽略，不得阻塞停止。设备已空闲时，stop 的幂等成功回执为 state=completed、reason=already_idle、不带 scan_id，不得虚构扫描号或报告 failed。point 的 x_mm/y_mm 在契约有限范围 -3000..3000 和 0<y<=6000 内；point 的 t_ms <= t_mono_ms、os 的时间顺序与等待时长、start 命令完成回执必须有 scan_id 等跨字段/跨消息关系由共享语义校验器检查，不由 JSON Schema 表达。
+
 ### 后端落库
 
 SQLite 采用单写队列和批事务。samples 唯一键为设备、启动号、序号。points 用设备、启动号、扫描号、点号和 attempt 作为唯一键，attempt 区分同一测点的多次读取。calibrations 按版本只追加，events 保存阈值与原因，traces 保存任务代次和时间。
@@ -514,7 +516,7 @@ A 为单线程基线，B 为固定优先级多线程，C 在 B 上增加截止�
 trace = {task, instance, release_ms, start_ms, finish_ms, due_ms, wait_ms, budget_ms, reason}
 ```
 
-该结构对应 os 消息的 `kind=task_trace`；本版只上报单个任务实例的执行 trace，负载指数和队列汇总待 MonitorTask 数据格式确定后再加入。
+该结构对应 os 消息的 `kind=task_trace`；本版只记录已开始并结束的实例，未执行或跳过的实例不产生 v1 trace，负载指数和队列汇总待 MonitorTask 数据格式确定后再加入。release_ms <= start_ms <= finish_ms、wait_ms == start_ms - release_ms、finish_ms <= t_mono_ms 由共享语义校验器检查。
 
 $$
 DMR=\frac{N_{miss}}{N_{released}},\quad J_k=|(start_k-start_{k-1})-P|

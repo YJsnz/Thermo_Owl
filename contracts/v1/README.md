@@ -76,14 +76,15 @@
 | `point_id` | 该轮扫描中的测点编号，0～4294967295 |
 | `attempt` | 该测点的测量尝试序号，0～2 |
 | `cal_id` | 扫描采用的标定版本，1～4294967295 |
-| `x_mm`、`y_mm` | 测点在当前标定地面坐标系中的坐标，单位 mm；`y_mm` 必须大于 0 |
+| `x_mm`、`y_mm` | 测点在当前标定地面坐标系中的坐标，单位 mm；契约值为有限数，`x_mm` 在 -3000～3000，`0 < y_mm <= 6000` |
 | `t_ms` | 该测点表面温度采样时的设备启动后单调毫秒数 |
 | `T_centi` | 表面温度，单位为 0.01°C；int16 存储边界为 -32768～32767，不是传感器量程承诺 |
 | `flags` | 读数质量位，定义和 env 相同 |
 
-- `x_mm`、`y_mm` 是点的坐标，不是区域边界长度；实际可扫描范围由当前标定几何约束。
+- `x_mm`、`y_mm` 是点的坐标，不是区域边界长度；schema 的范围是契约的有限存储边界，实际可扫描范围还要按当前标定几何约束。
+- 坐标必须是有限数值；schema 范围拒绝超出 `x_mm ∈ [-3000, 3000]`、`0 < y_mm <= 6000` 的值，非有限数值（尤其 Python JSON 解码器可能产生的 NaN/inf）还要由共享语义校验再次检查。
 - `T_centi` 是地面表面温度，不是 env 中的空气温度。`T_centi=0` 且 `flags=0` 是合法的 0°C。
-- `t_ms` 是表面温度采样时刻，`t_mono_ms` 是消息产生时刻；正常情况下 `t_ms` 不晚于 `t_mono_ms`。
+- `t_ms` 是表面温度采样时刻，`t_mono_ms` 是消息产生时刻；`t_ms` 不得晚于 `t_mono_ms`。该跨字段关系不在 JSON Schema 中表达，必须由共享语义校验检查。
 - INVALID（`flags=1` 或 `3`）时 `T_centi` 必须为 0，仅作占位。
 - 服务端测点唯一键为 `(device, boot_id, scan_id, point_id, attempt)`，以保留同一测点的多次读取。
 
@@ -99,7 +100,7 @@
 
 主题：`ts/v1/{device}/os`
 
-本版一条 os 消息表示某个任务的一次执行实例的 trace。任务使用 `task` 名称和 `instance` 实例号标识；`release_ms`、`start_ms`、`finish_ms`、`due_ms` 是启动后单调时间轴上的绝对时刻，`wait_ms` 和 `budget_ms` 是时长/额度：
+本版一条 os 消息只表示一个**已开始并结束**的任务实例的 trace；未执行或跳过的实例不在 v1 的 `task_trace` 中。任务使用 `task` 名称和 `instance` 实例号标识；`release_ms`、`start_ms`、`finish_ms`、`due_ms` 是启动后单调时间轴上的绝对时刻，`wait_ms` 和 `budget_ms` 是时长/额度：
 
 | 字段 | 含义 |
 |---|---|
@@ -111,9 +112,9 @@
 | `due_ms` | 截止时刻 |
 | `wait_ms` | 从释放到开始的等待时长 |
 | `budget_ms` | 分给该实例的预算额度，不是实际耗时 |
-| `reason` | 完成、超时、跳过或取消的原因代码/短字符串 |
+| `reason` | 该已执行实例结束、超时或取消的原因代码/短字符串 |
 
-本版 os 只定义 `task_trace`，不包含负载指数、队列深度等汇总；这些字段需等 MonitorTask 的实际上报格式确定后再以新的 `kind` 或新版本加入。
+`release_ms <= start_ms <= finish_ms`、`wait_ms == start_ms - release_ms` 和 `finish_ms <= t_mono_ms` 是共享语义校验的一部分，不由 JSON Schema 表达。`finish_ms > due_ms` 表示超期，是合法诊断结果；`budget_ms` 是预算额度，不是实际耗时，不能假设实际运行时间不超过它。本版 os 只定义 `task_trace`，不包含负载指数、队列深度等汇总；这些字段需等 MonitorTask 的实际上报格式确定后再以新的 `kind` 或新版本加入。
 
 定义：[os.schema.json](os.schema.json)
 
@@ -130,11 +131,11 @@
 | `cmd_id` | 命令标识，1～64 个字符；同一命令重发时保持不变 |
 | `ttl_ms` | 命令有效期，1～600000 ms；不是扫描时长上限 |
 | `action` | `start` 或 `stop` |
-| `cal_id` | `start` 时要求的标定版本，1～4294967295；`stop` 不依赖它 |
-| `roi_id` | `start` 时要求的区域标识，1～64 个字符 |
-| `limit_ms` | `start` 时要求的扫描时间上限，1～3600000 ms |
+| `cal_id` | `start` 时要求的标定版本，1～4294967295；`stop` 中忽略 |
+| `roi_id` | `start` 时要求的区域标识，1～64 个字符；`stop` 中忽略 |
+| `limit_ms` | `start` 时要求的扫描时间上限，1～3600000 ms；`stop` 中忽略 |
 
-- `start` 必须携带 `cal_id`、`roi_id`、`limit_ms`；`stop` 不要求这些字段，且不得因这些字段缺失或过期而拒绝停止。
+- `start` 必须携带 `cal_id`、`roi_id`、`limit_ms`；`stop` 中的这三个字段即使携带也一律忽略，不参与类型、范围、标定或限位判断，缺失或非法值都不得阻塞停止。
 - `cmd_id` 在同一目标设备启动会话内唯一，用于去重和回执关联；重复命令只能返回原回执。启动命令不缓存、不重放。
 - `roi_id` 只是区域编号，本消息不携带区域坐标或面积；区域几何从哪里读取由后续区域联调确定。
 - 当前命令族 `kind` 固定为 `scan`；动作只有 `start`、`stop`。
@@ -156,12 +157,14 @@
 |---|---|
 | `cmd_id` | 被回执的原命令标识 |
 | `state` | `accepted`、`running`、`completed`、`canceled` 或 `failed` |
-| `reason` | 失败或取消原因；`failed`、`canceled` 时必须提供 |
-| `scan_id` | 命令创建或影响的扫描编号；`running`、`completed`、`canceled` 时必须提供 |
+| `reason` | 失败、取消或空闲成功原因；`failed`、`canceled` 以及 `completed` 且没有 `scan_id` 时必须提供 |
+| `scan_id` | 命令创建或影响的扫描编号；`running`、`canceled` 时必须提供；`completed` 可以省略（空闲/重复停止的幂等成功回执） |
 | `last_point` | 最近完成测点的 `point_id`，不是坐标或温度 |
 
 - 状态只能按接受→运行→完成/取消/失败推进；迟到的旧状态不得回退。
 - 回执的 `device`、`boot_id` 必须与命令的目标设备和目标启动会话匹配。
+- 对已空闲、从未启动扫描的设备，合法的 `stop` 回执是 `state=completed`、`reason=already_idle`、不带 `scan_id`；不得虚构扫描号，也不得把它报告为 `failed`。重复的停止命令遵循同一幂等成功语义。
+- `start` 命令的 `completed` 回执必须带 `scan_id`，`running` 回执也必须带扫描号；schema 不能识别原命令动作，这项跨消息条件由 `validate_ack_against_command` 检查。活动扫描被停止时，`canceled` 仍携带原 `scan_id` 和 `reason`。
 - `last_point` 可选，仅用于关联最近完成测点；测点数据仍以 point 消息为准。
 
 定义：[ack.schema.json](ack.schema.json)
@@ -173,6 +176,7 @@
 - [已完成](examples/ack_completed.json)
 - [已失败](examples/ack_failed.json)
 - [已取消](examples/ack_canceled.json)
+- [停止空闲成功](examples/ack_stop_completed_idle.json)
 
 ## 标定包
 
@@ -193,6 +197,16 @@
 
 JSON Schema 校验通过只说明结构和字段范围符合契约，不代表照片平面映射、云台几何、独立验证点精度或实物间隙验收通过。
 
+## 共享语义校验
+
+JSON Schema 2020-12 只表达字段类型、范围和条件必填。以下关系必须由 [semantic.py](semantic.py) 在 schema 校验之后检查，不能视为 schema 已覆盖：
+
+- point：`x_mm`、`y_mm` 为有限数值；`t_ms <= t_mono_ms`；
+- os：`release_ms <= start_ms <= finish_ms`、`wait_ms == start_ms - release_ms`、`finish_ms <= t_mono_ms`；未执行或跳过的实例不产生 v1 `task_trace`；
+- ack 与原 cmd：`cmd_id`、`device`、`boot_id`、`kind` 一致；`start` 命令的 `running`/`completed` 回执必须有 `scan_id`；`stop` 在空闲时的 `completed` 回执必须使用 `reason=already_idle` 且不得虚构扫描号。
+
+可执行入口为 `validate_point_semantics(message)`、`validate_os_semantics(message)` 和 `validate_ack_against_command(command, ack)`；`validate_message_semantics(message)` 用于不需要原命令上下文的 point/os 分发。板端和接入层必须实现等效检查。回归见 [contracts_v1_semantics_test.py](../../tests/host/contracts_v1_semantics_test.py)。
+
 ## 校验
 
 在仓库根目录执行：
@@ -201,6 +215,7 @@ JSON Schema 校验通过只说明结构和字段范围符合契约，不代表�
 python -m pip install -r tests/host/requirements.txt
 python -B tests/host/contracts_v1_test.py
 python -B tests/host/contracts_v1_messages_test.py
+python -B tests/host/contracts_v1_semantics_test.py
 python -B tests/host/calibration_contract_test.py
 ```
 

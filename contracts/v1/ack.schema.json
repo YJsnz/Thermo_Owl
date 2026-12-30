@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Thermo_Owl 命令回执 ack v1",
-  "description": "设备对一条命令的一次状态回执。cmd_id 关联原命令，state 表示该命令在设备上的生命周期状态，scan_id 和 last_point 用于关联扫描进度。",
+  "description": "设备对一条命令的一次状态回执。cmd_id 关联原命令，state 表示该命令在设备上的生命周期状态；completed 且没有 scan_id 表示已空闲/重复停止的幂等成功回执，必须有 reason；命令动作相关的扫描号条件由跨消息语义校验器检查。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -73,19 +73,19 @@
         "canceled",
         "failed"
       ],
-      "description": "命令在设备上的生命周期状态：accepted、running、completed、canceled 或 failed。"
+      "description": "命令在设备上的生命周期状态：accepted、running、completed、canceled 或 failed。stop 在设备已空闲时用 completed 且不带 scan_id 表示幂等成功，不得虚构扫描号或报告 failed。"
     },
     "reason": {
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "description": "失败或取消原因代码/短字符串；failed 与 canceled 时必须提供。"
+      "description": "失败、取消或空闲成功原因代码/短字符串；failed、canceled，以及 completed 且没有 scan_id 时必须提供；空闲停止可用 already_idle。"
     },
     "scan_id": {
       "type": "integer",
       "minimum": 1,
       "maximum": 4294967295,
-      "description": "命令所创建或影响的扫描编号；running、completed、canceled 时要求提供。"
+      "description": "命令所创建或影响的扫描编号；running、canceled 时要求提供；completed 时可以省略（仅空闲/重复停止的幂等成功回执），不得为无活动扫描捏造编号。"
     },
     "last_point": {
       "type": "integer",
@@ -121,7 +121,6 @@
           "state": {
             "enum": [
               "running",
-              "completed",
               "canceled"
             ]
           }
@@ -133,6 +132,32 @@
       "then": {
         "required": [
           "scan_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "completed"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "scan_id"
+            ]
+          },
+          {
+            "required": [
+              "reason"
+            ]
+          }
         ]
       }
     }

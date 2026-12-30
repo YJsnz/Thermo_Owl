@@ -229,12 +229,18 @@ def main() -> int:
             message(point, cal_id=value),
         )
 
-    for value in (-300.5, 0, 300.0):
+    for value in (-3000, -300.5, 0, 300.0, 3000):
         valid(f"point x_mm {value}", "point", message(point, x_mm=value))
-    for value in (0.1, 1500.0):
+    for value in (-3001, 3001, float("inf"), float("-inf")):
+        invalid(
+            f"point x_mm invalid {value}",
+            "point",
+            message(point, x_mm=value),
+        )
+    for value in (0.1, 1500.0, 6000.0):
         valid(f"point y_mm {value}", "point", message(point, y_mm=value))
     invalid("point x_mm string", "point", message(point, x_mm="300"))
-    for value in (0, -1):
+    for value in (0, -1, 6001.0, float("inf")):
         invalid(
             f"point y_mm invalid {value}",
             "point",
@@ -341,6 +347,21 @@ def main() -> int:
     cmd_start = bases["cmd"]
     cmd_stop = load_json(EXAMPLE_DIR / "cmd_scan_stop.json")
     valid("cmd stop example", "cmd", cmd_stop)
+    valid(
+        "cmd stop ignores out-of-range cal_id",
+        "cmd",
+        message(cmd_stop, cal_id=0),
+    )
+    valid(
+        "cmd stop ignores non-string roi_id",
+        "cmd",
+        message(cmd_stop, roi_id=123),
+    )
+    valid(
+        "cmd stop ignores non-integer limit_ms",
+        "cmd",
+        message(cmd_stop, limit_ms="ignored"),
+    )
     for field in ("cal_id", "roi_id", "limit_ms"):
         value = copy.deepcopy(cmd_start)
         value.pop(field)
@@ -423,10 +444,16 @@ def main() -> int:
         message(canceled, scan_id=7),
     )
 
-    for state in ("running", "completed"):
-        value = message(ack_accepted, state=state)
-        value.pop("scan_id")
-        invalid(f"ack {state} without scan_id", "ack", value)
+    running_without_scan = message(ack_accepted, state="running")
+    running_without_scan.pop("scan_id")
+    invalid("ack running without scan_id", "ack", running_without_scan)
+
+    completed_without_scan = message(ack_accepted, state="completed")
+    completed_without_scan.pop("scan_id")
+    invalid("ack completed without scan_id or reason", "ack", completed_without_scan)
+    completed_idle = message(ack_accepted, state="completed", reason="already_idle")
+    completed_idle.pop("scan_id")
+    valid("ack completed idle with reason and no scan_id", "ack", completed_idle)
 
     accepted_without_scan = copy.deepcopy(ack_accepted)
     accepted_without_scan.pop("scan_id")

@@ -79,7 +79,7 @@
 ## 06 · P1 局域网联调
 
 - [ ] 补齐 env、point、os、cmd、ack 契约及样例。配置设备级主题权限，禁用匿名控制和保留启动命令。
-  - env 环境消息契约、样例与校验已合入 main（[PR #12](https://github.com/YJsnz/Thermo_Owl/pull/12)）；本次契约模块补齐 point、os、cmd、ack 的 schema、样例与校验；代理权限、启动命令保留和真实 MQTT 集成仍待完成。
+  - env 环境消息契约、样例与校验已合入 main（[PR #12](https://github.com/YJsnz/Thermo_Owl/pull/12)）；本次契约模块补齐 point、os、cmd、ack 的 schema、样例与校验，并按复审补充 STOP 幂等成功回执、坐标边界和共享语义校验；代理权限、启动命令保留和真实 MQTT 集成仍待完成。
 - [ ] 实现会话及有效期校验、命令去重、停止通知、回执、离线缓存与断线退避。
 - [ ] 建立 SQLite 迁移、单写队列、批事务和唯一键，保留复测次数和历次标定版本。
 - [ ] 实现 FastAPI 查询、WebSocket 推送、REST 游标回补和 Vue 环境、地图、诊断页面，接通照片标定与区域选择。

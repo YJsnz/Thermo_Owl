@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Thermo_Owl 调度诊断 os v1",
-  "description": "一个任务的一次执行实例的调度 trace 记录。release_ms、start_ms、finish_ms、due_ms 是启动后单调时间轴上的绝对时刻；wait_ms 和 budget_ms 是时长/额度。",
+  "description": "一个已开始并结束的任务实例的调度 trace 记录；未执行或跳过的实例不在 v1 task_trace 中。release_ms、start_ms、finish_ms、due_ms 是启动后单调时间轴上的绝对时刻；wait_ms 和 budget_ms 是时长/额度。时间顺序、等待时长和消息时标关系由共享语义校验器检查，不由本 schema 表达。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -118,7 +118,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "description": "该实例完成、超时、跳过或取消的原因代码或短字符串。"
+      "description": "该已执行实例结束、超时或取消的原因代码或短字符串。"
     }
   }
 }
