@@ -173,11 +173,10 @@ class GimbalSerialBridge:
         while not self._stop_evt.wait(1.5):
             with self._lock:
                 if self._connected and not self._mock and self._ser is not None:
-                    if self.state["armed"] or self.state["pwm"] or self.state["mode"] != "IDLE":
-                        try:
-                            self._ser.write(b"PING\n")
-                        except Exception:
-                            pass
+                    try:
+                        self._ser.write(b"PING\n")
+                    except Exception:
+                        pass
 
     def _rx_loop(self) -> None:
         buf = b""
@@ -216,7 +215,7 @@ class GimbalSerialBridge:
             self.state["armed"] = False
             self.state["pwm"] = False
             return
-        if line.startswith("OK STOP") or line.startswith("EVENT LOCAL_BTN_STOP") or line.startswith("FAULT "):
+        if line.startswith("OK STOP") or line.startswith("EVENT LOCAL_BTN_STOP") or line.startswith("FAULT ") or "requires ARM" in line or line.startswith("ERR STOPPED"):
             self.state["mode"] = "IDLE"
             self.state["armed"] = False
             self.state["pwm"] = False
@@ -324,21 +323,36 @@ class GimbalSerialBridge:
         return "ERR UNKNOWN"
 
     def init_and_arm(self) -> dict[str, Any]:
+        if not self._mock:
+            with self._lock:
+                self.state["calibrated"] = False
+                self.state["armed"] = False
         self.send_raw("CAL_DEFAULT VERIFIED")
         if not self._mock:
-            time.sleep(0.25)
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if self.state["calibrated"]:
+                        break
+                time.sleep(0.05)
         sid = self._next_session()
         self.send_raw(f"ARM {sid}")
+        if not self._mock:
+            deadline = time.monotonic() + 0.8
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if self.state["armed"]:
+                        break
+                time.sleep(0.05)
         return self.get_status()
 
     def goto(self, pan_deg: float, tilt_deg: float) -> dict[str, Any]:
         p = max(-75.0, min(70.0, float(pan_deg)))
         t = max(-130.0, min(30.0, float(tilt_deg)))
         self.send_raw(f"GOTO {p:.1f} {t:.1f}")
-        with self._lock:
-            self.state["pan_deg"] = round(p, 1)
-            self.state["tilt_deg"] = round(t, 1)
-            return dict(self.state)
+        if not self._mock:
+            time.sleep(0.12)
+        return self.get_status()
 
     def jog(self, dpan_deg: float, dtilt_deg: float) -> dict[str, Any]:
         with self._lock:
@@ -348,10 +362,9 @@ class GimbalSerialBridge:
 
     def home(self) -> dict[str, Any]:
         self.send_raw("HOME")
-        with self._lock:
-            self.state["pan_deg"] = 0.0
-            self.state["tilt_deg"] = 0.0
-            return dict(self.state)
+        if not self._mock:
+            time.sleep(0.12)
+        return self.get_status()
 
     def apply_geometry(self, geom: dict[str, Any], rows: int = 6, cols: int = 6) -> dict[str, Any]:
         h_cm = float(geom["height_mm"]) / 10.0
