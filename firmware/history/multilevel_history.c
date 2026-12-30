@@ -58,38 +58,6 @@ static void bucket_add_sample(OwlM4SummaryBucket *bucket, OwlTemperatureSample s
     }
 }
 
-static void bucket_merge_child(OwlM4SummaryBucket *parent, const OwlM4SummaryBucket *child)
-{
-    if (child->has_gap) {
-        parent->has_gap = 1u;
-    }
-    uint32_t total_samples = (uint32_t)parent->sample_count + (uint32_t)child->sample_count;
-    parent->sample_count = (total_samples > 0xFFFFu) ? 0xFFFFu : (uint16_t)total_samples;
-
-    uint32_t total_valid = (uint32_t)parent->valid_count + (uint32_t)child->valid_count;
-    parent->valid_count = (total_valid > 0xFFFFu) ? 0xFFFFu : (uint16_t)total_valid;
-
-    if (!child->has_value) {
-        parent->has_gap = 1u;
-        return;
-    }
-    if (!parent->has_value) {
-        parent->first = child->first;
-        parent->last = child->last;
-        parent->minimum = child->minimum;
-        parent->maximum = child->maximum;
-        parent->has_value = 1u;
-        return;
-    }
-    parent->last = child->last;
-    if (child->minimum.centi_celsius < parent->minimum.centi_celsius) {
-        parent->minimum = child->minimum;
-    }
-    if (child->maximum.centi_celsius > parent->maximum.centi_celsius) {
-        parent->maximum = child->maximum;
-    }
-}
-
 static void push_gap_range(OwlHistoryRing *ring, uint32_t start_index, uint32_t end_index)
 {
     if (end_index <= start_index) {
@@ -108,61 +76,44 @@ static void push_gap_range(OwlHistoryRing *ring, uint32_t start_index, uint32_t 
     }
 }
 
-static void level_push_child_bucket(OwlMultiHistory *history,
-                                    unsigned int lvl,
-                                    const OwlM4SummaryBucket *child)
+static void level_push_sample(OwlHistoryRing *ring,
+                              OwlTemperatureSample sample,
+                              int has_prev,
+                              uint32_t prev_s)
 {
-    if (lvl >= OWL_MULTI_HISTORY_LEVELS) {
-        return;
-    }
-    OwlHistoryRing *ring = &history->levels[lvl];
-    uint32_t idx = child->bucket_start_s / ring->span_s;
+    uint32_t idx = sample.seconds / ring->span_s;
 
     if (!ring->has_active) {
         bucket_init(&ring->active, idx, ring->span_s);
         ring->active_index = idx;
         ring->has_active = 1u;
-    } else if (idx > ring->active_index) {
-        /* If child bucket is incomplete relative to expected span, mark gap. */
-        uint32_t expected_children = ring->span_s / kLevelSpans[lvl - 1u];
-        uint32_t prev_end_s = ring->active.bucket_start_s + ring->span_s;
-        if (ring->active.sample_count == 0u ||
-            (ring->active.has_value && (ring->active.last.seconds + kLevelSpans[lvl - 1u] < prev_end_s))) {
+        if ((sample.seconds - ring->active.bucket_start_s) >= OWL_HIST_SPAN_L0_S) {
             ring->active.has_gap = 1u;
         }
-        (void)expected_children;
-        OwlM4SummaryBucket finalized = ring->active;
-        ring_push_finalized(ring, &finalized);
-        level_push_child_bucket(history, lvl + 1u, &finalized);
-
+    } else if (idx > ring->active_index) {
+        uint32_t bucket_end_s = (UINT32_MAX - ring->active.bucket_start_s < ring->span_s)
+                                    ? UINT32_MAX
+                                    : (ring->active.bucket_start_s + ring->span_s);
+        if (!ring->active.has_value || (bucket_end_s - ring->active_last_s) > OWL_HIST_SPAN_L0_S) {
+            ring->active.has_gap = 1u;
+        }
+        ring_push_finalized(ring, &ring->active);
         if (idx > ring->active_index + 1u) {
-            uint32_t gap_count = idx - (ring->active_index + 1u);
-            uint32_t first_gap = ring->active_index + 1u;
-            if (gap_count > OWL_MULTI_HISTORY_CAPACITY) {
-                first_gap = idx - OWL_MULTI_HISTORY_CAPACITY;
-            }
-            for (uint32_t g = first_gap; g < idx; ++g) {
-                OwlM4SummaryBucket gap_bucket;
-                bucket_init(&gap_bucket, g, ring->span_s);
-                gap_bucket.has_gap = 1u;
-                ring_push_finalized(ring, &gap_bucket);
-                level_push_child_bucket(history, lvl + 1u, &gap_bucket);
-            }
+            push_gap_range(ring, ring->active_index + 1u, idx);
         }
 
         bucket_init(&ring->active, idx, ring->span_s);
         ring->active_index = idx;
-    }
-
-    /* Detect skipped sub-slot within this parent bucket. */
-    uint32_t child_offset_s = child->bucket_start_s - ring->active.bucket_start_s;
-    uint32_t child_span_s = child->span_s;
-    if (ring->active.sample_count == 0u && !ring->active.has_gap && child_offset_s > 0u) {
+        if ((sample.seconds - ring->active.bucket_start_s) >= OWL_HIST_SPAN_L0_S ||
+            (has_prev && (sample.seconds - prev_s) > OWL_HIST_SPAN_L0_S)) {
+            ring->active.has_gap = 1u;
+        }
+    } else if (has_prev && (sample.seconds - prev_s) > OWL_HIST_SPAN_L0_S) {
         ring->active.has_gap = 1u;
     }
-    (void)child_span_s;
 
-    bucket_merge_child(&ring->active, child);
+    bucket_add_sample(&ring->active, sample);
+    ring->active_last_s = sample.seconds;
 }
 
 void OwlMultiHistoryInit(OwlMultiHistory *history)
@@ -191,41 +142,12 @@ OwlMultiHistoryStatus OwlMultiHistoryPush(OwlMultiHistory *history,
         }
     }
 
-    OwlHistoryRing *l0 = &history->levels[OWL_HIST_L0];
-    uint32_t l0_idx = sample.seconds / l0->span_s;
-
-    if (!l0->has_active) {
-        bucket_init(&l0->active, l0_idx, l0->span_s);
-        l0->active_index = l0_idx;
-        l0->has_active = 1u;
-        if (sample.seconds % l0->span_s != 0u) {
-            l0->active.has_gap = 1u;
-        }
-    } else if (l0_idx > l0->active_index) {
-        OwlM4SummaryBucket finalized = l0->active;
-        ring_push_finalized(l0, &finalized);
-        level_push_child_bucket(history, OWL_HIST_L1, &finalized);
-
-        if (l0_idx > l0->active_index + 1u) {
-            uint32_t first_gap = l0->active_index + 1u;
-            uint32_t gap_count = l0_idx - first_gap;
-            if (gap_count > OWL_MULTI_HISTORY_CAPACITY) {
-                first_gap = l0_idx - OWL_MULTI_HISTORY_CAPACITY;
-            }
-            push_gap_range(l0, l0->active_index + 1u, l0_idx);
-            for (uint32_t g = first_gap; g < l0_idx; ++g) {
-                OwlM4SummaryBucket gap_bucket;
-                bucket_init(&gap_bucket, g, l0->span_s);
-                gap_bucket.has_gap = 1u;
-                level_push_child_bucket(history, OWL_HIST_L1, &gap_bucket);
-            }
-        }
-
-        bucket_init(&l0->active, l0_idx, l0->span_s);
-        l0->active_index = l0_idx;
+    int has_prev = history->has_last ? 1 : 0;
+    uint32_t prev_s = history->last_seconds;
+    for (unsigned int lvl = 0u; lvl < OWL_MULTI_HISTORY_LEVELS; ++lvl) {
+        level_push_sample(&history->levels[lvl], sample, has_prev, prev_s);
     }
 
-    bucket_add_sample(&l0->active, sample);
     history->last_seconds = sample.seconds;
     history->has_last = 1u;
     return OWL_MULTI_HIST_OK;

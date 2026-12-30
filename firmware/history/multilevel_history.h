@@ -45,6 +45,10 @@ typedef struct {
     uint16_t sample_count;
 } OwlM4SummaryBucket;
 
+/*
+ * Each level holds up to OWL_MULTI_HISTORY_CAPACITY (120) finalized buckets
+ * plus 1 currently active bucket (up to 121 buckets visible via Count/At/QueryWindow).
+ */
 typedef struct {
     OwlM4SummaryBucket ring[OWL_MULTI_HISTORY_CAPACITY];
     uint16_t head;
@@ -52,9 +56,14 @@ typedef struct {
     OwlM4SummaryBucket active;
     uint8_t has_active;
     uint32_t active_index;
+    uint32_t active_last_s;
     uint32_t span_s;
 } OwlHistoryRing;
 
+/*
+ * Note: sizeof(OwlMultiHistory) is ~23 KB on typical 32-bit ABIs.
+ * On MCUs, allocate statically or in controlled heap rather than on a small task stack.
+ */
 typedef struct {
     OwlHistoryRing levels[OWL_MULTI_HISTORY_LEVELS];
     uint32_t last_seconds;

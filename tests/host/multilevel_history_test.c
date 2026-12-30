@@ -106,19 +106,97 @@ static void test_huge_time_jump_and_recovery(void)
 
     assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ 0u, 2100, 1u }) == OWL_MULTI_HIST_OK);
     /* Jump far beyond L3 capacity (500000s > 120 * 720s = 86400s).
-     * Note: sample at 500001s sits in L0's active bucket until the next L0 boundary flushes
-     * up to L1/L2/L3; push one more sample at 500721s to flush the L3 bucket containing 2300. */
+     * Because all levels are updated synchronously on every Push, L3 must
+     * immediately expose the recovered active bucket containing 2300. */
     assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ 500001u, 2300, 1u }) ==
-           OWL_MULTI_HIST_OK);
-    assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ 500721u, 2350, 1u }) ==
            OWL_MULTI_HIST_OK);
 
     uint32_t l3_count = OwlMultiHistoryCount(&h, OWL_HIST_L3);
     assert(l3_count == OWL_MULTI_HISTORY_CAPACITY + 1u);
-    const OwlM4SummaryBucket *last_gap = OwlMultiHistoryAt(&h, OWL_HIST_L3, OWL_MULTI_HISTORY_CAPACITY - 2u);
+    const OwlM4SummaryBucket *last_gap = OwlMultiHistoryAt(&h, OWL_HIST_L3, OWL_MULTI_HISTORY_CAPACITY - 1u);
     assert(last_gap != NULL && last_gap->has_gap == 1u && last_gap->has_value == 0u);
-    const OwlM4SummaryBucket *recovered = OwlMultiHistoryAt(&h, OWL_HIST_L3, OWL_MULTI_HISTORY_CAPACITY - 1u);
-    assert(recovered != NULL && recovered->has_value == 1u && recovered->first.centi_celsius == 2300);
+    const OwlM4SummaryBucket *active = OwlMultiHistoryAt(&h, OWL_HIST_L3, OWL_MULTI_HISTORY_CAPACITY);
+    assert(active != NULL && active->has_value == 1u && active->first.centi_celsius == 2300);
+}
+
+static void test_immediate_visibility_across_all_levels(void)
+{
+    OwlMultiHistory h;
+    OwlMultiHistoryInit(&h);
+
+    /* First sample at t=0 must be immediately visible in L0..L3. */
+    assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ 0u, 2150, 1u }) == OWL_MULTI_HIST_OK);
+    for (int lvl = 0; lvl < (int)OWL_MULTI_HISTORY_LEVELS; ++lvl) {
+        assert(OwlMultiHistoryCount(&h, (OwlHistoryLevel)lvl) == 1u);
+        const OwlM4SummaryBucket *b = OwlMultiHistoryAt(&h, (OwlHistoryLevel)lvl, 0u);
+        assert(b != NULL && b->has_value == 1u && b->last.seconds == 0u &&
+               b->last.centi_celsius == 2150);
+    }
+
+    /* Stream 3s samples through t=3, 15, 60, 720 and check immediate visibility at each boundary. */
+    for (uint32_t t = 3u; t <= 720u; t += OWL_HIST_SPAN_L0_S) {
+        int16_t v = (int16_t)(2000 + (int)(t % 100u));
+        assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ t, v, 1u }) == OWL_MULTI_HIST_OK);
+        if (t == 60u) {
+            const OwlM4SummaryBucket *l3 = OwlMultiHistoryAt(&h, OWL_HIST_L3, 0u);
+            assert(OwlMultiHistoryCount(&h, OWL_HIST_L3) == 1u);
+            assert(l3 != NULL && l3->has_value == 1u && l3->last.seconds == 60u &&
+                   l3->last.centi_celsius == v);
+        }
+        if (t == 720u) {
+            assert(OwlMultiHistoryCount(&h, OWL_HIST_L3) == 2u);
+            const OwlM4SummaryBucket *l3_0 = OwlMultiHistoryAt(&h, OWL_HIST_L3, 0u);
+            const OwlM4SummaryBucket *l3_1 = OwlMultiHistoryAt(&h, OWL_HIST_L3, 1u);
+            assert(l3_0 != NULL && l3_0->bucket_start_s == 0u && l3_0->last.seconds == 717u);
+            assert(l3_1 != NULL && l3_1->bucket_start_s == 720u && l3_1->first.seconds == 720u &&
+                   l3_1->last.centi_celsius == v);
+        }
+    }
+}
+
+static void test_current_bucket_spike_invalid_and_skip(void)
+{
+    OwlMultiHistory h;
+    OwlMultiHistoryInit(&h);
+
+    assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ 0u, 2200, 1u }) == OWL_MULTI_HIST_OK);
+    assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ 3u, 5100, 1u }) == OWL_MULTI_HIST_OK);
+    assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ 6u, 9999, 0u }) == OWL_MULTI_HIST_OK);
+    /* Skip slot 9s -> 12s. */
+    assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ 12u, 1800, 1u }) == OWL_MULTI_HIST_OK);
+
+    /* Without pushing a next-bucket sample, L1..L3 must immediately show peak/valley/gap. */
+    for (int lvl = OWL_HIST_L1; lvl < (int)OWL_MULTI_HISTORY_LEVELS; ++lvl) {
+        assert(OwlMultiHistoryCount(&h, (OwlHistoryLevel)lvl) == 1u);
+        const OwlM4SummaryBucket *b = OwlMultiHistoryAt(&h, (OwlHistoryLevel)lvl, 0u);
+        assert(b != NULL && b->has_value == 1u && b->has_gap == 1u);
+        assert(b->maximum.centi_celsius == 5100 && b->maximum.seconds == 3u);
+        assert(b->minimum.centi_celsius == 1800 && b->minimum.seconds == 12u);
+        assert(b->valid_count == 3u && b->sample_count == 4u);
+    }
+}
+
+static void test_unaligned_and_uint32_max_window(void)
+{
+    OwlMultiHistory h;
+    OwlMultiHistoryInit(&h);
+
+    /* Unaligned 3s stream inside L0/L1. */
+    for (uint32_t t = 1u; t <= 16u; t += OWL_HIST_SPAN_L0_S) {
+        assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ t, 2300, 1u }) == OWL_MULTI_HIST_OK);
+    }
+    const OwlM4SummaryBucket *l0_0 = OwlMultiHistoryAt(&h, OWL_HIST_L0, 0u);
+    assert(l0_0 != NULL && l0_0->has_value == 1u && l0_0->first.seconds == 1u);
+
+    /* Near UINT32_MAX query window saturation must not overflow. */
+    OwlMultiHistoryInit(&h);
+    uint32_t near_max = UINT32_MAX - 5u;
+    assert(OwlMultiHistoryPush(&h, (OwlTemperatureSample){ near_max, 2400, 1u }) == OWL_MULTI_HIST_OK);
+    OwlM4SummaryBucket out[4];
+    uint32_t count = 0u;
+    assert(OwlMultiHistoryQueryWindow(&h, OWL_HIST_L3, UINT32_MAX - 10u, 100u, out, 4u, &count) ==
+           OWL_MULTI_HIST_OK);
+    assert(count == 1u && out[0].last.seconds == near_max && out[0].last.centi_celsius == 2400);
 }
 
 int main(void)
@@ -127,6 +205,9 @@ int main(void)
     test_zero_negative_and_invalid();
     test_24h_stream_and_narrow_spike();
     test_huge_time_jump_and_recovery();
+    test_immediate_visibility_across_all_levels();
+    test_current_bucket_spike_invalid_and_skip();
+    test_unaligned_and_uint32_max_window();
     puts("Multilevel history: OK");
     return 0;
 }
