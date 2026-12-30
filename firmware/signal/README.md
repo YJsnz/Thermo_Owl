@@ -52,6 +52,25 @@ gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/core -Ifirmware/signal tests/h
 
 ## 卡尔曼与预测评估主机验证
 
+[空气温度交接入口](air_handoff.h)由 AlgorithmTask 单写。每次启动初始化 OwlAirHandoff 和滤波器，采样策略的量程须在滤波器支持范围内。对每条原始空气样本调用一次 OwlAirStep，不要再对同一检测器重复调用 OwlSignalStep。保留返回值中的 signal.sample 和 signal.change 供记录。滤波器由调用方持有，按以下方式消费，返回值异常须交给上层处理。
+
+```c
+OwlAirResult r = OwlAirStep(&air, raw, now_ms);
+if (r.action == OWL_AIR_MEASURE)
+    return OwlKalmanTempUpdate(&kf, r.signal.sample.t_mono_ms, r.temp_c,
+                               r.signal.change != OWL_NO_CHANGE, &step);
+if (r.action == OWL_AIR_MISSING)
+    return OwlKalmanTempStepMissing(&kf, r.signal.sample.t_mono_ms);
+return 0;  /* SKIP，不产生新的估计 */
+```
+
+仅新鲜且顺序正确的采样槽可以触发一次测量或缺测。故障值不转成 0°C。缺测也推进交接序号和时标，重放不会重复计缺测或回填基线。跨启动、错通道、未来、过期、倒序或重复记录仅保留诊断。完全未到达的采样由上层按采样计划处理，不能按全局序号跳变推算缺测。SUSPECT 原样交接，滤波器自行判别创新异常。本入口不改滤波参数或预测评估策略。
+
+```sh
+gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/core -Ifirmware/signal tests/host/air_handoff_test.c firmware/signal/air_handoff.c firmware/signal/validate.c firmware/signal/cusum.c firmware/signal/kalman_temp.c -lm -o air_handoff_test
+./air_handoff_test
+```
+
 ```powershell
 gcc -std=c11 -O2 -Wall -Wextra -Werror -Ifirmware/signal tests/host/kalman_temp_test.c firmware/signal/kalman_temp.c -lm -o "$env:TEMP\kalman_temp_test.exe"
 & "$env:TEMP\kalman_temp_test.exe"
