@@ -64,6 +64,7 @@ static void enter_stopping(OwlScanStateMachine *sm,
 {
     sm->req_gen++;
     sm->stop_target_state = target_state;
+    sm->stop_ack_pending = 1u;
     sm->stage_start_ms = now_ms;
     sm->state = OWL_SCAN_STATE_STOPPING;
     if (action) {
@@ -233,6 +234,9 @@ OwlScanStatus OwlScanStart(OwlScanStateMachine *sm,
     if (!cfg->calibrated || cfg->cal_id == 0u) {
         return OWL_SCAN_ERR_UNCALIBRATED;
     }
+    if (sm->fault_locked || sm->stop_ack_pending || sm->state == OWL_SCAN_STATE_FAULT) {
+        return OWL_SCAN_ERR_FAULT_LOCKED;
+    }
     if (is_scan_active(sm)) {
         return OWL_SCAN_ERR_BUSY;
     }
@@ -343,6 +347,16 @@ OwlScanStatus OwlScanOnSurfaceSample(OwlScanStateMachine *sm,
         sm->late_sample_dropped++;
         return OWL_SCAN_OK;
     }
+    if (sm->cfg.measure_timeout_ms > 0u &&
+        (uint32_t)(now_ms - sm->stage_start_ms) >= sm->cfg.measure_timeout_ms) {
+        sm->late_sample_dropped++;
+        if (sm->current_attempt < sm->cfg.max_retries) {
+            start_measuring(sm, now_ms, (uint8_t)(sm->current_attempt + 1u), out_action);
+            return OWL_SCAN_OK;
+        }
+        commit_point_and_advance(sm, 0, 0, now_ms, now_ms, out_action);
+        return OWL_SCAN_OK;
+    }
 
     if (!sample_valid_for_scan(sm, sample, now_ms)) {
         sm->stale_sample_rejected++;
@@ -378,6 +392,7 @@ OwlScanStatus OwlScanTick(OwlScanStateMachine *sm,
                                : OWL_SCAN_DEFAULT_STOP_TIMEOUT_MS;
         if (elapsed >= stop_to) {
             sm->state = OWL_SCAN_STATE_FAULT;
+            sm->fault_locked = 1u;
         }
         return OWL_SCAN_OK;
     }
@@ -459,7 +474,28 @@ OwlScanStatus OwlScanOnStopAck(OwlScanStateMachine *sm,
     if (sm->state != OWL_SCAN_STATE_STOPPING || scan_id != sm->active_scan_id) {
         return OWL_SCAN_OK;
     }
+    sm->stop_ack_pending = 0u;
     sm->state = sm->stop_target_state;
+    if (sm->stop_target_state == OWL_SCAN_STATE_FAULT) {
+        sm->fault_locked = 1u;
+    }
+    return OWL_SCAN_OK;
+}
+
+OwlScanStatus OwlScanClearFault(OwlScanStateMachine *sm,
+                                uint32_t verified_cal_id,
+                                uint8_t stop_confirmed_externally)
+{
+    if (!sm || verified_cal_id == 0u || !stop_confirmed_externally) {
+        return OWL_SCAN_ERR_INVALID_ARG;
+    }
+    if (sm->state == OWL_SCAN_STATE_STOPPING) {
+        return OWL_SCAN_ERR_BUSY;
+    }
+    sm->fault_locked = 0u;
+    sm->stop_ack_pending = 0u;
+    sm->req_gen++;
+    sm->state = OWL_SCAN_STATE_IDLE;
     return OWL_SCAN_OK;
 }
 

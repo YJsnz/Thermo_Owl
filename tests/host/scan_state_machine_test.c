@@ -100,7 +100,7 @@ static void test_stop_budget_and_timeout_ack(void)
     assert(OwlScanStop(&sm, 100u, &act) == OWL_SCAN_OK);
     assert(sm.state == OWL_SCAN_STATE_STOPPING);
     assert(act.kind == OWL_SCAN_ACTION_STOP && act.stop_scan_id == 20u);
-    assert(OwlScanStart(&sm, 21u, &cfg, t, 1u, 150u, &act) == OWL_SCAN_ERR_BUSY);
+    assert(OwlScanStart(&sm, 21u, &cfg, t, 1u, 150u, &act) == OWL_SCAN_ERR_FAULT_LOCKED);
 
     assert(OwlScanOnStopAck(&sm, 20u, 160u, &act) == OWL_SCAN_OK);
     assert(sm.state == OWL_SCAN_STATE_CANCELLED);
@@ -120,18 +120,67 @@ static void test_stop_budget_and_timeout_ack(void)
     assert(OwlScanTick(&sm, 1500u, &act) == OWL_SCAN_OK);
     assert(sm.state == OWL_SCAN_STATE_STOPPING);
     assert(act.kind == OWL_SCAN_ACTION_STOP && act.stop_scan_id == 22u);
-    assert(OwlScanStart(&sm, 23u, &cfg, t, 1u, 1550u, &act) == OWL_SCAN_ERR_BUSY);
+    assert(OwlScanStart(&sm, 23u, &cfg, t, 1u, 1550u, &act) == OWL_SCAN_ERR_FAULT_LOCKED);
     assert(OwlScanOnStopAck(&sm, 22u, 1600u, &act) == OWL_SCAN_OK);
     assert(sm.state == OWL_SCAN_STATE_COMPLETED);
+
+    /* Unacknowledged STOP timeout enters FAULT lock; late ACK cannot unlock;
+     * explicit OwlScanClearFault with stop confirmation is required. */
+    cfg.budget_ms = 100u;
+    cfg.stop_timeout_ms = 1000u;
+    assert(OwlScanStart(&sm, 25u, &cfg, t, 1u, 1700u, &act) == OWL_SCAN_OK);
+    assert(OwlScanTick(&sm, 1800u, &act) == OWL_SCAN_OK);
+    assert(sm.state == OWL_SCAN_STATE_STOPPING);
+    assert(OwlScanTick(&sm, 2800u, &act) == OWL_SCAN_OK);
+    assert(sm.state == OWL_SCAN_STATE_FAULT && sm.fault_locked == 1u);
+    assert(OwlScanStart(&sm, 26u, &cfg, t, 1u, 2801u, &act) == OWL_SCAN_ERR_FAULT_LOCKED);
+    assert(OwlScanOnStopAck(&sm, 25u, 2900u, &act) == OWL_SCAN_OK);
+    assert(sm.fault_locked == 1u);
+    assert(OwlScanClearFault(&sm, 1u, 0u) == OWL_SCAN_ERR_INVALID_ARG);
+    assert(OwlScanClearFault(&sm, 1u, 1u) == OWL_SCAN_OK);
+    assert(sm.state == OWL_SCAN_STATE_IDLE && sm.fault_locked == 0u);
 
     /* Late OnGimbalSettled arriving after move_timeout_ms (before Tick) triggers STOPPING. */
     cfg.budget_ms = 0u;
     cfg.move_timeout_ms = 400u;
-    assert(OwlScanStart(&sm, 24u, &cfg, t, 1u, 2000u, &act) == OWL_SCAN_OK);
+    assert(OwlScanStart(&sm, 24u, &cfg, t, 1u, 3000u, &act) == OWL_SCAN_OK);
     uint32_t gen24 = act.move_req.req_gen;
-    assert(OwlScanOnGimbalSettled(&sm, 24u, 1u, gen24, 2450u, &act) == OWL_SCAN_OK);
+    assert(OwlScanOnGimbalSettled(&sm, 24u, 1u, gen24, 3450u, &act) == OWL_SCAN_OK);
     assert(sm.state == OWL_SCAN_STATE_STOPPING);
     assert(act.kind == OWL_SCAN_ACTION_STOP && act.stop_scan_id == 24u);
+}
+
+static void test_measure_timeout_before_tick(void)
+{
+    OwlScanStateMachine sm;
+    OwlScanAction act;
+    OwlScanInit(&sm);
+
+    OwlScanTarget t[1] = { { 1u, 0.0, 500.0, 150.0, 0, 3000, 1u } };
+    OwlScanConfig cfg = default_cfg();
+    cfg.extra_settle_ms = 0u;
+    cfg.measure_timeout_ms = 100u;
+    assert(OwlScanStart(&sm, 40u, &cfg, t, 1u, 0u, &act) == OWL_SCAN_OK);
+    uint32_t mgen0 = act.move_req.req_gen;
+    assert(OwlScanOnGimbalSettled(&sm, 40u, 1u, mgen0, 20u, &act) == OWL_SCAN_OK);
+    assert(sm.state == OWL_SCAN_STATE_MEASURING);
+    uint32_t g0 = act.measure_req.req_gen;
+
+    /* Sample taken at 21ms arrives at 500ms (after 100ms measure timeout, before Tick). */
+    OwlSample late = make_surface_sample(21u, 2500, 0u);
+    assert(OwlScanOnSurfaceSample(&sm, 40u, 1u, g0, &late, 500u, &act) == OWL_SCAN_OK);
+    assert(sm.late_sample_dropped == 1u);
+    assert(sm.measured_count == 0u);
+    assert(act.kind == OWL_SCAN_ACTION_MEASURE && act.measure_req.attempt == 1u);
+    uint32_t g1 = act.measure_req.req_gen;
+    assert(g1 != g0);
+
+    /* Fresh sample on retry attempt succeeds. */
+    OwlSample fresh = make_surface_sample(520u, 2600, 0u);
+    assert(OwlScanOnSurfaceSample(&sm, 40u, 1u, g1, &fresh, 525u, &act) == OWL_SCAN_OK);
+    assert(act.has_point_result == 1u && act.point_result.valid == 1u);
+    assert(act.point_result.temp_centi_c == 2600);
+    assert(sm.state == OWL_SCAN_STATE_COMPLETED);
 }
 
 static void test_sample_validation_and_wraparound_retries(void)
@@ -176,6 +225,7 @@ int main(void)
 {
     test_guards_and_full_scan();
     test_stop_budget_and_timeout_ack();
+    test_measure_timeout_before_tick();
     test_sample_validation_and_wraparound_retries();
     puts("Scan state machine: OK");
     return 0;

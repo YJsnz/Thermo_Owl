@@ -16,6 +16,7 @@ typedef enum {
     OWL_SCAN_ERR_CANCELLED = -4,
     OWL_SCAN_ERR_NO_REACHABLE = -5,
     OWL_SCAN_ERR_TOO_MANY_TARGETS = -6,
+    OWL_SCAN_ERR_FAULT_LOCKED = -7,
 } OwlScanStatus;
 
 typedef enum {
@@ -120,6 +121,8 @@ typedef struct {
     uint8_t current_attempt;
     uint8_t consecutive_move_timeouts;
     uint8_t budget_expired;
+    uint8_t fault_locked;
+    uint8_t stop_ack_pending;
 
     uint32_t measured_count;
     uint32_t missed_count;
@@ -174,6 +177,10 @@ OwlScanStatus OwlScanOnStopAck(OwlScanStateMachine *sm,
                                uint32_t scan_id,
                                uint32_t now_ms,
                                OwlScanAction *out_action);
+
+OwlScanStatus OwlScanClearFault(OwlScanStateMachine *sm,
+                                uint32_t verified_cal_id,
+                                uint8_t stop_confirmed_externally);
 
 double OwlScanCoverageRatio(const OwlScanStateMachine *sm);
 
