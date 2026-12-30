@@ -66,19 +66,27 @@ function formatTooltip(params) {
 
   const meta = ENV_KIND_META[props.series.kind]
   const time = formatMonotonic(items[0].value[0])
+  const seriesNames = {
+    '过期 STALE': '过期 STALE（最近有效值）',
+    孤立有效点: '孤立有效点',
+  }
   const rows = items.map((item) => {
     const value = Number(item.value[1]).toFixed(meta.decimals)
-    const name =
-      item.seriesName === '过期 STALE'
-        ? '过期 STALE（最近有效值）'
-        : meta.label
+    const name = seriesNames[item.seriesName] ?? meta.label
     return `${name}：${value} ${meta.unitLabel}`
   })
   return `启动后 ${time}<br/>${rows.join('<br/>')}`
 }
 
 function buildOption() {
-  const { kind, lineData, staleData, windowStart, windowEnd } = props.series
+  const {
+    kind,
+    lineData,
+    staleData,
+    validMarkerData,
+    windowStart,
+    windowEnd,
+  } = props.series
   const meta = ENV_KIND_META[kind]
   const minimum = windowStart ?? 0
   const maximum =
@@ -189,6 +197,17 @@ function buildOption() {
           borderWidth: 2,
         },
         z: 3,
+      },
+      {
+        name: '孤立有效点',
+        type: 'scatter',
+        data: validMarkerData,
+        symbol: 'circle',
+        symbolSize: 7,
+        itemStyle: {
+          color: meta.color,
+        },
+        z: 4,
       },
     ],
   }

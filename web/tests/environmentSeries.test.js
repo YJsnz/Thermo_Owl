@@ -66,8 +66,27 @@ describe('environment series helpers', () => {
     expect(series.lineData[2]).toEqual([6000, null])
     expect(series.lineData[3]).toEqual([9000, null])
     expect(series.staleData).toEqual([[9000, 24.12]])
+    expect(series.validMarkerData).toEqual([])
     expect(series.windowStart).toBe(0)
     expect(series.windowEnd).toBe(9000)
+  })
+
+  it('marks isolated valid samples, including legal zero, for visible markers', () => {
+    const samples = [
+      envSample({ seq: 1, t_mono_ms: 0, value: 0, flags: 1 }),
+      envSample({ seq: 2, t_mono_ms: 3000, value: 0, flags: 0 }),
+      envSample({ seq: 3, t_mono_ms: 6000, value: 0, flags: 1 }),
+    ]
+
+    const series = buildEnvironmentSeries(samples, 'air_temperature', 10000)
+
+    expect(series.lineData).toEqual([
+      [0, null],
+      [3000, 0],
+      [6000, null],
+    ])
+    expect(series.validMarkerData).toEqual([[3000, 0]])
+    expect(series.staleData).toEqual([])
   })
 
   it('limits the series to the requested time window', () => {
@@ -85,6 +104,7 @@ describe('environment series helpers', () => {
       [9000, null],
     ])
     expect(series.staleData).toEqual([[9000, 24.12]])
+    expect(series.validMarkerData).toEqual([])
     expect(series.windowStart).toBe(6000)
   })
 

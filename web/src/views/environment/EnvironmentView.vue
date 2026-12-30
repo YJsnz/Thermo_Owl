@@ -98,6 +98,10 @@
           有效值
         </span>
         <span class="legend-item">
+          <i class="legend-point"></i>
+          孤立有效点
+        </span>
+        <span class="legend-item">
           <i class="legend-stale"></i>
           过期 STALE（最近有效值）
         </span>
@@ -529,6 +533,14 @@ h2 {
   display: inline-block;
   width: 20px;
   border-top: 2px solid var(--metric-color);
+}
+
+.legend-point {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--metric-color);
 }
 
 .legend-stale {

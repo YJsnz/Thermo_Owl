@@ -128,6 +128,7 @@ export function buildEnvironmentSeries(messages, kind, windowMs) {
       kind,
       lineData: [],
       staleData: [],
+      validMarkerData: [],
       windowStart: null,
       windowEnd: null,
       latest: null,
@@ -153,10 +154,26 @@ export function buildEnvironmentSeries(messages, kind, windowMs) {
     }
   }
 
+  // 两侧都是缺测（或位于窗口边界）的有效点不会被折线连接，需要单独标记。
+  const validMarkerData = []
+  for (let i = 0; i < lineData.length; i += 1) {
+    if (lineData[i][1] === null) {
+      continue
+    }
+    const previousIsMissing =
+      i === 0 || lineData[i - 1][1] === null
+    const nextIsMissing =
+      i === lineData.length - 1 || lineData[i + 1][1] === null
+    if (previousIsMissing && nextIsMissing) {
+      validMarkerData.push(lineData[i])
+    }
+  }
+
   return {
     kind,
     lineData,
     staleData,
+    validMarkerData,
     windowStart,
     windowEnd,
     latest: samples[samples.length - 1],
