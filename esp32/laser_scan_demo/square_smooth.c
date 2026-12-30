@@ -11,11 +11,11 @@
 void OwlSquareConfigDefault(OwlSquareConfig *cfg)
 {
     if (!cfg) return;
-    cfg->approach_ms = 1400u;
-    cfg->edge_ms = 1800u;
-    cfg->dwell_ms = 350u;
-    cfg->return_ms = 1000u;
-    cfg->target_deg_s = 38.0f;
+    cfg->approach_ms = 1200u;
+    cfg->edge_ms = 1500u;
+    cfg->dwell_ms = 250u;
+    cfg->return_ms = 800u;
+    cfg->target_deg_s = 70.0f;
     cfg->lpf_alpha = 1.0f; /* Quintic profile is already C2 smooth; bypass EMA tail lag. */
     cfg->deadband_us = 0u; /* Zero deadband in motion avoids SG90 stick-slip; dwell locks exact pulse. */
 }
@@ -26,6 +26,23 @@ static float SCurve(float u)
     if (u <= 0.0f) return 0.0f;
     if (u >= 1.0f) return 1.0f;
     return u * u * u * (10.0f + u * (-15.0f + 6.0f * u));
+}
+
+/* C1 trapezoidal velocity profile: short 12% accel/decel ramps with 76% constant cruise. */
+static float TrapProfile(float u)
+{
+    const float r = 0.12f;
+    const float v_max = 1.0f / (1.0f - r);
+    if (u <= 0.0f) return 0.0f;
+    if (u >= 1.0f) return 1.0f;
+    if (u < r) {
+        return 0.5f * (v_max / r) * u * u;
+    }
+    if (u <= 1.0f - r) {
+        return 0.5f * v_max * r + v_max * (u - r);
+    }
+    float d = 1.0f - u;
+    return 1.0f - 0.5f * (v_max / r) * d * d;
 }
 
 static uint16_t ClampU16(int32_t v, uint16_t lo, uint16_t hi)
@@ -173,8 +190,8 @@ int OwlSquareStart(OwlSquareDemo *sq,
             int32_t dt = abs(t1 - t0);
             float max_deg = (float)(dp > dt ? dp : dt) * 0.01f;
             float ms = (max_deg / sq->cfg.target_deg_s) * 1000.0f;
-            if (ms < 1200.0f) ms = 1200.0f;
-            if (ms > 3200.0f) ms = 3200.0f;
+            if (ms < 500.0f) ms = 500.0f;
+            if (ms > 2500.0f) ms = 2500.0f;
             dur = (uint32_t)lroundf(ms);
         }
         sq->edge_dur_ms[i] = dur;
@@ -231,7 +248,7 @@ int OwlSquareTick(OwlSquareDemo *sq, uint32_t now_ms)
         uint32_t dur = sq->edge_dur_ms[i0] ? sq->edge_dur_ms[i0] : 1u;
         float u = (float)elapsed / (float)dur;
         if (u > 1.0f) u = 1.0f;
-        float s = SCurve(u);
+        float s = TrapProfile(u);
         int32_t x = sq->corners_x[i0] + (int32_t)lroundf((float)(sq->corners_x[i1] - sq->corners_x[i0]) * s);
         int32_t y = sq->corners_y[i0] + (int32_t)lroundf((float)(sq->corners_y[i1] - sq->corners_y[i0]) * s);
         ApplyTargetXY(sq, x, y, u >= 1.0f);

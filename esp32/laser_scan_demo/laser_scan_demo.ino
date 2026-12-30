@@ -109,6 +109,7 @@ static uint32_t sq_max_dt_us = 0;
 static uint32_t sq_overruns = 0;
 static int8_t pan_dir = -1;
 static int8_t tilt_dir = -1;
+static float sq_target_deg_s = 70.0f;
 static char status_label[24] = "READY";
 static char cmd_buf[128];
 static size_t cmd_len = 0;
@@ -342,7 +343,7 @@ static void drawSquareFrame() {
 
   tft.setTextColor(COL_MUTED, COL_PANEL);
   tft.setCursor(PANEL_X + 10, GRID_Y + 172);
-  tft.print("QUINTIC 38deg/s");
+  tft.printf("TRAP %.0fdeg/s", sq.cfg.target_deg_s);
   tft.setCursor(PANEL_X + 10, GRID_Y + 188);
   tft.print("CORE0 UI / CORE1 50Hz");
 
@@ -579,7 +580,7 @@ static void handleCommand(char *line) {
   bool stopped = stopIfUnsafe();
   uint32_t now = millis();
   if (strcmp(argv[0], "HELP") == 0) {
-    Serial.println("CMDS: HELP | STATUS | PING | STOP | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | HOME | GOTO <pan> <tilt> | CORNERS | START | SQUARE [laps] | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
+    Serial.println("CMDS: HELP | STATUS | PING | STOP | CAL_DEFAULT VERIFIED | ARM <session> | FLIP pan|tilt | HOME | GOTO <pan> <tilt> | CORNERS | START | SQUARE [laps] | SQSPEED <20..120> | GEOM <H> <y0> <y1> <xhalf> <tilt_ref> <rows> <cols>");
     return;
   }
   if (strcmp(argv[0], "PING") == 0 && argc == 1) {
@@ -764,6 +765,20 @@ static void handleCommand(char *line) {
     startScan(0);
     return;
   }
+  if (strcmp(argv[0], "SQSPEED") == 0 && argc == 2) {
+    if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_SQSPEED)) {
+      Serial.println("ERR BUSY stop active mode first");
+      return;
+    }
+    uint32_t spd = 0;
+    if (OwlDemoParseU32Range(argv[1], 20u, 120u, &spd) != 0) {
+      Serial.println("ERR SQSPEED must be 20..120");
+      return;
+    }
+    sq_target_deg_s = (float)spd;
+    Serial.printf("OK SQSPEED deg_s=%lu (trap cruise)\n", (unsigned long)spd);
+    return;
+  }
   if (strcmp(argv[0], "SQUARE") == 0 && (argc == 1 || argc == 2)) {
     if (!OwlDemoIsCommandAllowed(demo_mode, OWL_CMD_SQUARE)) {
       Serial.println("ERR BUSY stop active mode first");
@@ -776,7 +791,10 @@ static void handleCommand(char *line) {
     }
     if (!ctrl.calibrated) { Serial.println("ERR SQUARE requires CAL_DEFAULT VERIFIED"); return; }
     if (!ctrl.armed) { Serial.println("ERR SQUARE requires ARM <session_id>"); return; }
-    if (OwlSquareStart(&sq, &geom, &ctrl.cal, nullptr, (uint8_t)laps,
+    OwlSquareConfig sq_cfg;
+    OwlSquareConfigDefault(&sq_cfg);
+    sq_cfg.target_deg_s = sq_target_deg_s;
+    if (OwlSquareStart(&sq, &geom, &ctrl.cal, &sq_cfg, (uint8_t)laps,
                        ctrl.pan_us, ctrl.tilt_us, now) != 0) {
       Serial.println("ERR SQUARE OOB or invalid geometry");
       return;
@@ -807,8 +825,8 @@ static void handleCommand(char *line) {
     drawSquareFullUI();
     drawSquareFrame();
 #endif
-    Serial.printf("OK SQUARE laps=%lu edge_ms=%lu dwell_ms=%lu\n",
-                  (unsigned long)laps, (unsigned long)sq.cfg.edge_ms, (unsigned long)sq.cfg.dwell_ms);
+    Serial.printf("OK SQUARE laps=%lu speed=%.0fdeg/s dwell_ms=%lu\n",
+                  (unsigned long)laps, (double)sq.cfg.target_deg_s, (unsigned long)sq.cfg.dwell_ms);
     return;
   }
 

@@ -37,7 +37,7 @@ $rxBuf = ""
 $lineBuf = ""
 
 Write-Host "=== Thermo_Owl ESP32 Gimbal Console ($Port @ $Baud) ===" -ForegroundColor Cyan
-Write-Host "Shortcuts: init | rearm | h (HOME) | g <pan> <tilt> (GOTO) | sq [laps] | s (STOP) | ping on/off | q (quit)" -ForegroundColor DarkGray
+Write-Host "Shortcuts: init | rearm | h (HOME) | g <pan> <tilt> (GOTO) | sq [laps] | spd <20..120> | s (STOP) | ping on/off | q (quit)" -ForegroundColor DarkGray
 Write-Host "Auto PING every 1.5s is ON (keeps 5s watchdog alive while you type)." -ForegroundColor DarkGray
 Write-Host "> " -NoNewline
 
@@ -113,6 +113,8 @@ try {
                     Write-Host "[console] auto PING OFF" -ForegroundColor Yellow
                 } elseif ($lower -match "^g\s+(.+)$") {
                     Send-Raw ("GOTO " + $matches[1])
+                } elseif ($lower -match "^spd\s+(.+)$") {
+                    Send-Raw ("SQSPEED " + $matches[1])
                 } elseif ($lower -match "^sq(\s+.+)?$") {
                     $arg = if ($matches[1]) { $matches[1] } else { "" }
                     Send-Raw ("SQUARE" + $arg)
