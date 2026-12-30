@@ -102,7 +102,26 @@ static uint16_t Difference(int value)
 
 static const uint16_t risk_colors[] = {0x2571, 0xFE20, 0xE924};
 
-static uint16_t Pixel(const OwlField *field, View view, OwlTftLayer layer, int x, int y)
+static bool ValidExtra(const OwlMapCells *cells, OwlTftLayer layer, int i)
+{
+    if (layer == OWL_TFT_DIFF) return cells->difference[i] != INT16_MIN;
+    if (layer == OWL_TFT_CONF) return cells->confidence[i] <= 100;
+    return layer == OWL_TFT_RISK && cells->risk[i] <= 2;
+}
+
+static bool LayerAvailable(const OwlField *field, OwlTftLayer layer)
+{
+    if (layer <= OWL_TFT_LINES) return true;
+    if (!field->has_cells) return false;
+    const int cols = OWL_FIELD_COLS - 1;
+    for (int i = 0; i < OWL_MAP_CELLS; ++i)
+        if (ValidExtra(&field->cells, layer, i) && OwlCellCovered(field, i % cols, i / cols))
+            return true;
+    return false;
+}
+
+static uint16_t Pixel(const OwlField *field, View view, OwlTftLayer layer,
+                      const char *mode, int x, int y)
 {
     const uint16_t bg = 0x10A3, white = 0xFFFF;
     int u, v;
@@ -111,13 +130,10 @@ static uint16_t Pixel(const OwlField *field, View view, OwlTftLayer layer, int x
         if (OwlCellCovered(field, u / OWL_FIELD_CELL, v / OWL_FIELD_CELL)) {
             if (layer <= OWL_TFT_LINES) return OwlHeatColor(OwlFieldAt(field, u, v));
             const OwlMapCells *c = &field->cells;
-            if (field->has_cells) {
-                if (layer == OWL_TFT_DIFF && c->difference[i] != INT16_MIN)
-                    return Difference(c->difference[i]);
-                if (layer == OWL_TFT_CONF && c->confidence[i] <= 100)
-                    return palette[c->confidence[i] * 255 / 100];
-                if (layer == OWL_TFT_RISK && c->risk[i] <= 2)
-                    return risk_colors[c->risk[i]];
+            if (field->has_cells && ValidExtra(c, layer, i)) {
+                if (layer == OWL_TFT_DIFF) return Difference(c->difference[i]);
+                if (layer == OWL_TFT_CONF) return palette[c->confidence[i] * 255 / 100];
+                return risk_colors[c->risk[i]];
             }
         }
         return ((u + y) % 9 < 2) ? 0x4A8B : 0x2106;
@@ -131,8 +147,6 @@ static uint16_t Pixel(const OwlField *field, View view, OwlTftLayer layer, int x
     }
     static const char *const titles[] = {"HEAT FIELD", "HEAT FIELD", "DIFFERENCE", "CONFIDENCE", "RISK"};
     static const char *const units[] = {"TEMP C", "TEMP C", "DIFF C", "PCT", "LEVEL"};
-    static const char *const modes[] = {"HEAT", "2C LINES", "DELTA C", "CONF %", "DEW RISK"};
-    const char *mode = layer >= OWL_TFT_DIFF && !field->has_cells ? "NO DATA" : modes[layer];
     if ((field->simulated && TextPixel("SIM", x - 20, y - 12, 3)) ||
         TextPixel(titles[layer], x - (field->simulated ? 92 : 20), y - 12, 3) ||
         TextPixel(units[layer], x - 397, y - 18, 2) ||
@@ -269,9 +283,13 @@ int OwlRenderLayerRows(const OwlField *field, OwlTftLayer layer, unsigned first,
     if (w < 30 || w > 360 || h < 20 || h > 240) return -1;
     View view = {20 + (360 - w) / 2, 50 + (240 - h) / 2, w, h};
     Tile tile = {out, (int)first, (int)(first + rows)};
+    static const char *const modes[] = {"HEAT", "2C LINES", "DELTA C", "CONF %", "DEW RISK"};
+    const char *mode = modes[layer];
+    /* Only tiles intersecting the 14-row footer need a coverage scan. */
+    if (first < 315 && first + rows > 301 && !LayerAvailable(field, layer)) mode = "NO DATA";
     for (unsigned int y = first; y < first + rows; ++y) {
         for (int x = 0; x < OWL_TFT_WIDTH; ++x) {
-            uint16_t p = Pixel(field, view, layer, x, (int)y);
+            uint16_t p = Pixel(field, view, layer, mode, x, (int)y);
             *out++ = (uint8_t)(p >> 8);
             *out++ = (uint8_t)p;
         }

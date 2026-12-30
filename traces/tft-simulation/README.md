@@ -17,10 +17,12 @@ python3.12.exe tests/host/render_tft_preview.py "$env:TEMP/layers.png" --layers
 
 主机回放覆盖真实 F2 解析顺序、五图层整帧与分块逐字节一致、比例、无效值与版本隔离。实际 .ino 在记录桩上完成 4 帧 160 次写块，中途切换图层不混帧。常规和 UBSan 陷阱模式下 C 测试通过。未执行新版 Arduino 编译、烧录或双屏实测。
 
-可选联调使用热场分支 335a57e 的原始源文件和配置。准备该提交的独立检出目录，将其根路径赋给 $fieldRoot，沿用上面的 $opts 和 $src。
+缺测回归直接比较差分、可信度和风险的页脚像素。无附加数组、整层缺测、仅未覆盖格有值、仅其他层有值时均显示 NO DATA。已覆盖格的合法零值可以恢复当前层标签。
+
+可选联调直接使用仓库中 #16 的热场实现（cc1826d，合入 f10a28e），沿用上面的 $opts 和 $src。
 
 ```powershell
-gcc @opts @src -DOWL_WITH_FIELD "-I$fieldRoot/firmware/field" "$fieldRoot/firmware/field/thermal_field.c" -lm -o "$env:TEMP/tft_field.exe"
+gcc @opts @src -DOWL_WITH_FIELD -Ifirmware/field firmware/field/thermal_field.c -lm -o "$env:TEMP/tft_field.exe"
 & "$env:TEMP/tft_field.exe"
 ```
 

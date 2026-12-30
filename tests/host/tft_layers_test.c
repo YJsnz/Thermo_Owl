@@ -38,6 +38,32 @@ static bool Submit(uint32_t version, unsigned w, unsigned h, const OwlMapCells *
                              version, 10, 20, 36, 36, w, h, extra);
 }
 
+static void CheckMissingLayers(void)
+{
+    /* Version 3 has no arrays. Use its footer as the NO DATA reference. */
+    static uint8_t missing[14 * OWL_TFT_WIDTH * 2];
+    assert(!OwlRenderLayerRows(&f, OWL_TFT_DIFF, 301, 14, missing, sizeof missing));
+    OwlMapCellsInit(&cells);
+    assert(Submit(4, 1537, 811, &cells) && OwlFieldTake(&box, &f));
+    for (int k = OWL_TFT_DIFF; k <= OWL_TFT_RISK; ++k) {
+        Render((OwlTftLayer)k);
+        assert(!memcmp(frame + 301 * 960, missing, sizeof missing));
+    }
+    /* Cell 0 is masked. Only one layer has a valid covered zero at a time. */
+    for (int valid = OWL_TFT_DIFF; valid <= OWL_TFT_RISK; ++valid) {
+        OwlMapCellsInit(&cells);
+        cells.difference[0] = cells.confidence[0] = cells.risk[0] = 0;
+        cells.difference[1] = valid == OWL_TFT_DIFF ? 0 : INT16_MIN;
+        cells.confidence[1] = valid == OWL_TFT_CONF ? 0 : 101;
+        cells.risk[1] = valid == OWL_TFT_RISK ? 0 : 3;
+        assert(Submit(5 + valid - OWL_TFT_DIFF, 1537, 811, &cells) && OwlFieldTake(&box, &f));
+        for (int k = OWL_TFT_DIFF; k <= OWL_TFT_RISK; ++k) {
+            Render((OwlTftLayer)k);
+            assert((memcmp(frame + 301 * 960, missing, sizeof missing) != 0) == (k == valid));
+        }
+    }
+}
+
 static void CheckKeys(void)
 {
     OwlInputState keys;
@@ -69,7 +95,7 @@ static void Reconstruct(void)
     assert(!OwlFieldReconstruct(&cfg, samples, 36, 2000, &g));
     assert(g.covered_count == OWL_FIELD_POINTS && g.centi_c[8][18] == 3100);
     assert(OwlFieldSubmitMap(&box, &g.centi_c[0][0], OWL_TF_POINTS, g.valid,
-          OWL_TF_MASK_BYTES, 7, g.first_ms, g.last_ms, 36, 36,
+          OWL_TF_MASK_BYTES, 8, g.first_ms, g.last_ms, 36, 36,
           (uint16_t)(cfg.x_max_mm - cfg.x_min_mm),
           (uint16_t)(cfg.y_far_mm - cfg.y_near_mm), NULL));
     assert(OwlFieldTake(&box, &f) && f.width_px == 240 && f.height_px == 240);
@@ -83,7 +109,7 @@ static void Reconstruct(void)
     assert(lines > 0);
     assert(!OwlFieldReconstruct(&cfg, samples, 4, 2000, &g));
     assert(OwlFieldSubmitMap(&box, &g.centi_c[0][0], OWL_TF_POINTS, g.valid,
-          OWL_TF_MASK_BYTES, 8, g.first_ms, g.last_ms, 4, 36, 1000, 1000, NULL));
+          OWL_TF_MASK_BYTES, 9, g.first_ms, g.last_ms, 4, 36, 1000, 1000, NULL));
     assert(OwlFieldTake(&box, &f));
     Render(OWL_TFT_LINES);
     assert(Pixel(318,51) == 0x4A8B || Pixel(318,51) == 0x2106);
@@ -130,6 +156,7 @@ int main(void)
     assert(Pixel(95,145) == 0x4A8B || Pixel(95,145) == 0x2106);
     assert(Submit(3, 1537, 811, NULL) && OwlFieldTake(&box, &f));
     Render(OWL_TFT_LINES);
+    CheckMissingLayers();
 #ifdef OWL_WITH_FIELD
     Reconstruct();
 #endif
