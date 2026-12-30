@@ -47,6 +47,20 @@ static int invert3x3(const double m[9], double inv[9])
     return 0;
 }
 
+static OwlMotionStatus validate_matrix3x3(const double m[9])
+{
+    for (int i = 0; i < 9; ++i) {
+        if (!isfinite(m[i])) {
+            return OWL_MOTION_ERR_INVALID_ARG;
+        }
+    }
+    double det = det3x3(m);
+    if (!isfinite(det) || fabs(det) <= OWL_MOTION_DET_EPS) {
+        return OWL_MOTION_ERR_SINGULAR;
+    }
+    return OWL_MOTION_OK;
+}
+
 static int angle_in_range(int32_t cdeg)
 {
     return cdeg >= -OWL_MOTION_ABS_ANGLE_MAX_CDEG && cdeg <= OWL_MOTION_ABS_ANGLE_MAX_CDEG;
@@ -86,13 +100,9 @@ OwlMotionStatus OwlMotionValidateCalibration(const OwlMotionCalibration *cal)
             return OWL_MOTION_ERR_INVALID_ARG;
         }
     } else if (cal->model == OWL_MOTION_MODEL_HOMOGRAPHY) {
-        for (int i = 0; i < 9; ++i) {
-            if (!isfinite(cal->homography[i])) {
-                return OWL_MOTION_ERR_INVALID_ARG;
-            }
-        }
-        if (fabs(det3x3(cal->homography)) <= OWL_MOTION_DET_EPS) {
-            return OWL_MOTION_ERR_SINGULAR;
+        OwlMotionStatus mst = validate_matrix3x3(cal->homography);
+        if (mst != OWL_MOTION_OK) {
+            return mst;
         }
     } else {
         return OWL_MOTION_ERR_INVALID_ARG;
@@ -246,14 +256,9 @@ OwlMotionStatus OwlMotionPhotoToGround(const double H_photo[9],
     if (!H_photo || !out_x_mm || !out_y_mm || !isfinite(u_px) || !isfinite(v_px)) {
         return OWL_MOTION_ERR_INVALID_ARG;
     }
-    for (int i = 0; i < 9; ++i) {
-        if (!isfinite(H_photo[i])) {
-            return OWL_MOTION_ERR_INVALID_ARG;
-        }
-    }
-    double det = det3x3(H_photo);
-    if (!isfinite(det) || fabs(det) <= OWL_MOTION_DET_EPS) {
-        return OWL_MOTION_ERR_SINGULAR;
+    OwlMotionStatus mst = validate_matrix3x3(H_photo);
+    if (mst != OWL_MOTION_OK) {
+        return mst;
     }
     double a = H_photo[0] * u_px + H_photo[1] * v_px + H_photo[2];
     double b = H_photo[3] * u_px + H_photo[4] * v_px + H_photo[5];

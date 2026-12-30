@@ -53,6 +53,16 @@ static void test_validation(void)
     cal.model = OWL_MOTION_MODEL_HOMOGRAPHY;
     assert(OwlMotionValidateCalibration(&cal) == OWL_MOTION_ERR_SINGULAR);
 
+    /* Huge identical rows cause det3x3 to overflow into Inf - Inf = NaN. */
+    cal.model = OWL_MOTION_MODEL_HOMOGRAPHY;
+    for (int i = 0; i < 9; ++i) {
+        cal.homography[i] = 1e200;
+    }
+    assert(OwlMotionValidateCalibration(&cal) == OWL_MOTION_ERR_SINGULAR);
+    OwlMotionTarget target;
+    assert(OwlMotionGroundToAngles(&cal, 100.0, 200.0, 0, &target) == OWL_MOTION_ERR_SINGULAR);
+    assert(target.reachable == 0u);
+
     /* Extreme INT32_MAX / INT32_MIN zero offsets and limits rejected. */
     cal = make_analytical_cal();
     cal.pan_zero_cdeg = INT32_MAX;
