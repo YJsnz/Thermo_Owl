@@ -17,6 +17,7 @@ typedef enum {
     OWL_SCAN_ERR_NO_REACHABLE = -5,
     OWL_SCAN_ERR_TOO_MANY_TARGETS = -6,
     OWL_SCAN_ERR_FAULT_LOCKED = -7,
+    OWL_SCAN_ERR_STALE_SCAN_ID = -8,
 } OwlScanStatus;
 
 typedef enum {
@@ -99,6 +100,7 @@ typedef struct {
     OwlScanMoveReq move_req;
     OwlScanMeasureReq measure_req;
     uint32_t stop_scan_id;
+    uint32_t stop_req_gen;
     OwlScanPointResult point_result;
 } OwlScanAction;
 
@@ -108,6 +110,8 @@ typedef struct {
     OwlScanConfig cfg;
 
     uint32_t active_scan_id;
+    uint32_t max_used_scan_id;
+    uint32_t pending_stop_gen;
     uint32_t req_gen;
     uint32_t scan_start_ms;
     uint32_t stage_start_ms;
@@ -129,6 +133,7 @@ typedef struct {
     uint32_t skipped_unreachable;
     uint32_t late_settled_dropped;
     uint32_t late_sample_dropped;
+    uint32_t late_stop_ack_dropped;
     uint32_t stale_sample_rejected;
 
     uint32_t cancelled_scans[OWL_SCAN_CANCEL_HISTORY_CAP];
@@ -175,6 +180,7 @@ OwlScanStatus OwlScanStop(OwlScanStateMachine *sm,
 
 OwlScanStatus OwlScanOnStopAck(OwlScanStateMachine *sm,
                                uint32_t scan_id,
+                               uint32_t stop_req_gen,
                                uint32_t now_ms,
                                OwlScanAction *out_action);
 

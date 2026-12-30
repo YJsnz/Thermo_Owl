@@ -63,6 +63,7 @@ static void enter_stopping(OwlScanStateMachine *sm,
                            OwlScanAction *action)
 {
     sm->req_gen++;
+    sm->pending_stop_gen = sm->req_gen;
     sm->stop_target_state = target_state;
     sm->stop_ack_pending = 1u;
     sm->stage_start_ms = now_ms;
@@ -70,6 +71,7 @@ static void enter_stopping(OwlScanStateMachine *sm,
     if (action) {
         action->kind = OWL_SCAN_ACTION_STOP;
         action->stop_scan_id = sm->active_scan_id;
+        action->stop_req_gen = sm->pending_stop_gen;
     }
 }
 
@@ -243,6 +245,9 @@ OwlScanStatus OwlScanStart(OwlScanStateMachine *sm,
     if (is_scan_cancelled(sm, scan_id)) {
         return OWL_SCAN_ERR_CANCELLED;
     }
+    if (scan_id <= sm->max_used_scan_id) {
+        return OWL_SCAN_ERR_STALE_SCAN_ID;
+    }
 
     uint32_t reachable = 0u;
     for (uint32_t i = 0u; i < target_count; ++i) {
@@ -266,6 +271,7 @@ OwlScanStatus OwlScanStart(OwlScanStateMachine *sm,
     sm->reachable_count = reachable;
     sm->current_index = 0u;
     sm->active_scan_id = scan_id;
+    sm->max_used_scan_id = scan_id;
     sm->scan_start_ms = now_ms;
     sm->current_attempt = 0u;
     sm->consecutive_move_timeouts = 0u;
@@ -453,16 +459,19 @@ OwlScanStatus OwlScanStop(OwlScanStateMachine *sm,
         sm->state = OWL_SCAN_STATE_CANCELLED;
     } else {
         sm->stop_target_state = OWL_SCAN_STATE_CANCELLED;
+        sm->pending_stop_gen = sm->req_gen;
     }
     if (out_action) {
         out_action->kind = OWL_SCAN_ACTION_STOP;
         out_action->stop_scan_id = stopped_id;
+        out_action->stop_req_gen = sm->req_gen;
     }
     return OWL_SCAN_OK;
 }
 
 OwlScanStatus OwlScanOnStopAck(OwlScanStateMachine *sm,
                                uint32_t scan_id,
+                               uint32_t stop_req_gen,
                                uint32_t now_ms,
                                OwlScanAction *out_action)
 {
@@ -471,10 +480,15 @@ OwlScanStatus OwlScanOnStopAck(OwlScanStateMachine *sm,
     if (!sm) {
         return OWL_SCAN_ERR_INVALID_ARG;
     }
-    if (sm->state != OWL_SCAN_STATE_STOPPING || scan_id != sm->active_scan_id) {
+    if (sm->state != OWL_SCAN_STATE_STOPPING ||
+        scan_id != sm->active_scan_id ||
+        stop_req_gen == 0u ||
+        stop_req_gen != sm->pending_stop_gen) {
+        sm->late_stop_ack_dropped++;
         return OWL_SCAN_OK;
     }
     sm->stop_ack_pending = 0u;
+    sm->pending_stop_gen = 0u;
     sm->state = sm->stop_target_state;
     if (sm->stop_target_state == OWL_SCAN_STATE_FAULT) {
         sm->fault_locked = 1u;
@@ -489,11 +503,16 @@ OwlScanStatus OwlScanClearFault(OwlScanStateMachine *sm,
     if (!sm || verified_cal_id == 0u || !stop_confirmed_externally) {
         return OWL_SCAN_ERR_INVALID_ARG;
     }
-    if (sm->state == OWL_SCAN_STATE_STOPPING) {
+    if (is_scan_active(sm)) {
         return OWL_SCAN_ERR_BUSY;
     }
+    if (sm->state != OWL_SCAN_STATE_FAULT || !sm->fault_locked) {
+        return OWL_SCAN_ERR_INVALID_ARG;
+    }
+    sm->cfg.cal_id = verified_cal_id;
     sm->fault_locked = 0u;
     sm->stop_ack_pending = 0u;
+    sm->pending_stop_gen = 0u;
     sm->req_gen++;
     sm->state = OWL_SCAN_STATE_IDLE;
     return OWL_SCAN_OK;
