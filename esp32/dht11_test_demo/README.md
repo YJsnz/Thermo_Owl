@@ -6,6 +6,8 @@
 
 ## 接线表（推荐 `GPIO 25`）
 
+完整接线图见 [docs/wiring/esp32_tft_dht11_wiring.jpg](../../docs/wiring/esp32_tft_dht11_wiring.jpg) 与 [接线图与上电自查](../../docs/wiring/README.md)。
+
 | DHT11 引脚 | ESP32 引脚 | 说明 |
 |---|---|---|
 | `VCC` / `+` | `3V3` | **禁止将 5V 信号直接接入 ESP32 GPIO** |
