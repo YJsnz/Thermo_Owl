@@ -56,6 +56,17 @@
     return [px, py];
   }
 
+  function projectAnglesToGround(pan_deg, tilt_deg) {
+    const geom = state.geometry;
+    const tref = geom.tilt_ref_cdeg / 100.0;
+    const poff = (geom.pan_offset_cdeg || 0) / 100.0;
+    const pitchDown = tref - tilt_deg;
+    if (pitchDown <= 8 || pitchDown >= 85) return null;
+    const r = geom.height_mm / Math.tan((pitchDown * Math.PI) / 180);
+    const rad = ((pan_deg - poff) * Math.PI) / 180;
+    return [r * Math.sin(rad), r * Math.cos(rad)];
+  }
+
   function renderArena() {
     const g = $("arenaDynamic");
     const geom = state.geometry;
@@ -64,16 +75,47 @@
     const [cx, cy] = mapToSvg(0, (geom.y_near_mm + geom.y_far_mm) / 2);
 
     let html = "";
-    // 1m x 1m 扫描框
-    html += `<rect x="${x0}" y="${y1}" width="${x1 - x0}" height="${y0 - y1}" fill="rgba(30,94,255,0.08)" stroke="#3b82f6" stroke-width="1.6" stroke-dasharray="6 4"/>`;
+    // 理论 1m x 1m 基准虚线框
+    html += `<rect x="${x0}" y="${y1}" width="${x1 - x0}" height="${y0 - y1}" fill="rgba(30,94,255,0.06)" stroke="rgba(96,165,250,0.45)" stroke-width="1.2" stroke-dasharray="6 4"/>`;
     // 中心十字
-    html += `<line x1="${cx - 10}" y1="${cy}" x2="${cx + 10}" y2="${cy}" stroke="rgba(189,211,255,0.4)" stroke-width="1"/>`;
-    html += `<line x1="${cx}" y1="${cy - 10}" x2="${cx}" y2="${cy + 10}" stroke="rgba(189,211,255,0.4)" stroke-width="1"/>`;
+    html += `<line x1="${cx - 10}" y1="${cy}" x2="${cx + 10}" y2="${cy}" stroke="rgba(189,211,255,0.35)" stroke-width="1"/>`;
+    html += `<line x1="${cx}" y1="${cy - 10}" x2="${cx}" y2="${cy + 10}" stroke="rgba(189,211,255,0.35)" stroke-width="1"/>`;
     // 标注
     html += `<text x="${x0}" y="${y1 - 8}" fill="#8da2c6" font-size="11" font-family="monospace">Y=${(geom.y_far_mm / 10).toFixed(0)}cm</text>`;
     html += `<text x="${x0}" y="${y0 + 16}" fill="#8da2c6" font-size="11" font-family="monospace">Y=${(geom.y_near_mm / 10).toFixed(0)}cm</text>`;
 
-    // 4 个顺时针标定角点（当前待录点高亮）
+    // 根据已标定的角点角度，实时绘制真实标定多边形与 6x6 网格预览
+    const projected = state.controlPoints.map((cp) => {
+      if (cp.pan_deg === null) return null;
+      const gxy = projectAnglesToGround(cp.pan_deg, cp.tilt_deg);
+      if (!gxy) return null;
+      return mapToSvg(
+        Math.max(-650, Math.min(650, gxy[0])),
+        Math.max(350, Math.min(1650, gxy[1]))
+      );
+    });
+    const recPts = projected.filter(Boolean);
+    if (recPts.length >= 2) {
+      const ptsAttr = recPts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+      html +=
+        recPts.length === 4
+          ? `<polygon points="${ptsAttr}" fill="rgba(52,211,153,0.14)" stroke="#34d399" stroke-width="2.2"/>`
+          : `<polyline points="${ptsAttr}" fill="none" stroke="#34d399" stroke-width="2" stroke-dasharray="4 3"/>`;
+    }
+    if (projected[0] && projected[1] && projected[2] && projected[3]) {
+      const [tl, tr, br, bl] = projected;
+      for (let r = 0; r < 6; r++) {
+        const v = r / 5;
+        for (let c = 0; c < 6; c++) {
+          const u = c / 5;
+          const gx = (1 - v) * ((1 - u) * bl[0] + u * br[0]) + v * ((1 - u) * tl[0] + u * tr[0]);
+          const gy = (1 - v) * ((1 - u) * bl[1] + u * br[1]) + v * ((1 - u) * tl[1] + u * tr[1]);
+          html += `<circle cx="${gx.toFixed(1)}" cy="${gy.toFixed(1)}" r="2" fill="rgba(52,211,153,0.65)"/>`;
+        }
+      }
+    }
+
+    // 4 个顺时针标定角点（当前待录点高亮；已录点同时在真实投影处画实心绿点）
     state.controlPoints.forEach((cp, idx) => {
       const [px, py] = mapToSvg(cp.x_mm, cp.y_mm);
       const done = cp.pan_deg !== null;
@@ -82,8 +124,12 @@
       if (isCur) {
         html += `<circle cx="${px}" cy="${py}" r="14" fill="rgba(96,165,250,0.16)" stroke="#60a5fa" stroke-width="1.5" stroke-dasharray="3 2"/>`;
       }
-      html += `<polygon points="${px},${py - 8} ${px + 8},${py} ${px},${py + 8} ${px - 8},${py}" fill="${done ? "rgba(52,211,153,0.32)" : "rgba(56,189,248,0.18)"}" stroke="${color}" stroke-width="1.8"/>`;
-      html += `<text x="${px + 13}" y="${py + 4}" fill="${color}" font-size="11" font-weight="700" font-family="monospace">${idx + 1}:${cp.label}</text>`;
+      html += `<polygon points="${px},${py - 7} ${px + 7},${py} ${px},${py + 7} ${px - 7},${py}" fill="${done ? "rgba(52,211,153,0.22)" : "rgba(56,189,248,0.18)"}" stroke="${color}" stroke-width="1.5"/>`;
+      html += `<text x="${px + 12}" y="${py + 4}" fill="${color}" font-size="11" font-weight="700" font-family="monospace">${idx + 1}:${cp.label}</text>`;
+      if (projected[idx]) {
+        const [rx, ry] = projected[idx];
+        html += `<circle cx="${rx}" cy="${ry}" r="4.5" fill="#34d399" stroke="#064e3b" stroke-width="1.2"/>`;
+      }
     });
 
     // 2 个独立验证点 + 误差向量
@@ -99,16 +145,9 @@
     }
 
     // 估算当前激光落点
-    const tref = geom.tilt_ref_cdeg / 100.0;
-    const poff = (geom.pan_offset_cdeg || 0) / 100.0;
-    const pitchDown = tref - state.gimbal.tilt_deg;
-    let lx = 0, ly = (geom.y_near_mm + geom.y_far_mm) / 2;
-    if (pitchDown > 8 && pitchDown < 85) {
-      const r = geom.height_mm / Math.tan((pitchDown * Math.PI) / 180);
-      const rad = ((state.gimbal.pan_deg - poff) * Math.PI) / 180;
-      lx = r * Math.sin(rad);
-      ly = r * Math.cos(rad);
-    }
+    const lxy = projectAnglesToGround(state.gimbal.pan_deg, state.gimbal.tilt_deg);
+    const lx = lxy ? lxy[0] : 0;
+    const ly = lxy ? lxy[1] : (geom.y_near_mm + geom.y_far_mm) / 2;
     const [sx, sy] = mapToSvg(
       Math.max(-650, Math.min(650, lx)),
       Math.max(350, Math.min(1650, ly))
@@ -466,8 +505,8 @@
   };
 
   $("qSquareBtn").onclick = () => api("/api/v1/gimbal/square", { method: "POST", body: JSON.stringify({ laps: 1 }) }).catch((e) => alert(e.message));
-  $("qCornersBtn").onclick = () => api("/api/v1/gimbal/raw", { method: "POST", body: JSON.stringify({ command: "CORNERS" }) }).catch((e) => alert(e.message));
-  $("qStartBtn").onclick = () => api("/api/v1/gimbal/raw", { method: "POST", body: JSON.stringify({ command: "START" }) }).catch((e) => alert(e.message));
+  $("qCornersBtn").onclick = () => api("/api/v1/gimbal/corners", { method: "POST" }).catch((e) => alert(e.message));
+  $("qStartBtn").onclick = () => api("/api/v1/gimbal/start", { method: "POST" }).catch((e) => alert(e.message));
   $("speedSlider").oninput = () => ($("speedVal").textContent = `${$("speedSlider").value} °/s`);
   $("applySpeedBtn").onclick = () => api("/api/v1/gimbal/sqspeed", { method: "POST", body: JSON.stringify({ deg_s: Number($("speedSlider").value) }) }).catch((e) => alert(e.message));
   $("refreshHistBtn").onclick = refreshHistory;

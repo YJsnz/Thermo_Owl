@@ -352,7 +352,22 @@ class GimbalSerialBridge:
                 time.sleep(0.05)
         return self.get_status()
 
+    def ensure_armed(self) -> None:
+        with self._lock:
+            need = self._connected and self.state["calibrated"] and not self.state["armed"]
+        if need:
+            sid = self._next_session()
+            self.send_raw(f"ARM {sid}")
+            if not self._mock:
+                deadline = time.monotonic() + 0.6
+                while time.monotonic() < deadline:
+                    with self._lock:
+                        if self.state["armed"]:
+                            break
+                    time.sleep(0.04)
+
     def goto(self, pan_deg: float, tilt_deg: float) -> dict[str, Any]:
+        self.ensure_armed()
         p = max(-75.0, min(70.0, float(pan_deg)))
         t = max(-130.0, min(30.0, float(tilt_deg)))
         self.send_raw(f"GOTO {p:.1f} {t:.1f}")
@@ -367,9 +382,25 @@ class GimbalSerialBridge:
         return self.goto(p, t)
 
     def home(self) -> dict[str, Any]:
+        self.ensure_armed()
         self.send_raw("HOME")
         if not self._mock:
             time.sleep(0.12)
+        return self.get_status()
+
+    def square(self, laps: int = 1) -> dict[str, Any]:
+        self.ensure_armed()
+        self.send_raw(f"SQUARE {laps}")
+        return self.get_status()
+
+    def corners(self) -> dict[str, Any]:
+        self.ensure_armed()
+        self.send_raw("CORNERS")
+        return self.get_status()
+
+    def start_scan(self) -> dict[str, Any]:
+        self.ensure_armed()
+        self.send_raw("START")
         return self.get_status()
 
     def apply_square_corners(self, corners: list[dict[str, Any]]) -> dict[str, Any]:

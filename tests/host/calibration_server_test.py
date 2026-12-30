@@ -118,7 +118,10 @@ def test_api_mock_flow_and_validation_gate(tmp_path: Path) -> None:
     )
     assert ac.status_code == 200 and ac.json()["applied_corners"] == 4
 
-    # Stop releases torque and disarms
+    # Stop releases torque and disarms; quick demos auto re-arm
     st = client.post("/api/v1/gimbal/stop").json()["status"]
     assert st["armed"] is False and st["pwm"] is False
+    assert client.post("/api/v1/gimbal/corners").status_code == 200
+    assert client.post("/api/v1/gimbal/start").status_code == 200
+    assert client.post("/api/v1/gimbal/home").json()["status"]["armed"] is True
     client.post("/api/v1/gimbal/disconnect")

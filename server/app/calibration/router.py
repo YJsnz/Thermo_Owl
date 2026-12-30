@@ -172,8 +172,23 @@ def apply_corners(req: ApplyCornersReq) -> dict[str, Any]:
 @router.post("/gimbal/square")
 def run_square(req: SquareReq) -> dict[str, Any]:
     try:
-        bridge.send_raw(f"SQUARE {req.laps}")
-        return {"status": bridge.get_status()}
+        return {"status": bridge.square(req.laps)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/gimbal/corners")
+def run_corners() -> dict[str, Any]:
+    try:
+        return {"status": bridge.corners()}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/gimbal/start")
+def run_start_scan() -> dict[str, Any]:
+    try:
+        return {"status": bridge.start_scan()}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -248,6 +263,8 @@ def save_calibration(req: SaveCalReq) -> dict[str, Any]:
 
     applied = False
     if req.apply_to_device and saved["is_active"] and bridge.get_status()["connected"]:
+        if len(req.control_points) == 4 and all(p.get("pan_deg") is not None for p in req.control_points):
+            bridge.apply_square_corners(req.control_points)
         bridge.apply_geometry(req.geometry)
         applied = True
 
