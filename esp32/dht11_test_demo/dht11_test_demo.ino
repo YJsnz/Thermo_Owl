@@ -131,15 +131,22 @@ static void draw_ui(OwlDht11Status st, const OwlSample &ts, const OwlSample &rs,
 
   char buf[64];
   if (OwlSampleUsable(&ts)) {
+    tft.setTextSize(1);
+    tft.setTextColor(MUTED, PANEL);
+    tft.setCursor(32, 57);
+    tft.print("AIR TEMP");
+    tft.setCursor(220, 57);
+    tft.print("HUMIDITY");
+
     tft.setTextColor(OK_COL, PANEL);
     tft.setTextSize(3);
     snprintf(buf, sizeof(buf), "%.1f C", ts.value / 100.0f);
-    tft.setCursor(32, 68);
+    tft.setCursor(32, 72);
     tft.print(buf);
 
     tft.setTextColor(ACCENT, PANEL);
     snprintf(buf, sizeof(buf), "%ld %%", (long)rs.value);
-    tft.setCursor(220, 68);
+    tft.setCursor(220, 72);
     tft.print(buf);
 
     tft.setTextColor(MUTED, PANEL);
@@ -204,6 +211,15 @@ static void draw_ui(OwlDht11Status st, const OwlSample &ts, const OwlSample &rs,
     t_max = mid + 200;
   }
 
+  tft.setTextSize(1);
+  tft.setTextColor(MUTED, BG);
+  snprintf(buf, sizeof(buf), "%.1fC", t_max / 100.0f);
+  tft.setCursor(cx + 8, cy + 4);
+  tft.print(buf);
+  snprintf(buf, sizeof(buf), "%.1fC", t_min / 100.0f);
+  tft.setCursor(cx + 8, cy + ch - 12);
+  tft.print(buf);
+
   bool have_prev = false;
   int px = 0, py = 0;
   for (int i = 0; i < hist_count; ++i) {
@@ -240,7 +256,7 @@ void setup() {
     tft.setTextColor(0xFFFF, 0x0842);
     tft.setTextSize(2);
     tft.setCursor(16, 18);
-    tft.print("Thermo_Owl · DHT11 (GPIO25)");
+    tft.print("Thermo_Owl | DHT11 (GPIO25)");
     tft.setTextSize(1);
     tft.setTextColor(0x9CD3, 0x0842);
     tft.setCursor(356, 24);
