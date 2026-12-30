@@ -26,6 +26,7 @@
 - [ ] 自写 SSD1309 初始化与按页刷新，验证复位、全亮、棋盘格和坐标方向。
   - 已实现驱动与差异页刷新，主机模拟总线测试通过。实物验证待完成，见 [OLED 演示](firmware/app/oled_demo/README.md)。
 - [ ] 实现 DHT11 脉冲解码、校验、超时和重试。用错误帧验证缺测处理。
+  - 已完成平台无关纯 C 驱动 [firmware/drivers/dht11.{h,c}](firmware/drivers/README.md)、[主机回放测试](tests/host/dht11_test.c) 与 ESP32 彩屏实测（见[实测记录](traces/esp32-dht11/README.md)）；待小熊派 Hi3861 迁移、正式电源接线与 Wi-Fi 忙态校验失败率对比。
 - [ ] 实现 history 环形缓存、M4 摘要、时间刻度和 OLED 曲线，保留极值和缺口。
   - [x] 模拟曲线在 OLED 上显示，持续刷新及独立供电经用户现场确认。见[上板记录](traces/oled-simulation/README.md)。
   - [ ] 完成多级长期摘要和 DHT11 实测输入联调。

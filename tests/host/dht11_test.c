@@ -131,6 +131,11 @@ static void test_decode_frame_cases(void)
     uint8_t bad_t[5] = {50u, 0u, 70u, 0u, 120u};
     assert(OwlDht11DecodeFrame(bad_t, &r) == OWL_DHT11_BAD_DATA);
     assert(r.flags == (OWL_INVALID | OWL_OUT_OF_RANGE));
+
+    /* 100.5 %RH exceeds 100.0 %RH physical limit */
+    uint8_t bad_rh_dec[5] = {100u, 5u, 24u, 0u, 129u};
+    assert(OwlDht11DecodeFrame(bad_rh_dec, &r) == OWL_DHT11_BAD_DATA);
+    assert(r.flags == (OWL_INVALID | OWL_OUT_OF_RANGE));
 }
 
 static void test_waveform_wrap_and_errors(void)
@@ -177,6 +182,23 @@ static void test_waveform_wrap_and_errors(void)
     assert(OwlDht11Read(&dev, 0x00001800u, &ts, &rs, &reading) == OWL_DHT11_IO_ERROR);
     assert((ts.flags & (OWL_INVALID | OWL_IO_ERROR)) == (OWL_INVALID | OWL_IO_ERROR));
     assert(dev.stats.io_error_count == 1u && dev.stats.consecutive_failures == 2u);
+
+    /* 5. Monotonic timestamp regression must be rejected without touching bus */
+    fake.force_io_err = 0;
+    prev_trig = fake.trigger_count;
+    assert(OwlDht11Read(&dev, 0x00001000u, &ts, &rs, &reading) == OWL_DHT11_IO_ERROR);
+    assert(fake.trigger_count == prev_trig);
+    assert((ts.flags & (OWL_INVALID | OWL_BAD_TIME)) == (OWL_INVALID | OWL_BAD_TIME));
+    assert(!OwlSampleUsable(&ts) && !OwlSampleUsable(&rs));
+
+    /* 6. Line stuck low (short-to-GND / missing pull-up) must timeout */
+    fake.count = 0u;
+    fake.idx = 0u;
+    fake.current_level = 0;
+    fake.now = 5000u;
+    fake.now_step = 10u;
+    assert(OwlDht11Read(&dev, 0x00003000u, &ts, &rs, &reading) == OWL_DHT11_TIMEOUT);
+    assert((ts.flags & (OWL_INVALID | OWL_TIMEOUT)) == (OWL_INVALID | OWL_TIMEOUT));
 }
 
 int main(void)

@@ -113,7 +113,8 @@ OwlDht11Status OwlDht11DecodeFrame(const uint8_t raw[5], OwlDht11Reading *out)
     uint8_t t_dec_raw = frame[3];
     uint8_t t_dec = (uint8_t)(t_dec_raw & 0x7Fu);
 
-    if (rh_int > 100u || rh_dec > 9u || t_int > 60u || t_dec > 9u) {
+    if (rh_int > 100u || rh_dec > 9u || (rh_int == 100u && rh_dec > 0u) ||
+        t_int > 60u || t_dec > 9u || (t_int == 60u && t_dec > 0u)) {
         out->flags = OWL_INVALID | OWL_OUT_OF_RANGE;
         return OWL_DHT11_BAD_DATA;
     }
@@ -164,9 +165,23 @@ OwlDht11Status OwlDht11Read(OwlDht11 *dev,
     if (!dev || !hal_valid(&dev->hal)) {
         return OWL_DHT11_IO_ERROR;
     }
-    if (dev->has_triggered &&
-        (uint32_t)(t_mono_ms - dev->last_trigger_ms) < dev->min_interval_ms) {
-        return OWL_DHT11_NOT_READY;
+    if (dev->has_triggered) {
+        uint32_t dt_ms = (uint32_t)(t_mono_ms - dev->last_trigger_ms);
+        if (dt_ms >= 0x80000000u) {
+            OwlDht11Reading bad;
+            memset(&bad, 0, sizeof(bad));
+            bad.flags = OWL_INVALID | OWL_BAD_TIME;
+            dev->stats.io_error_count++;
+            dev->stats.consecutive_failures++;
+            fill_samples(dev, t_mono_ms, &bad, temp_out, rh_out);
+            if (raw_out) {
+                *raw_out = bad;
+            }
+            return OWL_DHT11_IO_ERROR;
+        }
+        if (dt_ms < dev->min_interval_ms) {
+            return OWL_DHT11_NOT_READY;
+        }
     }
 
     dev->has_triggered = true;
@@ -181,8 +196,11 @@ OwlDht11Status OwlDht11Read(OwlDht11 *dev,
     dev->hal.delay_ms(dev->hal.ctx, dev->start_low_ms);
     dev->hal.set_input_pullup(dev->hal.ctx);
 
-    /* 2. Wait for sensor response: release high -> 80 us low -> 80 us high. */
-    int rc = wait_for_level(&dev->hal, 0, DHT11_WAIT_RELEASE_TIMEOUT_US, NULL);
+    /* 2. Confirm bus releases high (catches short-to-GND / missing pull-up), then sensor 80us low + 80us high. */
+    int rc = wait_for_level(&dev->hal, 1, 60u, NULL);
+    if (rc == 0) {
+        rc = wait_for_level(&dev->hal, 0, DHT11_WAIT_RELEASE_TIMEOUT_US, NULL);
+    }
     if (rc == 0) {
         rc = wait_for_level(&dev->hal, 1, DHT11_RESP_LOW_TIMEOUT_US, NULL);
     }
