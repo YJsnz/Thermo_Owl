@@ -1,0 +1,200 @@
+#include "bh1750.h"
+
+#include <string.h>
+
+#define BH1750_CMD_POWER_ON 0x01u
+#define BH1750_CMD_MTREG_HI 0x40u
+#define BH1750_CMD_MTREG_LO 0x60u
+
+static bool hal_valid(const OwlBh1750Hal *hal)
+{
+    return hal && hal->i2c_write && hal->i2c_read;
+}
+
+static bool addr_valid(uint8_t addr7)
+{
+    return addr7 == OWL_BH1750_ADDR_LOW || addr7 == OWL_BH1750_ADDR_HIGH;
+}
+
+static bool mode_valid(OwlBh1750Mode mode)
+{
+    return mode == OWL_BH1750_CONT_HIGH_RES ||
+           mode == OWL_BH1750_ONE_TIME_HIGH_RES ||
+           mode == OWL_BH1750_ONE_TIME_HIGH_RES2 ||
+           mode == OWL_BH1750_ONE_TIME_LOW_RES;
+}
+
+static uint32_t base_conv_ms(OwlBh1750Mode mode, uint8_t mtreg)
+{
+    uint32_t base = (mode == OWL_BH1750_ONE_TIME_LOW_RES) ? 24u : 180u;
+    /* Scale conversion wait proportionally when MTreg differs from default 69. */
+    uint32_t scaled = (base * (uint32_t)mtreg + (OWL_BH1750_DEFAULT_MTREG - 1u)) /
+                      OWL_BH1750_DEFAULT_MTREG;
+    return scaled < 16u ? 16u : scaled;
+}
+
+int OwlBh1750Init(OwlBh1750 *dev, const OwlBh1750Hal *hal,
+                  uint8_t addr7, OwlBh1750Mode mode, uint32_t boot_id)
+{
+    if (!dev || !hal_valid(hal) || !addr_valid(addr7) || !mode_valid(mode)) {
+        return -1;
+    }
+    memset(dev, 0, sizeof(*dev));
+    dev->hal = *hal;
+    dev->addr7 = addr7;
+    dev->mode = mode;
+    dev->mtreg = OWL_BH1750_DEFAULT_MTREG;
+    dev->detect_occlusion = true;
+    dev->boot_id = boot_id;
+    dev->seq = 1u;
+    return 0;
+}
+
+OwlBh1750Status OwlBh1750SetMtreg(OwlBh1750 *dev, uint8_t mtreg)
+{
+    if (!dev || !hal_valid(&dev->hal) ||
+        mtreg < OWL_BH1750_MIN_MTREG || mtreg > OWL_BH1750_MAX_MTREG) {
+        return OWL_BH1750_BAD_DATA;
+    }
+    uint8_t hi = (uint8_t)(BH1750_CMD_MTREG_HI | (mtreg >> 5u));
+    uint8_t lo = (uint8_t)(BH1750_CMD_MTREG_LO | (mtreg & 0x1Fu));
+    if (dev->hal.i2c_write(dev->hal.ctx, dev->addr7, &hi, 1u) != 0 ||
+        dev->hal.i2c_write(dev->hal.ctx, dev->addr7, &lo, 1u) != 0) {
+        dev->stats.io_error_count++;
+        dev->stats.consecutive_failures++;
+        return OWL_BH1750_IO_ERROR;
+    }
+    dev->mtreg = mtreg;
+    return OWL_BH1750_OK;
+}
+
+OwlBh1750Status OwlBh1750DecodeRaw(uint16_t raw16, OwlBh1750Mode mode,
+                                   uint8_t mtreg, bool detect_occlusion,
+                                   OwlBh1750Reading *out)
+{
+    if (!out || !mode_valid(mode) ||
+        mtreg < OWL_BH1750_MIN_MTREG || mtreg > OWL_BH1750_MAX_MTREG) {
+        return OWL_BH1750_BAD_DATA;
+    }
+    memset(out, 0, sizeof(*out));
+    out->raw = raw16;
+
+    if (raw16 == 0xFFFFu) {
+        out->flags = OWL_INVALID | OWL_SATURATED;
+        return OWL_BH1750_BAD_DATA;
+    }
+    if (detect_occlusion && raw16 == 0u) {
+        out->flags = OWL_INVALID | OWL_OCCLUDED;
+        return OWL_BH1750_BAD_DATA;
+    }
+
+    /* Default (mtreg=69, H-res): lux = round(raw / 1.2) = (raw * 10 + 6) / 12 */
+    uint64_t num = (uint64_t)raw16 * OWL_BH1750_DEFAULT_MTREG * 10u;
+    uint64_t den = 12u * (uint64_t)mtreg;
+    if (mode == OWL_BH1750_ONE_TIME_HIGH_RES2) {
+        den *= 2u;
+    }
+    out->lux = (int32_t)((num + den / 2u) / den);
+    out->flags = 0u;
+    return OWL_BH1750_OK;
+}
+
+static void fill_sample(OwlBh1750 *dev, uint32_t t_mono_ms,
+                        const OwlBh1750Reading *reading, OwlSample *out)
+{
+    if (!out) {
+        return;
+    }
+    out->boot_id = dev->boot_id;
+    out->seq = dev->seq++;
+    out->t_mono_ms = t_mono_ms;
+    out->kind = OWL_LIGHT;
+    out->value = reading->lux;
+    out->unit = OWL_LUX;
+    out->flags = reading->flags;
+}
+
+OwlBh1750Status OwlBh1750Start(OwlBh1750 *dev, uint32_t t_mono_ms, uint32_t *due_ms)
+{
+    if (!dev || !hal_valid(&dev->hal)) {
+        return OWL_BH1750_IO_ERROR;
+    }
+    uint8_t pwr = BH1750_CMD_POWER_ON;
+    uint8_t cmd = (uint8_t)dev->mode;
+    if (dev->hal.i2c_write(dev->hal.ctx, dev->addr7, &pwr, 1u) != 0 ||
+        dev->hal.i2c_write(dev->hal.ctx, dev->addr7, &cmd, 1u) != 0) {
+        dev->pending = false;
+        dev->stats.io_error_count++;
+        dev->stats.consecutive_failures++;
+        return OWL_BH1750_IO_ERROR;
+    }
+    dev->start_ms = t_mono_ms;
+    dev->conv_ms = base_conv_ms(dev->mode, dev->mtreg);
+    dev->pending = true;
+    if (due_ms) {
+        *due_ms = t_mono_ms + dev->conv_ms;
+    }
+    return OWL_BH1750_OK;
+}
+
+OwlBh1750Status OwlBh1750Read(OwlBh1750 *dev, uint32_t t_mono_ms,
+                              OwlSample *sample_out, OwlBh1750Reading *reading_out)
+{
+    if (!dev || !hal_valid(&dev->hal)) {
+        return OWL_BH1750_IO_ERROR;
+    }
+    if (!dev->pending) {
+        return OWL_BH1750_NOT_READY;
+    }
+
+    uint32_t dt_ms = (uint32_t)(t_mono_ms - dev->start_ms);
+    if (dt_ms >= 0x80000000u) {
+        OwlBh1750Reading bad;
+        memset(&bad, 0, sizeof(bad));
+        bad.flags = OWL_INVALID | OWL_BAD_TIME;
+        dev->pending = false;
+        dev->stats.io_error_count++;
+        dev->stats.consecutive_failures++;
+        fill_sample(dev, t_mono_ms, &bad, sample_out);
+        if (reading_out) {
+            *reading_out = bad;
+        }
+        return OWL_BH1750_IO_ERROR;
+    }
+    if (dt_ms < dev->conv_ms) {
+        return OWL_BH1750_NOT_READY;
+    }
+
+    dev->pending = false;
+    uint8_t buf[2] = {0u, 0u};
+    OwlBh1750Reading reading;
+    memset(&reading, 0, sizeof(reading));
+    OwlBh1750Status st;
+
+    if (dev->hal.i2c_read(dev->hal.ctx, dev->addr7, buf, 2u) != 0) {
+        reading.flags = OWL_INVALID | OWL_IO_ERROR;
+        dev->stats.io_error_count++;
+        dev->stats.consecutive_failures++;
+        st = OWL_BH1750_IO_ERROR;
+    } else {
+        uint16_t raw16 = (uint16_t)(((uint16_t)buf[0] << 8u) | buf[1]);
+        st = OwlBh1750DecodeRaw(raw16, dev->mode, dev->mtreg,
+                                dev->detect_occlusion, &reading);
+        if (st == OWL_BH1750_OK) {
+            dev->stats.ok_count++;
+            dev->stats.consecutive_failures = 0u;
+        } else if ((reading.flags & OWL_SATURATED) != 0u) {
+            dev->stats.saturated_count++;
+            dev->stats.consecutive_failures++;
+        } else if ((reading.flags & OWL_OCCLUDED) != 0u) {
+            dev->stats.occluded_count++;
+            dev->stats.consecutive_failures++;
+        }
+    }
+
+    fill_sample(dev, t_mono_ms, &reading, sample_out);
+    if (reading_out) {
+        *reading_out = reading;
+    }
+    return st;
+}
