@@ -104,6 +104,20 @@ def test_api_mock_flow_and_validation_gate(tmp_path: Path) -> None:
     assert good_save["is_active"] is True
     assert good_save["applied_to_device"] is True
 
+    # Apply clockwise 4 calibrated corners directly to SQUARE
+    ac = client.post(
+        "/api/v1/gimbal/apply-corners",
+        json={
+            "corners": [
+                {"label": "TL", "pan_deg": -18.4, "tilt_deg": 9.5},
+                {"label": "TR", "pan_deg": 18.4, "tilt_deg": 9.5},
+                {"label": "BR", "pan_deg": 45.0, "tilt_deg": -11.7},
+                {"label": "BL", "pan_deg": -45.0, "tilt_deg": -11.7},
+            ]
+        },
+    )
+    assert ac.status_code == 200 and ac.json()["applied_corners"] == 4
+
     # Stop releases torque and disarms
     st = client.post("/api/v1/gimbal/stop").json()["status"]
     assert st["armed"] is False and st["pwm"] is False

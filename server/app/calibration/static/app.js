@@ -22,11 +22,13 @@
       y_far_mm: 1500,
       x_half_mm: 500,
     },
+    // 顺时针录点顺序：1 左上(TL) -> 2 右上(TR) -> 3 右下(BR) -> 4 左下(BL)
+    activeCpIdx: 0,
     controlPoints: [
-      { label: "BL", x_mm: -500, y_mm: 500, pan_deg: null, tilt_deg: null },
-      { label: "BR", x_mm: 500, y_mm: 500, pan_deg: null, tilt_deg: null },
-      { label: "TR", x_mm: 500, y_mm: 1500, pan_deg: null, tilt_deg: null },
-      { label: "TL", x_mm: -500, y_mm: 1500, pan_deg: null, tilt_deg: null },
+      { label: "TL", name: "① 左上", x_mm: -500, y_mm: 1500, pan_deg: null, tilt_deg: null },
+      { label: "TR", name: "② 右上", x_mm: 500, y_mm: 1500, pan_deg: null, tilt_deg: null },
+      { label: "BR", name: "③ 右下", x_mm: 500, y_mm: 500, pan_deg: null, tilt_deg: null },
+      { label: "BL", name: "④ 左下", x_mm: -500, y_mm: 500, pan_deg: null, tilt_deg: null },
     ],
     validationPoints: [
       { label: "VAL1", x_mm: 0, y_mm: 1000, measured_dx_mm: 0, measured_dy_mm: 0, error_mm: null },
@@ -71,14 +73,18 @@
     html += `<text x="${x0}" y="${y1 - 8}" fill="#8da2c6" font-size="11" font-family="monospace">Y=${(geom.y_far_mm / 10).toFixed(0)}cm</text>`;
     html += `<text x="${x0}" y="${y0 + 16}" fill="#8da2c6" font-size="11" font-family="monospace">Y=${(geom.y_near_mm / 10).toFixed(0)}cm</text>`;
 
-    // 4 个标定角点
-    for (const cp of state.controlPoints) {
+    // 4 个顺时针标定角点（当前待录点高亮）
+    state.controlPoints.forEach((cp, idx) => {
       const [px, py] = mapToSvg(cp.x_mm, cp.y_mm);
       const done = cp.pan_deg !== null;
-      const color = done ? "#34d399" : "#38bdf8";
-      html += `<polygon points="${px},${py - 8} ${px + 8},${py} ${px},${py + 8} ${px - 8},${py}" fill="${done ? "rgba(52,211,153,0.28)" : "rgba(56,189,248,0.18)"}" stroke="${color}" stroke-width="1.8"/>`;
-      html += `<text x="${px + 12}" y="${py + 4}" fill="${color}" font-size="11" font-weight="700" font-family="monospace">${cp.label}</text>`;
-    }
+      const isCur = idx === state.activeCpIdx;
+      const color = done ? "#34d399" : isCur ? "#60a5fa" : "#38bdf8";
+      if (isCur) {
+        html += `<circle cx="${px}" cy="${py}" r="14" fill="rgba(96,165,250,0.16)" stroke="#60a5fa" stroke-width="1.5" stroke-dasharray="3 2"/>`;
+      }
+      html += `<polygon points="${px},${py - 8} ${px + 8},${py} ${px},${py + 8} ${px - 8},${py}" fill="${done ? "rgba(52,211,153,0.32)" : "rgba(56,189,248,0.18)"}" stroke="${color}" stroke-width="1.8"/>`;
+      html += `<text x="${px + 13}" y="${py + 4}" fill="${color}" font-size="11" font-weight="700" font-family="monospace">${idx + 1}:${cp.label}</text>`;
+    });
 
     // 2 个独立验证点 + 误差向量
     for (const vp of state.validationPoints) {
@@ -152,17 +158,47 @@
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
+  async function autoSolveIfReady() {
+    if (state.controlPoints.some((p) => p.pan_deg === null)) return;
+    try {
+      const d = await api("/api/v1/calibration/solve", {
+        method: "POST",
+        body: JSON.stringify({ control_points: state.controlPoints }),
+      });
+      state.geometry = d.geometry;
+      state.fitSummary = d;
+      $("fitResult").innerHTML =
+        `已自动拟合：H=${d.geometry.height_mm}mm · tilt_ref=${(d.geometry.tilt_ref_cdeg / 100).toFixed(1)}° · pan_off=${(d.geometry.pan_offset_cdeg / 100).toFixed(1)}°<br/>` +
+        `残差 RMSE=${d.fit_angle_rmse_deg}° (max ${d.fit_angle_max_deg}°)`;
+      renderArena();
+    } catch {}
+  }
+
+  function recordControlPoint(idx) {
+    state.controlPoints[idx].pan_deg = Number(state.gimbal.pan_deg.toFixed(2));
+    state.controlPoints[idx].tilt_deg = Number(state.gimbal.tilt_deg.toFixed(2));
+    // 自动推进到下一个未记录角点（顺时针循环）
+    const nextIdx = (idx + 1) % state.controlPoints.length;
+    state.activeCpIdx = nextIdx;
+    renderControlPoints();
+    renderArena();
+    autoSolveIfReady();
+  }
+
   function renderControlPoints() {
+    const curCp = state.controlPoints[state.activeCpIdx] || state.controlPoints[0];
+    const recBtn = $("recordNextBtn");
+    if (recBtn) recBtn.textContent = `● 记录当前角点（${curCp.name || curCp.label}）`;
     $("cpList").innerHTML = state.controlPoints
       .map(
         (cp, idx) => `
-      <div class="pt-row ${cp.pan_deg !== null ? "done" : ""}">
+      <div class="pt-row ${cp.pan_deg !== null ? "done" : ""} ${idx === state.activeCpIdx ? "active-cp" : ""}" data-select-cp="${idx}">
         <span class="pt-tag">${cp.label}</span>
         <div class="pt-meta">
-          <span>(${cp.x_mm} mm, ${cp.y_mm} mm)</span>
+          <span>${cp.name || cp.label}</span>
           <span class="pt-coord">${
             cp.pan_deg !== null
-              ? `已记录: ${cp.pan_deg.toFixed(1)}°, ${cp.tilt_deg.toFixed(1)}°`
+              ? `${cp.pan_deg.toFixed(1)}°, ${cp.tilt_deg.toFixed(1)}°`
               : "未记录"
           }</span>
         </div>
@@ -170,14 +206,16 @@
       </div>`
       )
       .join("");
-    document.querySelectorAll("[data-record-cp]").forEach((btn) => {
-      btn.onclick = () => {
-        const i = Number(btn.dataset.recordCp);
-        state.controlPoints[i].pan_deg = Number(state.gimbal.pan_deg.toFixed(2));
-        state.controlPoints[i].tilt_deg = Number(state.gimbal.tilt_deg.toFixed(2));
+    document.querySelectorAll("[data-select-cp]").forEach((row) => {
+      row.onclick = (e) => {
+        if (e.target.closest("[data-record-cp]")) return;
+        state.activeCpIdx = Number(row.dataset.selectCp);
         renderControlPoints();
         renderArena();
       };
+    });
+    document.querySelectorAll("[data-record-cp]").forEach((btn) => {
+      btn.onclick = () => recordControlPoint(Number(btn.dataset.recordCp));
     });
   }
 
@@ -338,29 +376,35 @@
     };
   });
 
-  $("solveBtn").onclick = async () => {
-    const missing = state.controlPoints.filter((p) => p.pan_deg === null);
-    if (missing.length) {
-      alert(`请先记录剩余角点：${missing.map((m) => m.label).join(", ")}`);
-      return;
-    }
-    try {
-      const d = await api("/api/v1/calibration/solve", {
-        method: "POST",
-        body: JSON.stringify({ control_points: state.controlPoints }),
-      });
-      state.geometry = d.geometry;
-      state.fitSummary = d;
-      $("fitResult").innerHTML =
-        `H = ${d.geometry.height_mm} mm<br/>` +
-        `tilt_ref = ${(d.geometry.tilt_ref_cdeg / 100).toFixed(2)}°<br/>` +
-        `pan_offset = ${(d.geometry.pan_offset_cdeg / 100).toFixed(2)}°<br/>` +
-        `角度残差 RMSE = ${d.fit_angle_rmse_deg}° (max ${d.fit_angle_max_deg}°)`;
-      renderArena();
-    } catch (e) {
-      alert(e.message);
-    }
-  };
+  const recNextBtn = $("recordNextBtn");
+  if (recNextBtn) recNextBtn.onclick = () => recordControlPoint(state.activeCpIdx);
+
+  const applyCornersBtn = $("applyCornersBtn");
+  if (applyCornersBtn) {
+    applyCornersBtn.onclick = async () => {
+      const missing = state.controlPoints.filter((p) => p.pan_deg === null);
+      if (missing.length) {
+        alert(`请先按顺时针录完剩余角点：${missing.map((m) => m.label).join(", ")}`);
+        return;
+      }
+      try {
+        const d = await api("/api/v1/gimbal/apply-corners", {
+          method: "POST",
+          body: JSON.stringify({ corners: state.controlPoints, geometry: state.geometry }),
+        });
+        renderStatus(d.status);
+        $("fitResult").innerHTML = `<span style="color:#0b875b;font-weight:700">✓ 已将 4 个顺时针角点下发到画正方形程序（SQCORNERS + GEOM）</span>`;
+      } catch (e) {
+        alert(e.message);
+      }
+    };
+  }
+
+  const drawCalSqBtn = $("drawCalSqBtn");
+  if (drawCalSqBtn) {
+    drawCalSqBtn.onclick = () =>
+      api("/api/v1/gimbal/square", { method: "POST", body: JSON.stringify({ laps: 1 }) }).catch((e) => alert(e.message));
+  }
 
   $("validateBtn").onclick = async () => {
     try {
@@ -448,6 +492,11 @@
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
     if (e.key === "Escape") {
       $("estopBtn").click();
+      return;
+    }
+    if (e.code === "Space" && state.step === 1) {
+      e.preventDefault();
+      recordControlPoint(state.activeCpIdx);
       return;
     }
     const map = {

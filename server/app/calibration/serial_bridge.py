@@ -299,6 +299,12 @@ class GimbalSerialBridge:
         if op == "SQSPEED" and len(parts) == 2:
             spd = max(20, min(120, int(parts[1])))
             return f"OK SQSPEED deg_s={spd} (trap cruise)"
+        if op == "SQCORNERS":
+            if len(parts) == 2 and parts[1].upper() == "CLEAR":
+                return "OK SQCORNERS mode=geom"
+            if len(parts) == 9:
+                return "OK SQCORNERS mode=custom_4pt"
+            return "ERR SQCORNERS requires 8 angles or CLEAR"
         if op == "SQUARE":
             if not self.state["armed"]:
                 return "ERR SQUARE requires ARM <session_id>"
@@ -364,6 +370,17 @@ class GimbalSerialBridge:
         self.send_raw("HOME")
         if not self._mock:
             time.sleep(0.12)
+        return self.get_status()
+
+    def apply_square_corners(self, corners: list[dict[str, Any]]) -> dict[str, Any]:
+        if len(corners) != 4:
+            raise ValueError("必须提供恰好 4 个顺时针角点（TL -> TR -> BR -> BL）。")
+        args = []
+        for cp in corners:
+            p = float(cp["pan_deg"])
+            t = float(cp["tilt_deg"])
+            args.append(f"{p:.2f} {t:.2f}")
+        self.send_raw("SQCORNERS " + " ".join(args))
         return self.get_status()
 
     def apply_geometry(self, geom: dict[str, Any], rows: int = 6, cols: int = 6) -> dict[str, Any]:

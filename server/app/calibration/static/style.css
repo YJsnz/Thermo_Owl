@@ -175,6 +175,10 @@ code {
 /* 向导区 */
 .wizard-panel { display: flex; flex-direction: column; gap: 12px; }
 .stepper { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.stepper-2 { grid-template-columns: repeat(2, 1fr); }
+.cw-bar { display: flex; flex-direction: column; gap: 7px; padding-top: 6px; border-top: 1px dashed var(--border); }
+.cw-head { display: flex; align-items: center; justify-content: space-between; }
+.pt-row.active-cp { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px rgba(30, 94, 255, 0.14); }
 .step-tab {
   border: 1px solid var(--border);
   background: var(--surface-muted);

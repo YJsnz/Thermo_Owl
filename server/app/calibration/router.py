@@ -80,6 +80,11 @@ class GotoGroundReq(BaseModel):
     geometry: dict[str, Any]
 
 
+class ApplyCornersReq(BaseModel):
+    corners: list[dict[str, Any]]
+    geometry: dict[str, Any] | None = None
+
+
 @router.get("/gimbal/ports")
 def list_serial_ports() -> dict[str, Any]:
     return {"ports": bridge.list_ports()}
@@ -149,6 +154,17 @@ def goto_gimbal(req: GotoReq) -> dict[str, Any]:
 def goto_ground(req: GotoGroundReq) -> dict[str, Any]:
     try:
         return {"status": bridge.goto_ground_point(req.x_mm, req.y_mm, req.geometry)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/gimbal/apply-corners")
+def apply_corners(req: ApplyCornersReq) -> dict[str, Any]:
+    try:
+        bridge.apply_square_corners(req.corners)
+        if req.geometry:
+            bridge.apply_geometry(req.geometry)
+        return {"status": bridge.get_status(), "applied_corners": len(req.corners)}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
