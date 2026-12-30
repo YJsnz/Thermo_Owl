@@ -151,6 +151,50 @@ int main() {
   assert(demo_mode == OWL_DEMO_SQUARE);
   for (unsigned i=0; i<250; ++i) tick(20);
   stopped();
+
+  // HOME followed by late PING at exactly 5000ms must time out and disarm.
+  command("ARM 5");
+  command("HOME");
+  assert(ctrl.armed && ctrl.pwm_enabled);
+  for (unsigned i=0; i<249; ++i) tick(20);
+  assert(ctrl.armed && ctrl.pwm_enabled);
+  fake_now += 20;
+  command("PING");
+  stopped();
+
+  // GOTO moving must reject SQUARE, START, and CORNERS takeover without aborting GOTO.
+  command("ARM 6");
+  command("GOTO 20 -10");
+  assert(ctrl.state == OWL_GIMBAL_STATE_MOVING);
+  command("SQUARE");
+  assert(demo_mode == OWL_DEMO_IDLE && ctrl.state == OWL_GIMBAL_STATE_MOVING && ctrl.armed && ctrl.pwm_enabled);
+  command("START");
+  assert(demo_mode == OWL_DEMO_IDLE && ctrl.state == OWL_GIMBAL_STATE_MOVING && ctrl.armed && ctrl.pwm_enabled);
+  command("CORNERS");
+  assert(demo_mode == OWL_DEMO_IDLE && ctrl.state == OWL_GIMBAL_STATE_MOVING && ctrl.armed && ctrl.pwm_enabled);
+  command("STOP");
+  stopped();
+
+  // FLIP tilt rejected by asymmetric limits must not desync pan_dir/tilt_dir.
+  command("CAL_DEFAULT VERIFIED");
+  int8_t prev_tilt_dir = tilt_dir;
+  int8_t prev_cal_tilt_dir = ctrl.cal.tilt.direction;
+  command("FLIP tilt");
+  assert(tilt_dir == prev_tilt_dir);
+  assert(ctrl.cal.tilt.direction == prev_cal_tilt_dir);
+
+  // SQUARE kept alive to natural completion returns HOME under watchdog, then stops after 5s silence.
+  command("ARM 7");
+  command("SQUARE");
+  assert(demo_mode == OWL_DEMO_SQUARE);
+  for (unsigned i=0; i<600 && demo_mode == OWL_DEMO_SQUARE; ++i) {
+    if (i % 100 == 0) command("PING");
+    tick(20);
+  }
+  assert(demo_mode == OWL_DEMO_IDLE);
+  assert(ctrl.armed && ctrl.pwm_enabled);
+  for (unsigned i=0; i<260; ++i) tick(20);
+  stopped();
   std::puts("Laser demo stop integration (inert stubs): OK");
 }
 """

@@ -17,11 +17,12 @@ typedef enum {
 
 typedef struct {
     uint32_t approach_ms;   /* Smooth S-curve to BL corner, default 1200 ms */
-    uint32_t edge_ms;       /* Smooth S-curve per square edge, default 2200 ms */
-    uint32_t dwell_ms;      /* Locked corner hold, default 450 ms */
-    uint32_t return_ms;     /* Smooth S-curve back to center, default 1000 ms */
-    float lpf_alpha;        /* EMA filter alpha in (0, 1], default 0.35 */
-    uint16_t deadband_us;   /* Output hysteresis deadband in us, default 2 */
+    uint32_t edge_ms;       /* Fallback per-edge duration if target_deg_s <= 0 */
+    uint32_t dwell_ms;      /* Locked corner hold, default 250 ms */
+    uint32_t return_ms;     /* Smooth S-curve back to center, default 800 ms */
+    float target_deg_s;     /* Target max-axis angular speed for constant-speed edges (default 95 deg/s) */
+    float lpf_alpha;        /* EMA filter alpha in (0, 1], default 1.0 (bypass lag) */
+    uint16_t deadband_us;   /* Output hysteresis deadband in us, default 0 during motion */
 } OwlSquareConfig;
 
 typedef struct {
@@ -37,6 +38,7 @@ typedef struct {
 
     int32_t corners_x[4];
     int32_t corners_y[4];
+    uint32_t edge_dur_ms[4]; /* Dynamic constant-angular-speed duration per edge */
     int32_t center_x;
     int32_t center_y;
 
