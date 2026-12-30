@@ -437,7 +437,12 @@ def test_real_serial_waits_for_device_ack_and_handles_err_and_timeout() -> None:
     r_to = client.post("/api/v1/gimbal/apply-homography", json=payload)
     assert r_to.status_code == 502
 
+    # While sync_uncertain is active, non-STOP commands are blocked (409) until STOP resyncs.
     mode["behavior"] = "ok"
+    r_blocked = client.post("/api/v1/gimbal/apply-homography", json=payload)
+    assert r_blocked.status_code == 409
+
+    assert client.post("/api/v1/gimbal/stop").json()["device_confirmed"] is True
     r_ok = client.post("/api/v1/gimbal/apply-homography", json=payload)
     assert r_ok.status_code == 200 and r_ok.json()["device_confirmed"] is True
 
@@ -620,6 +625,10 @@ def test_concurrent_status_single_ack_consumed_once_and_stop_preempts() -> None:
     assert len(timed_out) == 1
     assert bridge.get_status()["sync_uncertain"] is True
 
+    # Resync with confirmed STOP before issuing the next non-STOP command
+    assert bridge.stop(reason="resync_after_timeout", timeout_s=0.5)["device_confirmed"] is True
+    assert bridge.get_status()["sync_uncertain"] is False
+
     # STOP preempts an in-flight timed command without waiting for _cmd_lock
     drop_hang["enabled"] = True
     hang_res: list[dict] = []
@@ -744,3 +753,108 @@ def test_verified_active_cal_id_binds_applied_payload(tmp_path: Path) -> None:
     )
 
     client.post("/api/v1/gimbal/disconnect")
+
+
+def test_queued_arm_aborted_before_write_when_stop_occurs() -> None:
+    """Re-review P1-1: Queued ARM must NOT be written to serial after STOP confirms."""
+    dev = {"armed": False}
+
+    def handler(cmd: str) -> str | None:
+        if cmd.startswith("CAL_DEFAULT"):
+            return "OK CAL_DEFAULT cal_id=1 armed=0"
+        if cmd.startswith("ARM "):
+            dev["armed"] = True
+            return f"OK ARM session={cmd.split()[1]}"
+        if cmd == "STOP":
+            dev["armed"] = False
+            return "OK STOP pwm=0 armed=0"
+        return "OK"
+
+    fake = FakeSerial(handler=handler)
+    bridge = GimbalSerialBridge(serial_factory=lambda: fake)
+    bridge.connect("FAKE_QUEUE_ARM")
+    bridge.init_and_arm()
+    assert dev["armed"] is True
+
+    # Hold _cmd_lock to simulate an in-flight command
+    bridge._cmd_lock.acquire()
+    arm_exc: list[BaseException] = []
+
+    def try_arm() -> None:
+        try:
+            bridge.arm()
+        except BaseException as exc:
+            arm_exc.append(exc)
+
+    th = threading.Thread(target=try_arm)
+    th.start()
+    time.sleep(0.08)
+
+    # STOP confirms while ARM is queued on _cmd_lock
+    stop_idx = len(fake.written)
+    stop_res = bridge.stop(reason="stop_while_arm_queued", timeout_s=0.5)
+    assert stop_res["device_confirmed"] is True
+    assert dev["armed"] is False
+
+    # Release _cmd_lock: queued ARM must abort BEFORE writing to serial
+    bridge._cmd_lock.release()
+    th.join(timeout=1.5)
+
+    assert len(arm_exc) == 1 and isinstance(arm_exc[0], PermissionError)
+    written_after_stop = fake.written[stop_idx:]
+    assert not any(c.startswith("ARM ") for c in written_after_stop)
+    assert dev["armed"] is False
+    st = bridge.get_status()
+    assert st["armed"] is False and st["stop_latched"] is True
+
+    bridge.disconnect()
+
+
+def test_timeout_sync_uncertain_blocks_stale_reply_until_stop_resync() -> None:
+    """Re-review P1-2: After timeout, sync_uncertain blocks new commands and ignores stale STATUS."""
+    mode = {"reply_status": False}
+
+    def handler(cmd: str) -> str | None:
+        if cmd == "STATUS":
+            if mode["reply_status"]:
+                return "STATUS mode=IDLE cal=1 armed=0 pwm=0 done=0/36 oob=0 pan=+0.0 tilt=+0.0"
+            return None
+        if cmd == "STOP":
+            return "OK STOP pwm=0 armed=0"
+        return "OK"
+
+    fake = FakeSerial(handler=handler)
+    bridge = GimbalSerialBridge(serial_factory=lambda: fake)
+    bridge.connect("FAKE_SYNC")
+
+    r1 = bridge.send_command_checked("STATUS", ("STATUS ",), timeout_s=0.15)
+    assert r1["delivery"] == "timeout"
+    assert bridge.get_status()["sync_uncertain"] is True
+
+    # Inject late STATUS reply from first timed-out command and try a second STATUS
+    with fake._lock:
+        fake._rx_queue.append(
+            b"STATUS mode=IDLE cal=1 armed=1 pwm=1 done=0/36 oob=0 pan=+1.0 tilt=+2.0\n"
+        )
+    writes_before = len(fake.written)
+    r2 = bridge.send_command_checked("STATUS", ("STATUS ",), timeout_s=0.15)
+    assert r2["confirmed"] is False
+    assert r2["delivery"] == "sync_uncertain"
+    assert len(fake.written) == writes_before  # Second STATUS was never written
+
+    time.sleep(0.05)
+    # Late STATUS must NOT clear sync_uncertain or flip armed/pwm back to True
+    st = bridge.get_status()
+    assert st["sync_uncertain"] is True
+    assert st["armed"] is False and st["pwm"] is False
+
+    # Confirmed STOP drains stale events and clears sync_uncertain
+    stop_res = bridge.stop(reason="resync", timeout_s=0.5)
+    assert stop_res["device_confirmed"] is True
+    assert bridge.get_status()["sync_uncertain"] is False
+
+    mode["reply_status"] = True
+    r3 = bridge.send_command_checked("STATUS", ("STATUS ",), timeout_s=0.5)
+    assert r3["confirmed"] is True
+
+    bridge.disconnect()
