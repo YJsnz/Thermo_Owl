@@ -303,9 +303,10 @@ def apply_homography_route(req: ApplyHomogReq) -> dict[str, Any]:
     if errs:
         raise HTTPException(status_code=422, detail="；".join(errs[:5]))
     try:
-        res = bridge.apply_homography(target_hom)
+        tx_epoch = bridge.get_control_epoch()
+        res = bridge.apply_homography(target_hom, expected_epoch=tx_epoch)
         if target_geom is not None:
-            res = bridge.apply_geometry(target_geom)
+            res = bridge.apply_geometry(target_geom, expected_epoch=tx_epoch)
         return {
             **res,
             "mode": "homography",
@@ -342,9 +343,10 @@ def apply_corners(req: ApplyCornersReq) -> dict[str, Any]:
     if errs:
         raise HTTPException(status_code=422, detail="；".join(errs[:5]))
     try:
-        res = bridge.apply_square_corners(target_corners)
+        tx_epoch = bridge.get_control_epoch()
+        res = bridge.apply_square_corners(target_corners, expected_epoch=tx_epoch)
         if target_geom is not None:
-            res = bridge.apply_geometry(target_geom)
+            res = bridge.apply_geometry(target_geom, expected_epoch=tx_epoch)
         return {
             **res,
             "applied_corners": len(target_corners),
@@ -478,11 +480,12 @@ def save_calibration(req: SaveCalReq) -> dict[str, Any]:
     apply_error = ""
     if req.apply_to_device and saved["is_active"] and bridge.get_status()["connected"]:
         try:
+            tx_epoch = bridge.get_control_epoch()
             if req.homography is not None:
-                bridge.apply_homography(req.homography)
+                bridge.apply_homography(req.homography, expected_epoch=tx_epoch)
             elif len(req.control_points) == 4 and all(p.get("pan_deg") is not None for p in req.control_points):
-                bridge.apply_square_corners(req.control_points)
-            bridge.apply_geometry(req.geometry)
+                bridge.apply_square_corners(req.control_points, expected_epoch=tx_epoch)
+            bridge.apply_geometry(req.geometry, expected_epoch=tx_epoch)
             applied = True
             apply_delivery = "confirmed"
         except DeviceCommandError as exc:

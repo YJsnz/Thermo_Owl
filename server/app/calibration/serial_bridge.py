@@ -113,6 +113,10 @@ class GimbalSerialBridge:
         with self._lock:
             return dict(self.state)
 
+    def get_control_epoch(self) -> int:
+        with self._lock:
+            return self._control_epoch
+
     def get_logs(self, limit: int = 100) -> list[dict[str, str]]:
         with self._lock:
             items = list(self._logs)
@@ -525,6 +529,8 @@ class GimbalSerialBridge:
                     seq, line, consumed = ev
                     if seq <= start_seq or consumed:
                         continue
+                    if not priority_stop and line.startswith("OK STOP"):
+                        continue
                     if any(line.startswith(p) for p in ok_prefixes):
                         ev[2] = True
                         if priority_stop and not self._stop_timeout_sticky:
@@ -574,12 +580,18 @@ class GimbalSerialBridge:
             )
 
     def send_raw(self, cmd: str, timeout_s: float = 0.6) -> str:
+        if "\r" in cmd or "\n" in cmd:
+            raise ValueError("原生指令禁止包含换行符。")
         cmd = cmd.strip()
         if not cmd:
             return ""
-        if cmd.upper() == "STOP":
+        op = cmd.split()[0].upper()
+        if op == "STOP":
             res = self.stop(reason="raw_stop", timeout_s=max(timeout_s, 0.8))
             return res["reply"] or f"TIMEOUT ({res['delivery']})"
+        if op == "ARM":
+            raise PermissionError("禁止通过原始串口绕过会话代次发送 ARM，请使用显式授权接口。")
+        is_motion = op in ("HOME", "GOTO", "AIM", "SQUARE", "CORNERS", "START")
         with self._lock:
             expected_epoch = self._control_epoch
         with self._cmd_lock:
@@ -590,6 +602,10 @@ class GimbalSerialBridge:
                     return "ABORTED (preempted_by_stop)"
                 if self.state["sync_uncertain"]:
                     return "REJECTED (sync_uncertain)"
+                if is_motion and (
+                    not self.state["calibrated"] or self._stop_latched or not self.state["armed"]
+                ):
+                    raise PermissionError("云台当前已急停或未授权，禁止通过原始串口发送运动指令。")
                 self._log("TX", cmd)
                 if self._mock:
                     reply = self._handle_mock(cmd)
@@ -605,11 +621,20 @@ class GimbalSerialBridge:
                 ser.flush()
                 deadline = time.monotonic() + max(0.05, float(timeout_s))
                 while True:
+                    if self._control_epoch != expected_epoch:
+                        return "ABORTED (preempted_by_stop)"
                     for ev in self._rx_events:
                         seq, line, consumed = ev
-                        if seq > start_seq and not consumed:
-                            ev[2] = True
-                            return line
+                        if seq <= start_seq or consumed:
+                            continue
+                        if (
+                            line.startswith("OK STOP")
+                            or line.startswith("EVENT ")
+                            or line.startswith("FAULT ")
+                        ):
+                            continue
+                        ev[2] = True
+                        return line
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         self.state["sync_uncertain"] = True
@@ -725,7 +750,7 @@ class GimbalSerialBridge:
             "status": status,
         }
 
-    def arm(self) -> dict[str, Any]:
+    def arm(self, expected_epoch: int | None = None) -> dict[str, Any]:
         """Explicit operator confirmation to clear STOP latch and arm the gimbal."""
         with self._lock:
             if not self._connected:
@@ -734,9 +759,11 @@ class GimbalSerialBridge:
                 raise PermissionError("请先执行 INIT（CAL_DEFAULT VERIFIED）完成基础校准。")
             if self.state["sync_uncertain"]:
                 raise PermissionError("串口状态不确定（上一命令超时），请先执行 STOP 确认或重连后再授权。")
+            arm_epoch = self._control_epoch if expected_epoch is None else expected_epoch
+            if self._control_epoch != arm_epoch:
+                raise PermissionError("授权请求因期间触发急停已撤销，未向设备发送。")
             self._last_client_seen_mono = time.monotonic()
             sid = self._next_session()
-            arm_epoch = self._control_epoch
 
         with self._cmd_lock:
             with self._lock:
@@ -784,12 +811,25 @@ class GimbalSerialBridge:
         with self._lock:
             if not self._connected:
                 raise RuntimeError("尚未连接云台串口。")
+            if self.state["sync_uncertain"]:
+                raise DeviceCommandError(
+                    "串口状态不确定（上一命令超时），请先执行 STOP 确认或重连后再初始化。",
+                    delivery="sync_uncertain",
+                )
+            tx_epoch = self._control_epoch
             self.state["calibrated"] = False
             self.state["armed"] = False
             self._last_client_seen_mono = time.monotonic()
-        cal_res = self.send_command_checked("CAL_DEFAULT VERIFIED", ("OK CAL_DEFAULT",), timeout_s=1.8)
+        cal_res = self.send_command_checked(
+            "CAL_DEFAULT VERIFIED",
+            ("OK CAL_DEFAULT",),
+            timeout_s=1.8,
+            expected_epoch=tx_epoch,
+        )
+        if cal_res["delivery"] == "preempted_by_stop":
+            raise PermissionError("初始化过程中触发急停，已撤销后续授权。")
         self._raise_if_unconfirmed(cal_res, "CAL_DEFAULT VERIFIED")
-        return self.arm()
+        return self.arm(expected_epoch=tx_epoch)
 
     def aim(self, pan_deg: float, tilt_deg: float) -> dict[str, Any]:
         """Low-latency interruptible aim; never auto-arms after STOP."""
@@ -809,13 +849,18 @@ class GimbalSerialBridge:
             t = self.state["tilt_deg"] + float(dtilt_deg)
         return self.aim(p, t)
 
-    def apply_homography(self, hom: dict[str, Any]) -> dict[str, Any]:
+    def apply_homography(self, hom: dict[str, Any], expected_epoch: int | None = None) -> dict[str, Any]:
         tref = float(hom["tref_deg"])
         h = hom["h"]
         if len(h) != 8:
             raise ValueError("单应矩阵必须包含 8 个归一化系数。")
         coeffs = " ".join(f"{float(v):.6f}" for v in h)
-        res = self.send_command_checked(f"SQHOMOG {tref:.4f} {coeffs}", ("OK SQHOMOG",), timeout_s=1.2)
+        res = self.send_command_checked(
+            f"SQHOMOG {tref:.4f} {coeffs}",
+            ("OK SQHOMOG",),
+            timeout_s=1.2,
+            expected_epoch=expected_epoch,
+        )
         self._raise_if_unconfirmed(res, "SQHOMOG")
         return {**res, "device_confirmed": res["confirmed"], "status": self.get_status()}
 
@@ -871,7 +916,9 @@ class GimbalSerialBridge:
         self._raise_if_unconfirmed(res, "SQSPEED")
         return {**res, "device_confirmed": res["confirmed"], "status": self.get_status()}
 
-    def apply_square_corners(self, corners: list[dict[str, Any]]) -> dict[str, Any]:
+    def apply_square_corners(
+        self, corners: list[dict[str, Any]], expected_epoch: int | None = None
+    ) -> dict[str, Any]:
         if len(corners) != 4:
             raise ValueError("必须提供恰好 4 个顺时针角点（TL -> TR -> BR -> BL）。")
         args = []
@@ -879,11 +926,18 @@ class GimbalSerialBridge:
             p = float(cp["pan_deg"])
             t = float(cp["tilt_deg"])
             args.append(f"{p:.2f} {t:.2f}")
-        res = self.send_command_checked("SQCORNERS " + " ".join(args), ("OK SQCORNERS",), timeout_s=1.2)
+        res = self.send_command_checked(
+            "SQCORNERS " + " ".join(args),
+            ("OK SQCORNERS",),
+            timeout_s=1.2,
+            expected_epoch=expected_epoch,
+        )
         self._raise_if_unconfirmed(res, "SQCORNERS")
         return {**res, "device_confirmed": res["confirmed"], "status": self.get_status()}
 
-    def apply_geometry(self, geom: dict[str, Any], rows: int = 6, cols: int = 6) -> dict[str, Any]:
+    def apply_geometry(
+        self, geom: dict[str, Any], rows: int = 6, cols: int = 6, expected_epoch: int | None = None
+    ) -> dict[str, Any]:
         h_cm = float(geom["height_mm"]) / 10.0
         y0_cm = float(geom["y_near_mm"]) / 10.0
         y1_cm = float(geom["y_far_mm"]) / 10.0
@@ -893,6 +947,7 @@ class GimbalSerialBridge:
             f"GEOM {h_cm:.1f} {y0_cm:.1f} {y1_cm:.1f} {xh_cm:.1f} {tref_deg:.1f} {rows} {cols}",
             ("OK GEOM",),
             timeout_s=1.2,
+            expected_epoch=expected_epoch,
         )
         self._raise_if_unconfirmed(res, "GEOM")
         return {**res, "device_confirmed": res["confirmed"], "status": self.get_status()}

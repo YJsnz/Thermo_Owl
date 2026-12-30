@@ -858,3 +858,151 @@ def test_timeout_sync_uncertain_blocks_stale_reply_until_stop_resync() -> None:
     assert r3["confirmed"] is True
 
     bridge.disconnect()
+
+
+def test_init_and_arm_aborts_before_arm_when_stop_occurs_mid_transaction() -> None:
+    """Re-review P1: STOP between CAL_DEFAULT and ARM aborts the same init_and_arm transaction."""
+    dev = {"armed": False}
+
+    def handler(cmd: str) -> str | None:
+        if cmd.startswith("CAL_DEFAULT"):
+            return "OK CAL_DEFAULT cal_id=1 armed=0"
+        if cmd.startswith("ARM "):
+            dev["armed"] = True
+            return f"OK ARM session={cmd.split()[1]}"
+        if cmd == "STOP":
+            dev["armed"] = False
+            return "OK STOP pwm=0 armed=0"
+        return "OK"
+
+    fake = FakeSerial(handler=handler)
+    bridge = GimbalSerialBridge(serial_factory=lambda: fake)
+    bridge.connect("FAKE_INIT_TX")
+
+    cal_done = threading.Event()
+    resume_arm = threading.Event()
+    orig_arm = bridge.arm
+
+    def paused_arm(*args, **kwargs):
+        cal_done.set()
+        assert resume_arm.wait(timeout=2.0)
+        return orig_arm(*args, **kwargs)
+
+    bridge.arm = paused_arm  # type: ignore[method-assign]
+    init_exc: list[BaseException] = []
+
+    def run_init() -> None:
+        try:
+            bridge.init_and_arm()
+        except BaseException as exc:
+            init_exc.append(exc)
+
+    th = threading.Thread(target=run_init)
+    th.start()
+    assert cal_done.wait(timeout=2.0)
+
+    # STOP confirms between CAL_DEFAULT and ARM
+    stop_res = bridge.stop(reason="stop_mid_init", timeout_s=0.5)
+    assert stop_res["device_confirmed"] is True
+    assert dev["armed"] is False
+
+    # Resume old init_and_arm: ARM MUST NOT be written
+    resume_arm.set()
+    th.join(timeout=2.0)
+
+    assert len(init_exc) == 1 and isinstance(init_exc[0], PermissionError)
+    assert fake.written == ["CAL_DEFAULT VERIFIED", "STOP"]
+    assert dev["armed"] is False
+    st = bridge.get_status()
+    assert st["armed"] is False and st["stop_latched"] is True
+
+    bridge.disconnect()
+
+
+def test_compound_apply_and_send_raw_respect_stop_boundary() -> None:
+    """Re-review P1: Compound apply aborts GEOM after STOP; send_raw cannot bypass STOP or inject lines."""
+    drop_status = {"enabled": False}
+    orig_stop_cb: dict[str, object] = {"fn": None}
+
+    def handler(cmd: str) -> str | None:
+        if cmd.startswith("CAL_DEFAULT"):
+            return "OK CAL_DEFAULT cal_id=1 armed=0"
+        if cmd.startswith("ARM "):
+            return f"OK ARM session={cmd.split()[1]}"
+        if cmd == "STOP":
+            return "OK STOP pwm=0 armed=0"
+        if cmd.startswith("SQHOMOG"):
+            fn = orig_stop_cb["fn"]
+            if callable(fn):
+                fn()
+            return "OK SQHOMOG mode=homography"
+        if cmd.startswith("GEOM"):
+            return "OK GEOM"
+        if cmd == "STATUS":
+            return None if drop_status["enabled"] else "STATUS mode=IDLE cal=1 armed=0 pwm=0 done=0/36 oob=0 pan=+0.0 tilt=+0.0"
+        return "OK"
+
+    fake = FakeSerial(handler=handler)
+    bridge = GimbalSerialBridge(serial_factory=lambda: fake)
+    cal_router.bridge = bridge
+    client = TestClient(app)
+
+    client.post("/api/v1/gimbal/connect", json={"port": "FAKE_RAW"})
+    client.post("/api/v1/gimbal/init")
+
+    # 1) Compound apply-homography with geometry: STOP after SQHOMOG prevents GEOM write
+    hom = solve_homography(
+        [
+            {"label": "TL", "pan_deg": -21.0, "tilt_deg": 25.0},
+            {"label": "TR", "pan_deg": 22.0, "tilt_deg": 29.0},
+            {"label": "BR", "pan_deg": 59.0, "tilt_deg": 1.0},
+            {"label": "BL", "pan_deg": -61.0, "tilt_deg": -10.0},
+        ],
+        center_point={"pan_deg": 3.7, "tilt_deg": 9.5},
+    )["homography"]
+    orig_stop_cb["fn"] = lambda: bridge.stop(reason="mid_apply", timeout_s=0.5)
+    r_apply = client.post(
+        "/api/v1/gimbal/apply-homography",
+        json={
+            "homography": hom,
+            "geometry": _valid_geometry(),
+            "clearance_verified": True,
+            "allow_unverified_preview": True,
+        },
+    )
+    assert r_apply.status_code == 409
+    assert not any(c.startswith("GEOM ") for c in fake.written)
+    orig_stop_cb["fn"] = None
+
+    # 2) send_raw rejects newline injection, ARM, and motion while stop_latched
+    writes_before = len(fake.written)
+    try:
+        bridge.send_raw("STATUS\nARM 99999")
+        raise AssertionError("Expected ValueError for newline injection")
+    except ValueError:
+        pass
+    try:
+        bridge.send_raw("ARM 99999")
+        raise AssertionError("Expected PermissionError for raw ARM")
+    except PermissionError:
+        pass
+    try:
+        bridge.send_raw("HOME")
+        raise AssertionError("Expected PermissionError for raw HOME while stopped")
+    except PermissionError:
+        pass
+    assert len(fake.written) == writes_before
+
+    # 3) STOP preempts in-flight send_raw without send_raw stealing OK STOP
+    assert bridge.stop(reason="drain_before_raw_test", timeout_s=0.5)["device_confirmed"] is True
+    drop_status["enabled"] = True
+    raw_out: list[str] = []
+    tr = threading.Thread(target=lambda: raw_out.append(bridge.send_raw("STATUS", timeout_s=2.0)))
+    tr.start()
+    time.sleep(0.08)
+    stop_res = bridge.stop(reason="preempt_raw", timeout_s=0.5)
+    tr.join(timeout=1.5)
+    assert stop_res["device_confirmed"] is True
+    assert raw_out == ["ABORTED (preempted_by_stop)"]
+
+    client.post("/api/v1/gimbal/disconnect")
