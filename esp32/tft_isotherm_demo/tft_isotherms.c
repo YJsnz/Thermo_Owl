@@ -2,6 +2,10 @@
 
 typedef struct { char ch; uint8_t row[7]; } Glyph;
 static const Glyph glyphs[] = {
+    {'-',{0,0,0,31,0,0,0}}, {'+',{0,4,4,31,4,4,0}},
+    {'K',{17,18,20,24,20,18,17}}, {'R',{30,17,17,30,20,18,17}},
+    {'V',{17,17,17,17,17,10,4}},
+    {'W',{17,17,17,21,21,21,10}}, {'B',{30,17,17,30,17,17,30}},
     {'%',{25,26,2,4,8,11,19}}, {'P',{30,17,17,30,16,16,16}},
     {'G',{14,17,16,23,17,17,14}}, {'O',{14,17,17,17,17,17,14}},
     {'0',{14,17,19,21,25,17,14}}, {'1',{4,12,4,4,4,4,14}},
@@ -75,20 +79,78 @@ uint16_t OwlHeatColor(int t)
     return palette[((t - OWL_FIELD_MIN) * 255 + span / 2) / span];
 }
 
-static uint16_t Pixel(const OwlField *field, int x, int y)
+typedef struct { int x, y, w, h; } View;
+
+static int Cell(View view, int x, int y, int *u, int *v)
+{
+    if (x < view.x || x >= view.x + view.w || y < view.y || y >= view.y + view.h)
+        return -1;
+    *u = (x - view.x) * 360 / view.w;
+    *v = (view.y + view.h - 1 - y) * 240 / view.h;
+    return (*v / OWL_FIELD_CELL) * (OWL_FIELD_COLS - 1) + *u / OWL_FIELD_CELL;
+}
+
+static uint16_t Difference(int value)
+{
+    /* Fixed blue / neutral / red scale, +/-4 degrees. */
+    int a = (value < 0 ? -value : value);
+    if (a > 400) a = 400;
+    int low = 26 - 24 * a / 400, high = 26 + 5 * a / 400;
+    return (uint16_t)(((value < 0 ? low : high) << 11) |
+                      ((52 - 40 * a / 400) << 5) | (value < 0 ? high : low));
+}
+
+static const uint16_t risk_colors[] = {0x2571, 0xFE20, 0xE924};
+
+static bool ValidExtra(const OwlMapCells *cells, OwlTftLayer layer, int i)
+{
+    if (layer == OWL_TFT_DIFF) return cells->difference[i] != INT16_MIN;
+    if (layer == OWL_TFT_CONF) return cells->confidence[i] <= 100;
+    return layer == OWL_TFT_RISK && cells->risk[i] <= 2;
+}
+
+static bool LayerAvailable(const OwlField *field, OwlTftLayer layer)
+{
+    if (layer <= OWL_TFT_LINES) return true;
+    if (!field->has_cells) return false;
+    const int cols = OWL_FIELD_COLS - 1;
+    for (int i = 0; i < OWL_MAP_CELLS; ++i)
+        if (ValidExtra(&field->cells, layer, i) && OwlCellCovered(field, i % cols, i / cols))
+            return true;
+    return false;
+}
+
+static uint16_t Pixel(const OwlField *field, View view, OwlTftLayer layer,
+                      const char *mode, int x, int y)
 {
     const uint16_t bg = 0x10A3, white = 0xFFFF;
-    if (x >= 20 && x < 380 && y >= 50 && y < 290) {
-        int u = x - 20, v = 289 - y;
-        if (!OwlCellCovered(field, u / OWL_FIELD_CELL, v / OWL_FIELD_CELL))
-            return ((u + y) % 9 < 2) ? 0x4A8B : 0x2106;
-        return OwlHeatColor(OwlFieldAt(field, u, v));
+    int u, v;
+    int i = Cell(view, x, y, &u, &v);
+    if (i >= 0) {
+        if (OwlCellCovered(field, u / OWL_FIELD_CELL, v / OWL_FIELD_CELL)) {
+            if (layer <= OWL_TFT_LINES) return OwlHeatColor(OwlFieldAt(field, u, v));
+            const OwlMapCells *c = &field->cells;
+            if (field->has_cells && ValidExtra(c, layer, i)) {
+                if (layer == OWL_TFT_DIFF) return Difference(c->difference[i]);
+                if (layer == OWL_TFT_CONF) return palette[c->confidence[i] * 255 / 100];
+                return risk_colors[c->risk[i]];
+            }
+        }
+        return ((u + y) % 9 < 2) ? 0x4A8B : 0x2106;
     }
-    if (x >= 398 && x < 420 && y >= 50 && y < 290)
+    if (x >= 398 && x < 420 && y >= 50 && y < 290) {
+        int t = 289 - y;
+        if (layer == OWL_TFT_DIFF) return Difference(t * 800 / 239 - 400);
+        if (layer == OWL_TFT_CONF) return palette[t * 255 / 239];
+        if (layer == OWL_TFT_RISK) return risk_colors[t / 80];
         return OwlHeatColor(OWL_FIELD_MAX - (y - 50) * (OWL_FIELD_MAX - OWL_FIELD_MIN) / 239);
-    if (TextPixel(field->simulated ? "SIM HEAT FIELD" : "HEAT FIELD", x - 20, y - 12, 3) ||
-        TextPixel("TEMP C", x - 397, y - 18, 2) ||
-        TextPixel("2C LINES", x - 20, y - 301, 2) ||
+    }
+    static const char *const titles[] = {"HEAT FIELD", "HEAT FIELD", "DIFFERENCE", "CONFIDENCE", "RISK"};
+    static const char *const units[] = {"TEMP C", "TEMP C", "DIFF C", "PCT", "LEVEL"};
+    if ((field->simulated && TextPixel("SIM", x - 20, y - 12, 3)) ||
+        TextPixel(titles[layer], x - (field->simulated ? 92 : 20), y - 12, 3) ||
+        TextPixel(units[layer], x - 397, y - 18, 2) ||
+        TextPixel(mode, x - 20, y - 301, 2) ||
         TextPixel("SCAN", x - 159, y - 301, 2)) return white;
     if (y >= 301 && x >= 219) {
         unsigned pct = field->total ? (unsigned)field->done * 100u / field->total : 0;
@@ -101,6 +163,17 @@ static uint16_t Pixel(const OwlField *field, int x, int y)
     static const char *labels[] = {"32", "28", "24", "20"};
     static const int ly[] = {50, 129, 209, 276};
     if (x >= 429 && x < 470) {
+        if (layer >= OWL_TFT_DIFF) {
+            static const char *const legend[3][3] = {
+                {"+4", "0", "-4"}, {"100", "50", "0"}, {"HI", "MID", "LO"}
+            };
+            for (int k = 0; k < 3; ++k) {
+                int top = layer == OWL_TFT_RISK ? 83 + 80*k : 50 + 113*k;
+                if (TextPixel(legend[layer - OWL_TFT_DIFF][k], x - 429, y - top, 2))
+                    return white;
+            }
+            return bg;
+        }
         for (int i = 0; i < 4; ++i)
             if (TextPixel(labels[i], x - 429, y - ly[i], 2)) return white;
     }
@@ -148,16 +221,19 @@ typedef struct {
     int first, end;
 } Tile;
 
-static void DrawLine(const OwlField *f, Tile tile, int left, int top, OwlSegment line)
+static void DrawLine(const OwlField *f, View view, Tile tile, int left, int top, OwlSegment line)
 {
-    int x = left + line.a.x, y = top + line.a.y;
-    int end_x = left + line.b.x, end_y = top + line.b.y;
+    int x = view.x + ((left + line.a.x) * view.w + 180) / 360;
+    int y = view.y + ((top + line.a.y) * view.h + 120) / 240 - 1;
+    int end_x = view.x + ((left + line.b.x) * view.w + 180) / 360;
+    int end_y = view.y + ((top + line.b.y) * view.h + 120) / 240 - 1;
     int sx = x < end_x ? 1 : -1, sy = y < end_y ? 1 : -1;
     int dx = (end_x - x) * sx, dy = (y - end_y) * sy;
     int error = dx + dy;
     for (;;) {
-        if (y >= tile.first && y < tile.end && y >= 50 && y < 290 && x >= 20 && x < 380 &&
-            OwlCellCovered(f, (x - 20) / OWL_FIELD_CELL, (289 - y) / OWL_FIELD_CELL)) {
+        int u, v;
+        if (y >= tile.first && y < tile.end && Cell(view, x, y, &u, &v) >= 0 &&
+            OwlCellCovered(f, u / OWL_FIELD_CELL, v / OWL_FIELD_CELL)) {
             int offset = ((y - tile.first) * OWL_TFT_WIDTH + x) * 2;
             tile.data[offset] = tile.data[offset + 1] = 255;
         }
@@ -168,11 +244,12 @@ static void DrawLine(const OwlField *f, Tile tile, int left, int top, OwlSegment
     }
 }
 
-static void DrawContours(const OwlField *f, Tile tile)
+static void DrawContours(const OwlField *f, View view, Tile tile)
 {
     for (int row = 0; row < OWL_FIELD_ROWS - 1; ++row) {
-        int top = 289 - (row + 1) * OWL_FIELD_CELL;
-        if (top >= tile.end || top + OWL_FIELD_CELL < tile.first) continue;
+        int top = 240 - (row + 1) * OWL_FIELD_CELL;
+        if (view.y + top * view.h / 240 - 1 >= tile.end ||
+            view.y + (top + OWL_FIELD_CELL) * view.h / 240 < tile.first) continue;
         for (int col = 0; col < OWL_FIELD_COLS - 1; ++col) {
             if (!OwlCellCovered(f, col, row)) continue;
             int16_t corners[] = {
@@ -183,7 +260,7 @@ static void DrawContours(const OwlField *f, Tile tile)
                 OwlSegment lines[2];
                 unsigned n = OwlContourSegments(corners, level, lines);
                 for (unsigned i = 0; i < n; ++i)
-                    DrawLine(f, tile, 20 + col * OWL_FIELD_CELL, top, lines[i]);
+                    DrawLine(f, view, tile, col * OWL_FIELD_CELL, top, lines[i]);
             }
         }
     }
@@ -192,17 +269,31 @@ static void DrawContours(const OwlField *f, Tile tile)
 int OwlRenderIsothermRows(const OwlField *field, unsigned int first,
                           unsigned int rows, uint8_t *out, size_t capacity)
 {
-    if (!field || !out || rows == 0 || first >= OWL_TFT_HEIGHT ||
+    return OwlRenderLayerRows(field, OWL_TFT_LINES, first, rows, out, capacity);
+}
+
+int OwlRenderLayerRows(const OwlField *field, OwlTftLayer layer, unsigned first,
+                       unsigned rows, uint8_t *out, size_t capacity)
+{
+    if (!field || !out || (unsigned)layer > OWL_TFT_RISK || rows == 0 || first >= OWL_TFT_HEIGHT ||
         rows > OWL_TFT_HEIGHT - first || capacity < (size_t)rows * OWL_TFT_WIDTH * 2)
         return -1;
+    int w = field->width_px, h = field->height_px;
+    if (!w && !h) { w = 360; h = 240; }
+    if (w < 30 || w > 360 || h < 20 || h > 240) return -1;
+    View view = {20 + (360 - w) / 2, 50 + (240 - h) / 2, w, h};
     Tile tile = {out, (int)first, (int)(first + rows)};
+    static const char *const modes[] = {"HEAT", "2C LINES", "DELTA C", "CONF %", "DEW RISK"};
+    const char *mode = modes[layer];
+    /* Only tiles intersecting the 14-row footer need a coverage scan. */
+    if (first < 315 && first + rows > 301 && !LayerAvailable(field, layer)) mode = "NO DATA";
     for (unsigned int y = first; y < first + rows; ++y) {
         for (int x = 0; x < OWL_TFT_WIDTH; ++x) {
-            uint16_t p = Pixel(field, x, (int)y);
+            uint16_t p = Pixel(field, view, layer, mode, x, (int)y);
             *out++ = (uint8_t)(p >> 8);
             *out++ = (uint8_t)p;
         }
     }
-    DrawContours(field, tile);
+    if (layer == OWL_TFT_LINES) DrawContours(field, view, tile);
     return 0;
 }

@@ -5,12 +5,42 @@ bool OwlFieldSubmit(OwlFieldInbox *box, const int16_t *values, size_t count,
                     const uint8_t *mask, size_t bytes, uint32_t version,
                     uint32_t first_ms, uint32_t last_ms, uint16_t done, uint16_t total)
 {
+    return OwlFieldSubmitMap(box, values, count, mask, bytes, version, first_ms, last_ms,
+                             done, total, 3, 2, NULL);
+}
+
+void OwlMapCellsInit(OwlMapCells *cells)
+{
+    if (!cells) return;
+    for (int i = 0; i < OWL_MAP_CELLS; ++i) {
+        cells->difference[i] = INT16_MIN;
+        cells->confidence[i] = cells->risk[i] = UINT8_MAX;
+    }
+}
+
+bool OwlFieldSubmitMap(OwlFieldInbox *box, const int16_t *values, size_t count,
+                       const uint8_t *mask, size_t bytes, uint32_t version,
+                       uint32_t first_ms, uint32_t last_ms, uint16_t done, uint16_t total,
+                       uint16_t width_mm, uint16_t height_mm, const OwlMapCells *cells)
+{
     if (!box || !values || !mask || count != OWL_FIELD_POINTS || bytes != OWL_MASK_BYTES ||
         !total || done > total || last_ms - first_ms > INT32_MAX)
         return false;
     uint32_t delta = version - box->pending.version;
     if (box->seen && (!delta || delta > INT32_MAX)) return false;
+    if (!width_mm || !height_mm) return false;
+    uint32_t w = 360, h = 240;
+    if (width_mm * h > height_mm * w)
+        h = (w * height_mm + width_mm / 2u) / width_mm;
+    else
+        w = (h * width_mm + height_mm / 2u) / height_mm;
+    if (w < OWL_FIELD_COLS - 1 || h < OWL_FIELD_ROWS - 1) return false;
     OwlField *f = &box->pending;
+    f->width_px = (uint16_t)w;
+    f->height_px = (uint16_t)h;
+    f->has_cells = cells != NULL;
+    if (cells) f->cells = *cells;
+    else OwlMapCellsInit(&f->cells);
     memcpy(f->centi_c, values, sizeof(f->centi_c));
     memcpy(f->valid, mask, sizeof(f->valid));
     f->version = version;

@@ -55,6 +55,14 @@ static bool external_source = false;
 static unsigned int next_row = 0;
 static uint32_t last_frame_ms = 0;
 static bool started = false;
+static OwlTftLayer requested = OWL_TFT_LINES, rendering = OWL_TFT_LINES;
+
+/* Display task only. The current tile sequence keeps its original layer. */
+bool OwlDisplayLayer(unsigned layer) {
+  if (layer > OWL_TFT_RISK) return false;
+  requested = static_cast<OwlTftLayer>(layer);
+  return true;
+}
 
 /* Call on this loop's thread after validating and reassembling FIELD. */
 OwlFieldInbox *OwlDisplayInbox() { return &inbox; }
@@ -96,15 +104,16 @@ void loop() {
     }
     if (OwlFieldTake(&inbox, &field)) external_source = true;
     else if (!external_source) OwlGenerateField(&field, phase++);
-    else {
+    else if (requested == rendering) {
       delay(1);
       return;
     }
+    rendering = requested;
     started = true;
     last_frame_ms = now;
   }
   /* One synchronous tile per iteration, never swap the field mid-frame. */
-  if (OwlRenderIsothermRows(&field, next_row, OWL_TFT_TILE_ROWS,
+  if (OwlRenderLayerRows(&field, rendering, next_row, OWL_TFT_TILE_ROWS,
                              reinterpret_cast<uint8_t *>(tile), sizeof(tile)) != 0) {
     Serial.println("[Thermo_Owl] TFT tile render failed");
     delay(10);

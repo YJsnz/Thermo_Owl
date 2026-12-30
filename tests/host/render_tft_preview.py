@@ -14,8 +14,9 @@ def chunk(kind, data):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python render_tft_preview.py output.png")
+    layers = sys.argv[2:] == ["--layers"]
+    if len(sys.argv) != 2 and not layers:
+        raise SystemExit("usage: python render_tft_preview.py output.png [--layers]")
     root = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / ("preview.exe" if os.name == "nt" else "preview")
@@ -28,19 +29,21 @@ def main():
             str(root / "esp32/tft_isotherm_demo/field_grid.c"),
             str(root / "esp32/tft_isotherm_demo/tft_isotherms.c"), "-o", str(exe),
         ], check=True)
-        subprocess.run([str(exe), str(raw)], check=True)
+        subprocess.run([str(exe), str(raw), *sys.argv[2:]], check=True)
         pixels = raw.read_bytes()
-    if len(pixels) != 480 * 320 * 2:
+    width, height = (1440, 640) if layers else (480, 320)
+    if len(pixels) != width * height * 2:
         raise SystemExit("unexpected frame size")
     rows = bytearray()
-    for y in range(320):
+    for y in range(height):
         rows.append(0)
-        for x in range(480):
-            i = (y * 480 + x) * 2
+        for x in range(width):
+            index = (y // 320) * (width // 480) + x // 480
+            i = ((index * 320 + y % 320) * 480 + x % 480) * 2
             p = (pixels[i] << 8) | pixels[i + 1]
             r, g, b = (p >> 11) & 31, (p >> 5) & 63, p & 31
             rows.extend((r * 255 // 31, g * 255 // 63, b * 255 // 31))
-    header = struct.pack(">IIBBBBB", 480, 320, 8, 2, 0, 0, 0)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     Path(sys.argv[1]).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
                                   + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
