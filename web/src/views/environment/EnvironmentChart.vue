@@ -33,6 +33,19 @@ echarts.use([
   CanvasRenderer,
 ])
 
+function withAlpha(hexColor, alpha) {
+  const value = hexColor.replace('#', '')
+  const red = Number.parseInt(value.slice(0, 2), 16)
+  const green = Number.parseInt(value.slice(2, 4), 16)
+  const blue = Number.parseInt(value.slice(4, 6), 16)
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`
+}
+
+const reduceMotion =
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
 const props = defineProps({
   series: {
     type: Object,
@@ -95,25 +108,28 @@ function buildOption() {
       : minimum + 1000
 
   return {
+    animation: !reduceMotion,
     animationDuration: 220,
     animationDurationUpdate: 180,
     grid: {
-      left: 58,
-      right: 18,
-      top: 28,
-      bottom: 46,
+      left: 54,
+      right: 20,
+      top: 25,
+      bottom: 45,
     },
     tooltip: {
       trigger: 'axis',
       axisPointer: {
         type: 'line',
         lineStyle: {
-          color: '#9fb0c7',
+          color: 'rgba(11, 29, 51, 0.25)',
           type: 'dashed',
         },
       },
-      backgroundColor: 'rgba(23, 32, 51, 0.94)',
+      backgroundColor: 'rgba(11, 29, 51, 0.96)',
       borderWidth: 0,
+      borderRadius: 10,
+      padding: [10, 12],
       textStyle: {
         color: '#ffffff',
         fontSize: 12,
@@ -128,19 +144,21 @@ function buildOption() {
       nameLocation: 'middle',
       nameGap: 30,
       nameTextStyle: {
-        color: '#8492a7',
+        color: '#7a8490',
         fontSize: 11,
       },
       axisLine: {
         lineStyle: {
-          color: '#cbd7e8',
+          color: '#c9bfaf',
         },
       },
       axisTick: {
         show: false,
       },
       axisLabel: {
-        color: '#6b778c',
+        color: '#7a8490',
+        fontFamily: '"Cascadia Mono", "Segoe UI", monospace',
+        fontSize: 11,
         hideOverlap: true,
         formatter: (value) => formatMonotonic(Number(value)),
       },
@@ -153,15 +171,16 @@ function buildOption() {
       scale: true,
       name: meta.unitLabel,
       nameTextStyle: {
-        color: '#8492a7',
+        color: '#7a8490',
         fontSize: 11,
       },
       axisLabel: {
-        color: '#6b778c',
+        color: '#7a8490',
+        fontFamily: '"Bahnschrift", "Segoe UI", sans-serif',
       },
       splitLine: {
         lineStyle: {
-          color: '#e8eef7',
+          color: '#ece4d7',
           type: 'dashed',
         },
       },
@@ -182,8 +201,17 @@ function buildOption() {
           color: meta.color,
         },
         areaStyle: {
-          color: meta.color,
-          opacity: 0.06,
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: withAlpha(meta.color, 0.2) },
+              { offset: 1, color: withAlpha(meta.color, 0) },
+            ],
+          },
         },
       },
       {
@@ -191,7 +219,7 @@ function buildOption() {
         type: 'scatter',
         data: staleData,
         symbol: 'emptyCircle',
-        symbolSize: 9,
+        symbolSize: 8,
         itemStyle: {
           color: meta.color,
           borderWidth: 2,
@@ -203,7 +231,7 @@ function buildOption() {
         type: 'scatter',
         data: validMarkerData,
         symbol: 'circle',
-        symbolSize: 7,
+        symbolSize: 6.5,
         itemStyle: {
           color: meta.color,
         },
@@ -261,7 +289,7 @@ onBeforeUnmount(() => {
 .chart-stage {
   position: relative;
   width: 100%;
-  height: 360px;
+  height: 365px;
 }
 
 .chart-canvas {
@@ -276,7 +304,8 @@ onBeforeUnmount(() => {
   place-items: center;
   margin: 0;
   color: var(--muted);
-  font-size: 0.88rem;
+  font-size: 0.8rem;
+  letter-spacing: 0.02em;
   pointer-events: none;
 }
 
