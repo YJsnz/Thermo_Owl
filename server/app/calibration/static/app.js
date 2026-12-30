@@ -691,6 +691,7 @@
           geometry: state.geometry,
           control_points: corners4,
           validation_points: state.validationPoints,
+          homography: state.homography,
           clearance_verified: $("clearanceChk").checked,
           activate: true,
           apply_to_device: false,

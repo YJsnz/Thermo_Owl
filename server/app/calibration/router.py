@@ -18,10 +18,14 @@ from .solver import (
 )
 from .store import CalibrationStore
 from .validator import (
+    geometries_equal,
+    corners_equal,
+    homographies_equal,
     validate_calibration_package,
     validate_corners_payload,
     validate_geometry,
     validate_homography_payload,
+    verify_homography_matches_control_points,
 )
 
 router = APIRouter(prefix="/api/v1")
@@ -119,6 +123,7 @@ class SaveCalReq(BaseModel):
     geometry: dict[str, Any]
     control_points: list[dict[str, Any]]
     validation_points: list[dict[str, Any]]
+    homography: dict[str, Any] | None = None
     pan: dict[str, int] | None = None
     tilt: dict[str, int] | None = None
     activate: bool = False
@@ -132,7 +137,7 @@ class GotoGroundReq(BaseModel):
 
 
 class ApplyCornersReq(BaseModel):
-    corners: list[dict[str, Any]]
+    corners: list[dict[str, Any]] | None = None
     geometry: dict[str, Any] | None = None
     clearance_verified: bool = False
     cal_id: int | None = None
@@ -145,7 +150,7 @@ class SolveHomogReq(BaseModel):
 
 
 class ApplyHomogReq(BaseModel):
-    homography: dict[str, Any]
+    homography: dict[str, Any] | None = None
     geometry: dict[str, Any] | None = None
     clearance_verified: bool = False
     cal_id: int | None = None
@@ -244,7 +249,7 @@ def _check_apply_authorization(
     clearance_verified: bool,
     cal_id: int | None,
     allow_unverified_preview: bool,
-) -> str:
+) -> tuple[str, dict[str, Any] | None]:
     if clearance_verified is not True:
         raise HTTPException(
             status_code=422,
@@ -260,29 +265,47 @@ def _check_apply_authorization(
                 status_code=422,
                 detail="该标定版本未通过验证或未激活，禁止作为正式标定下发。",
             )
-        return "verified_active"
+        if validate_calibration_package(pkg):
+            raise HTTPException(status_code=422, detail="该标定版本未通过 schema 校验。")
+        return "verified_active", item
     if not allow_unverified_preview:
         raise HTTPException(
             status_code=422,
             detail="未提供已激活的 cal_id 时，必须显式设置 allow_unverified_preview=true 才能下发预览。",
         )
-    return "unverified_preview"
+    return "unverified_preview", None
 
 
 @router.post("/gimbal/apply-homography")
 def apply_homography_route(req: ApplyHomogReq) -> dict[str, Any]:
-    cal_state = _check_apply_authorization(
+    cal_state, stored_item = _check_apply_authorization(
         req.clearance_verified, req.cal_id, req.allow_unverified_preview
     )
-    errs = validate_homography_payload(req.homography)
-    if req.geometry is not None:
-        errs.extend(validate_geometry(req.geometry))
+    if stored_item is not None:
+        stored_hom = stored_item.get("homography")
+        if stored_hom is None:
+            raise HTTPException(status_code=422, detail=f"cal_id={req.cal_id} 未绑定单应矩阵，无法作为正式单应下发。")
+        if req.homography is not None and not homographies_equal(req.homography, stored_hom):
+            raise HTTPException(status_code=422, detail="请求单应矩阵与 cal_id 已验收版本不一致，拒绝下发。")
+        target_hom = stored_hom
+        target_geom = stored_item["package"]["geometry"]
+        if req.geometry is not None and not geometries_equal(req.geometry, target_geom):
+            raise HTTPException(status_code=422, detail="请求几何参数与 cal_id 已验收版本不一致，拒绝下发。")
+    else:
+        if req.homography is None:
+            raise HTTPException(status_code=422, detail="预览下发必须提供 homography 参数。")
+        target_hom = req.homography
+        target_geom = req.geometry
+
+    errs = validate_homography_payload(target_hom)
+    if target_geom is not None:
+        errs.extend(validate_geometry(target_geom))
     if errs:
         raise HTTPException(status_code=422, detail="；".join(errs[:5]))
     try:
-        res = bridge.apply_homography(req.homography)
-        if req.geometry is not None:
-            res = bridge.apply_geometry(req.geometry)
+        res = bridge.apply_homography(target_hom)
+        if target_geom is not None:
+            res = bridge.apply_geometry(target_geom)
         return {
             **res,
             "mode": "homography",
@@ -294,21 +317,37 @@ def apply_homography_route(req: ApplyHomogReq) -> dict[str, Any]:
 
 @router.post("/gimbal/apply-corners")
 def apply_corners(req: ApplyCornersReq) -> dict[str, Any]:
-    cal_state = _check_apply_authorization(
+    cal_state, stored_item = _check_apply_authorization(
         req.clearance_verified, req.cal_id, req.allow_unverified_preview
     )
-    errs = validate_corners_payload(req.corners)
-    if req.geometry is not None:
-        errs.extend(validate_geometry(req.geometry))
+    if stored_item is not None:
+        stored_corners = stored_item["package"]["control_points"]
+        if len(stored_corners) != 4:
+            raise HTTPException(status_code=422, detail=f"cal_id={req.cal_id} 控制点数量不为 4，无法按四角下发。")
+        if req.corners is not None and not corners_equal(req.corners, stored_corners):
+            raise HTTPException(status_code=422, detail="请求四角点与 cal_id 已验收版本不一致，拒绝下发。")
+        target_corners = stored_corners
+        target_geom = stored_item["package"]["geometry"]
+        if req.geometry is not None and not geometries_equal(req.geometry, target_geom):
+            raise HTTPException(status_code=422, detail="请求几何参数与 cal_id 已验收版本不一致，拒绝下发。")
+    else:
+        if req.corners is None:
+            raise HTTPException(status_code=422, detail="预览下发必须提供 corners 参数。")
+        target_corners = req.corners
+        target_geom = req.geometry
+
+    errs = validate_corners_payload(target_corners)
+    if target_geom is not None:
+        errs.extend(validate_geometry(target_geom))
     if errs:
         raise HTTPException(status_code=422, detail="；".join(errs[:5]))
     try:
-        res = bridge.apply_square_corners(req.corners)
-        if req.geometry is not None:
-            res = bridge.apply_geometry(req.geometry)
+        res = bridge.apply_square_corners(target_corners)
+        if target_geom is not None:
+            res = bridge.apply_geometry(target_geom)
         return {
             **res,
-            "applied_corners": len(req.corners),
+            "applied_corners": len(target_corners),
             "calibration_state": cal_state,
         }
     except Exception as exc:
@@ -420,8 +459,17 @@ def save_calibration(req: SaveCalReq) -> dict[str, Any]:
             detail="标定包未通过 schema 校验：" + "；".join(schema_errors[:5]),
         )
 
+    if req.homography is not None:
+        hom_errs = validate_homography_payload(req.homography)
+        hom_errs.extend(verify_homography_matches_control_points(req.homography, req.control_points))
+        if hom_errs:
+            raise HTTPException(
+                status_code=422,
+                detail="单应矩阵校验失败：" + "；".join(hom_errs[:5]),
+            )
+
     try:
-        saved = store.save_version(pkg, activate=req.activate)
+        saved = store.save_version(pkg, activate=req.activate, homography=req.homography)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -430,7 +478,9 @@ def save_calibration(req: SaveCalReq) -> dict[str, Any]:
     apply_error = ""
     if req.apply_to_device and saved["is_active"] and bridge.get_status()["connected"]:
         try:
-            if len(req.control_points) == 4 and all(p.get("pan_deg") is not None for p in req.control_points):
+            if req.homography is not None:
+                bridge.apply_homography(req.homography)
+            elif len(req.control_points) == 4 and all(p.get("pan_deg") is not None for p in req.control_points):
                 bridge.apply_square_corners(req.control_points)
             bridge.apply_geometry(req.geometry)
             applied = True

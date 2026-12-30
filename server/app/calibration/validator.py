@@ -281,3 +281,77 @@ def validate_corners_payload(corners: Any) -> list[str]:
         if not _is_finite_num(t) or not (TILT_MIN_DEG <= float(t) <= TILT_MAX_DEG):
             errors.append(f"corners[{idx}].tilt_deg: 必须为 {TILT_MIN_DEG}..{TILT_MAX_DEG} 的有限数值")
     return errors
+
+
+def verify_homography_matches_control_points(
+    hom: dict[str, Any],
+    control_points: list[dict[str, Any]],
+    tol_deg: float = 0.5,
+) -> list[str]:
+    """Ensure homography corner predictions match the 4 stored control points (order-independent)."""
+    if len(control_points) < 4:
+        return ["control_points 少于 4 个，无法校验单应矩阵绑定关系"]
+    predicted = []
+    for u, v in ((0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)):
+        try:
+            predicted.append(eval_homography(hom, u, v))
+        except ValueError as exc:
+            return [f"单应矩阵角点投影失败：{exc}"]
+    remaining = [
+        (float(cp["pan_deg"]), float(cp["tilt_deg"]))
+        for cp in control_points[:4]
+        if _is_finite_num(cp.get("pan_deg")) and _is_finite_num(cp.get("tilt_deg"))
+    ]
+    if len(remaining) != 4:
+        return ["control_points 前 4 点角度无效，无法校验单应矩阵绑定关系"]
+    for p_pred, t_pred in predicted:
+        best_idx = min(
+            range(len(remaining)),
+            key=lambda i: math.hypot(remaining[i][0] - p_pred, remaining[i][1] - t_pred),
+        )
+        p_obs, t_obs = remaining.pop(best_idx)
+        err = math.hypot(p_obs - p_pred, t_obs - t_pred)
+        if err > tol_deg:
+            return [f"单应矩阵角点与 control_points 不一致（偏差 {err:.2f}° > {tol_deg:.2f}°）"]
+    return []
+
+
+def homographies_equal(a: dict[str, Any], b: dict[str, Any], tref_tol: float = 1e-4, h_tol: float = 1e-5) -> bool:
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    if not _is_finite_num(a.get("tref_deg")) or not _is_finite_num(b.get("tref_deg")):
+        return False
+    if abs(float(a["tref_deg"]) - float(b["tref_deg"])) > tref_tol:
+        return False
+    ha, hb = a.get("h"), b.get("h")
+    if not isinstance(ha, list) or not isinstance(hb, list) or len(ha) != 8 or len(hb) != 8:
+        return False
+    return all(
+        _is_finite_num(x) and _is_finite_num(y) and abs(float(x) - float(y)) <= h_tol
+        for x, y in zip(ha, hb)
+    )
+
+
+def corners_equal(a: list[dict[str, Any]], b: list[dict[str, Any]], tol_deg: float = 1e-4) -> bool:
+    if not isinstance(a, list) or not isinstance(b, list) or len(a) != 4 or len(b) != 4:
+        return False
+    for ca, cb in zip(a, b):
+        if not isinstance(ca, dict) or not isinstance(cb, dict):
+            return False
+        for k in ("pan_deg", "tilt_deg"):
+            if not _is_finite_num(ca.get(k)) or not _is_finite_num(cb.get(k)):
+                return False
+            if abs(float(ca[k]) - float(cb[k])) > tol_deg:
+                return False
+    return True
+
+
+def geometries_equal(a: dict[str, Any], b: dict[str, Any], tol: float = 1e-4) -> bool:
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    for k in _GEOM_KEYS:
+        if not _is_finite_num(a.get(k)) or not _is_finite_num(b.get(k)):
+            return False
+        if abs(float(a[k]) - float(b[k])) > tol:
+            return False
+    return True

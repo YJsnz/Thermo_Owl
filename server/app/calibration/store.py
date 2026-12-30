@@ -36,13 +36,22 @@ class CalibrationStore:
                     validation_passed INTEGER NOT NULL,
                     clearance_verified INTEGER NOT NULL,
                     is_active INTEGER NOT NULL DEFAULT 0,
-                    package_json TEXT NOT NULL
+                    package_json TEXT NOT NULL,
+                    homography_json TEXT
                 )
                 """
             )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(calibration_versions)").fetchall()}
+            if "homography_json" not in cols:
+                conn.execute("ALTER TABLE calibration_versions ADD COLUMN homography_json TEXT")
             conn.commit()
 
-    def save_version(self, package: dict[str, Any], activate: bool = False) -> dict[str, Any]:
+    def save_version(
+        self,
+        package: dict[str, Any],
+        activate: bool = False,
+        homography: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         now_iso = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
         candidate = dict(package)
         candidate["cal_id"] = 1
@@ -55,6 +64,7 @@ class CalibrationStore:
             and package.get("validation_passed") is True
             and package.get("clearance_verified") is True
         )
+        hom_json = json.dumps(homography, ensure_ascii=False) if homography is not None else None
         with self._connect() as conn:
             if can_activate:
                 conn.execute("UPDATE calibration_versions SET is_active = 0")
@@ -62,8 +72,8 @@ class CalibrationStore:
                 """
                 INSERT INTO calibration_versions (
                     device_id, created_at, rmse_mm, max_err_mm,
-                    validation_passed, clearance_verified, is_active, package_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    validation_passed, clearance_verified, is_active, package_json, homography_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(package["device_id"]),
@@ -74,6 +84,7 @@ class CalibrationStore:
                     1 if package["clearance_verified"] else 0,
                     1 if can_activate else 0,
                     "{}",
+                    hom_json,
                 ),
             )
             cal_id = int(cur.lastrowid)
@@ -90,6 +101,7 @@ class CalibrationStore:
             "is_active": can_activate,
             "status": "active" if can_activate else "draft",
             "package": stored,
+            "homography": homography,
         }
 
     def list_versions(self) -> list[dict[str, Any]]:
@@ -97,7 +109,7 @@ class CalibrationStore:
             rows = conn.execute(
                 """
                 SELECT cal_id, device_id, created_at, rmse_mm, max_err_mm,
-                       validation_passed, clearance_verified, is_active, package_json
+                       validation_passed, clearance_verified, is_active, package_json, homography_json
                 FROM calibration_versions
                 ORDER BY cal_id DESC
                 """
@@ -115,6 +127,7 @@ class CalibrationStore:
                     "clearance_verified": bool(r["clearance_verified"]),
                     "is_active": bool(r["is_active"]),
                     "package": json.loads(r["package_json"]),
+                    "homography": json.loads(r["homography_json"]) if r["homography_json"] else None,
                 }
             )
         return out
@@ -123,7 +136,7 @@ class CalibrationStore:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT cal_id, is_active, package_json
+                SELECT cal_id, is_active, package_json, homography_json
                 FROM calibration_versions
                 WHERE is_active = 1
                 ORDER BY cal_id DESC
@@ -136,12 +149,13 @@ class CalibrationStore:
             "cal_id": int(row["cal_id"]),
             "is_active": True,
             "package": json.loads(row["package_json"]),
+            "homography": json.loads(row["homography_json"]) if row["homography_json"] else None,
         }
 
     def get_version(self, cal_id: int) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT cal_id, is_active, package_json FROM calibration_versions WHERE cal_id = ?",
+                "SELECT cal_id, is_active, package_json, homography_json FROM calibration_versions WHERE cal_id = ?",
                 (int(cal_id),),
             ).fetchone()
         if not row:
@@ -150,4 +164,5 @@ class CalibrationStore:
             "cal_id": int(row["cal_id"]),
             "is_active": bool(row["is_active"]),
             "package": json.loads(row["package_json"]),
+            "homography": json.loads(row["homography_json"]) if row["homography_json"] else None,
         }

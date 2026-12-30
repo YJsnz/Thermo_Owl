@@ -491,3 +491,256 @@ def test_ws_origin_token_boundary_and_reconnect_thread_lifecycle() -> None:
     bridge.disconnect()
     assert not hb2.is_alive() and not rx2.is_alive()
     assert len(serials) == 2
+
+
+def test_hung_ws_without_heartbeat_expires_lease_and_stops() -> None:
+    """Re-review P1-1: Open/hung WS sending no messages must NOT keep lease alive or PING running."""
+    fake = FakeSerial(
+        handler=lambda cmd: (
+            "OK CAL_DEFAULT cal_id=1 armed=0"
+            if cmd.startswith("CAL_DEFAULT")
+            else f"OK ARM session={cmd.split()[1]}"
+            if cmd.startswith("ARM ")
+            else "OK STOP pwm=0 armed=0"
+            if cmd == "STOP"
+            else "OK PONG"
+        )
+    )
+    cal_router.bridge = GimbalSerialBridge(serial_factory=lambda: fake, client_lease_sec=0.2)
+    client = TestClient(app)
+    token = cal_router.get_control_token()
+
+    client.post("/api/v1/gimbal/connect", json={"port": "FAKE_HUNG"})
+    client.post("/api/v1/gimbal/init")
+
+    with client.websocket_connect(f"/api/v1/ws/gimbal?token={token}"):
+        # Deliberately send NO messages while WS stays open
+        time.sleep(0.55)
+        st = client.get("/api/v1/gimbal/status").json()["status"]
+        assert "STOP" in fake.written
+        assert st["armed"] is False
+        assert st["pwm"] is False
+        assert st["stop_latched"] is True
+        assert st["last_stop_reason"] == "client_lease_expired"
+        pings_after_stop = sum(1 for c in fake.written if c == "PING")
+        time.sleep(1.1)
+        assert sum(1 for c in fake.written if c == "PING") == pings_after_stop
+
+    client.post("/api/v1/gimbal/disconnect")
+
+
+def test_late_arm_ack_cannot_clear_stop_latch() -> None:
+    """Re-review P1-2: Late OK ARM for a revoked or timed-out session cannot clear STOP latch."""
+    drop_next_arm = {"enabled": False}
+
+    def handler(cmd: str) -> str | None:
+        if cmd.startswith("CAL_DEFAULT"):
+            return "OK CAL_DEFAULT cal_id=1 armed=0"
+        if cmd.startswith("ARM "):
+            if drop_next_arm["enabled"]:
+                return None
+            return f"OK ARM session={cmd.split()[1]}"
+        if cmd == "STOP":
+            return "OK STOP pwm=0 armed=0"
+        return "OK PONG"
+
+    fake = FakeSerial(handler=handler)
+    bridge = GimbalSerialBridge(serial_factory=lambda: fake)
+    cal_router.bridge = bridge
+    client = TestClient(app)
+
+    client.post("/api/v1/gimbal/connect", json={"port": "FAKE_LATE"})
+    st = client.post("/api/v1/gimbal/init").json()["status"]
+    old_sid = st["session"]
+    assert st["armed"] is True
+
+    # 1) Confirmed STOP followed by late OK ARM of old session
+    stop_res = client.post("/api/v1/gimbal/stop").json()
+    assert stop_res["status"]["stop_latched"] is True
+    with fake._lock:
+        fake._rx_queue.append(f"OK ARM session={old_sid}\n".encode("utf-8"))
+    time.sleep(0.1)
+    st_after = bridge.get_status()
+    assert st_after["armed"] is False
+    assert st_after["stop_latched"] is True
+
+    # 2) Timed-out ARM followed by late OK ARM of that timed-out session
+    drop_next_arm["enabled"] = True
+    r_arm = client.post("/api/v1/gimbal/arm")
+    assert r_arm.status_code == 502
+    last_arm_cmd = [c for c in fake.written if c.startswith("ARM ")][-1]
+    timed_out_sid = int(last_arm_cmd.split()[1])
+    with fake._lock:
+        fake._rx_queue.append(f"OK ARM session={timed_out_sid}\n".encode("utf-8"))
+    time.sleep(0.1)
+    st_after2 = bridge.get_status()
+    assert st_after2["armed"] is False
+    assert st_after2["stop_latched"] is True
+
+    client.post("/api/v1/gimbal/disconnect")
+
+
+def test_concurrent_status_single_ack_consumed_once_and_stop_preempts() -> None:
+    """Re-review P1-3: One STATUS reply satisfies only one waiter; STOP preempts in-flight command."""
+    status_count = {"n": 0}
+    drop_hang = {"enabled": False}
+
+    def handler(cmd: str) -> str | None:
+        if cmd == "STATUS":
+            status_count["n"] += 1
+            if status_count["n"] == 1:
+                return "STATUS mode=IDLE cal=1 armed=0 pwm=0 done=0/36 oob=0 pan=+0.0 tilt=+0.0"
+            return None  # Second STATUS gets no reply
+        if cmd == "HANG":
+            return None if drop_hang["enabled"] else "OK"
+        if cmd == "STOP":
+            return "OK STOP pwm=0 armed=0"
+        return "OK"
+
+    fake = FakeSerial(handler=handler)
+    bridge = GimbalSerialBridge(serial_factory=lambda: fake)
+    bridge.connect("FAKE_CONC")
+
+    results: list[dict] = []
+
+    def worker() -> None:
+        results.append(bridge.send_command_checked("STATUS", ("STATUS ",), timeout_s=0.35))
+
+    t1 = threading.Thread(target=worker)
+    t2 = threading.Thread(target=worker)
+    t1.start()
+    t2.start()
+    t1.join(timeout=2.0)
+    t2.join(timeout=2.0)
+
+    assert len(results) == 2
+    confirmed = [r for r in results if r["confirmed"]]
+    timed_out = [r for r in results if r["delivery"] == "timeout"]
+    assert len(confirmed) == 1
+    assert len(timed_out) == 1
+    assert bridge.get_status()["sync_uncertain"] is True
+
+    # STOP preempts an in-flight timed command without waiting for _cmd_lock
+    drop_hang["enabled"] = True
+    hang_res: list[dict] = []
+    th = threading.Thread(
+        target=lambda: hang_res.append(bridge.send_command_checked("HANG", ("OK",), timeout_s=2.0))
+    )
+    th.start()
+    time.sleep(0.08)
+    stop_res = bridge.stop(reason="preempt_test", timeout_s=0.5)
+    th.join(timeout=1.5)
+    assert stop_res["device_confirmed"] is True
+    assert len(hang_res) == 1
+    assert hang_res[0]["confirmed"] is False
+    assert hang_res[0]["delivery"] == "preempted_by_stop"
+
+    bridge.disconnect()
+
+
+def test_verified_active_cal_id_binds_applied_payload(tmp_path: Path) -> None:
+    """Re-review P1-4: Applying with verified_active cal_id rejects tampered payload or missing homography."""
+    cal_router.bridge = GimbalSerialBridge()
+    cal_router.store = CalibrationStore(tmp_path / "bind_cal.db")
+    client = TestClient(app)
+
+    client.post("/api/v1/gimbal/connect", json={"port": "MOCK"})
+    client.post("/api/v1/gimbal/init")
+
+    corners = [
+        {"label": "TL", "x_mm": -500, "y_mm": 1500, "pan_deg": -21.0, "tilt_deg": 25.0},
+        {"label": "TR", "x_mm": 500, "y_mm": 1500, "pan_deg": 22.0, "tilt_deg": 29.0},
+        {"label": "BR", "x_mm": 500, "y_mm": 500, "pan_deg": 59.0, "tilt_deg": 1.0},
+        {"label": "BL", "x_mm": -500, "y_mm": 500, "pan_deg": -61.0, "tilt_deg": -10.0},
+    ]
+    hom_res = client.post(
+        "/api/v1/calibration/solve-homography",
+        json={"corners": corners, "center_point": {"pan_deg": 3.7, "tilt_deg": 9.5}},
+    )
+    assert hom_res.status_code == 200
+    hom1 = hom_res.json()["homography"]
+
+    # Save & activate cal_id #1 WITH bound homography
+    s1 = client.post(
+        "/api/v1/calibration/save",
+        json={
+            "geometry": _valid_geometry(),
+            "control_points": corners,
+            "validation_points": [
+                {"label": "VAL1", "x_mm": 0, "y_mm": 1000, "measured_dx_mm": 4, "measured_dy_mm": -2},
+                {"label": "VAL2", "x_mm": 250, "y_mm": 800, "measured_dx_mm": -3, "measured_dy_mm": 2},
+            ],
+            "homography": hom1,
+            "clearance_verified": True,
+            "activate": True,
+        },
+    ).json()
+    assert s1["is_active"] is True
+    cid1 = s1["cal_id"]
+
+    # Tampered corners / homography / geometry with cal_id #1 MUST be rejected (422)
+    tampered_corners = [dict(c, pan_deg=c["pan_deg"] + 1.0) for c in corners]
+    assert (
+        client.post(
+            "/api/v1/gimbal/apply-corners",
+            json={"cal_id": cid1, "corners": tampered_corners, "clearance_verified": True},
+        ).status_code
+        == 422
+    )
+    tampered_hom = {"tref_deg": hom1["tref_deg"] + 1.0, "h": list(hom1["h"])}
+    assert (
+        client.post(
+            "/api/v1/gimbal/apply-homography",
+            json={"cal_id": cid1, "homography": tampered_hom, "clearance_verified": True},
+        ).status_code
+        == 422
+    )
+    tampered_geom = dict(_valid_geometry(), height_mm=900.0)
+    assert (
+        client.post(
+            "/api/v1/gimbal/apply-homography",
+            json={"cal_id": cid1, "geometry": tampered_geom, "clearance_verified": True},
+        ).status_code
+        == 422
+    )
+
+    # Matching (or omitted) payload with cal_id #1 succeeds as verified_active
+    ok_h = client.post(
+        "/api/v1/gimbal/apply-homography",
+        json={"cal_id": cid1, "clearance_verified": True},
+    )
+    assert ok_h.status_code == 200
+    assert ok_h.json()["calibration_state"] == "verified_active"
+    assert ok_h.json()["device_confirmed"] is True
+
+    ok_c = client.post(
+        "/api/v1/gimbal/apply-corners",
+        json={"cal_id": cid1, "corners": corners, "clearance_verified": True},
+    )
+    assert ok_c.status_code == 200
+    assert ok_c.json()["calibration_state"] == "verified_active"
+
+    # Save & activate cal_id #2 WITHOUT homography -> apply-homography must reject (422)
+    s2 = client.post(
+        "/api/v1/calibration/save",
+        json={
+            "geometry": _valid_geometry(),
+            "control_points": corners,
+            "validation_points": [
+                {"label": "VAL1", "x_mm": 0, "y_mm": 1000, "measured_dx_mm": 2, "measured_dy_mm": 1},
+                {"label": "VAL2", "x_mm": 250, "y_mm": 800, "measured_dx_mm": -1, "measured_dy_mm": 1},
+            ],
+            "clearance_verified": True,
+            "activate": True,
+        },
+    ).json()
+    assert s2["is_active"] is True
+    assert (
+        client.post(
+            "/api/v1/gimbal/apply-homography",
+            json={"cal_id": s2["cal_id"], "clearance_verified": True},
+        ).status_code
+        == 422
+    )
+
+    client.post("/api/v1/gimbal/disconnect")

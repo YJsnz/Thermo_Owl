@@ -39,6 +39,7 @@ class GimbalSerialBridge:
 
     def __init__(self, serial_factory: Callable[[], Any] | None = None, client_lease_sec: float = 3.5) -> None:
         self._lock = threading.RLock()
+        self._cmd_lock = threading.Lock()
         self._rx_cond = threading.Condition(self._lock)
         self._serial_factory = serial_factory
         self._ser: Any = None
@@ -55,15 +56,18 @@ class GimbalSerialBridge:
         self._hb_thread: threading.Thread | None = None
         self._rx_thread: threading.Thread | None = None
 
-        # Synchronous response tracking
+        # Synchronous response tracking (each event is [seq, line, consumed])
         self._rx_seq: int = 0
-        self._rx_events: collections.deque[tuple[int, str]] = collections.deque(maxlen=128)
+        self._rx_events: collections.deque[list[Any]] = collections.deque(maxlen=128)
 
         # STOP latch & control-epoch revocation barrier
         self._stop_latched: bool = False
         self._control_epoch: int = 0
         self._last_stop_reason: str = ""
         self._device_stop_confirmed: bool = False
+        self._pending_arm_session: int | None = None
+        self._pending_arm_epoch: int | None = None
+        self._min_valid_arm_session: int = 0
 
         # Control client lease (halt PING & stop on disconnect/expiry)
         self._ws_seq: int = 0
@@ -89,6 +93,8 @@ class GimbalSerialBridge:
             "control_epoch": 0,
             "last_stop_reason": "",
             "device_stop_confirmed": False,
+            "sync_uncertain": False,
+            "last_timeout_cmd": "",
         }
 
     def _log(self, direction: str, text: str) -> None:
@@ -115,6 +121,8 @@ class GimbalSerialBridge:
         now_sec = int(time.time())
         if self._session < now_sec:
             self._session = now_sec
+        if self._session < self._min_valid_arm_session:
+            self._session = self._min_valid_arm_session
         sid = self._session
         self._session += 1
         self.state["session"] = sid
@@ -127,6 +135,9 @@ class GimbalSerialBridge:
         self.state["device_stop_confirmed"] = self._device_stop_confirmed
 
     def _trip_stop_barrier(self, reason: str, confirmed: bool = False) -> None:
+        self._pending_arm_session = None
+        self._pending_arm_epoch = None
+        self._min_valid_arm_session = max(self._min_valid_arm_session, self._session)
         self._stop_latched = True
         self._control_epoch += 1
         self._last_stop_reason = reason
@@ -135,10 +146,11 @@ class GimbalSerialBridge:
         self.state["armed"] = False
         self.state["pwm"] = False
         self._sync_barrier_state()
+        self._rx_cond.notify_all()
 
     def _record_rx_event(self, line: str) -> None:
         self._rx_seq += 1
-        self._rx_events.append((self._rx_seq, line))
+        self._rx_events.append([self._rx_seq, line, False])
         self._rx_cond.notify_all()
 
     # --- Control client lease & WS epoch ---
@@ -314,7 +326,9 @@ class GimbalSerialBridge:
         }
 
     def _heartbeat_loop(self, conn_id: int, stop_evt: threading.Event, ser: Any) -> None:
-        while not stop_evt.wait(1.0):
+        check_interval = min(0.25, max(0.05, self._client_lease_sec / 2.0))
+        last_ping_mono = 0.0
+        while not stop_evt.wait(check_interval):
             expire_stop = False
             with self._lock:
                 if stop_evt.is_set() or self._conn_id != conn_id or not self._connected or self._ser is not ser:
@@ -323,15 +337,15 @@ class GimbalSerialBridge:
                     continue
                 if self._stop_latched or not self.state["armed"]:
                     continue
-                client_alive = bool(self._active_ws_ids) or (
-                    (time.monotonic() - self._last_client_seen_mono) <= self._client_lease_sec
-                )
+                now_mono = time.monotonic()
+                client_alive = (now_mono - self._last_client_seen_mono) <= self._client_lease_sec
                 if not client_alive:
                     expire_stop = True
-                else:
+                elif (now_mono - last_ping_mono) >= 1.0:
                     try:
                         ser.write(b"PING\n")
                         ser.flush()
+                        last_ping_mono = now_mono
                     except Exception:
                         pass
             if expire_stop:
@@ -366,11 +380,19 @@ class GimbalSerialBridge:
             ack_sid = int(m_arm.group(1))
             if ack_sid >= self._session:
                 self._session = ack_sid + 1
-            self._stop_latched = False
-            self._device_stop_confirmed = False
-            self.state["armed"] = True
-            self.state["session"] = ack_sid
-            self._sync_barrier_state()
+            if (
+                self._pending_arm_session is not None
+                and ack_sid == self._pending_arm_session
+                and ack_sid >= self._min_valid_arm_session
+                and self._pending_arm_epoch == self._control_epoch
+            ):
+                self._stop_latched = False
+                self._device_stop_confirmed = False
+                self.state["armed"] = True
+                self.state["session"] = ack_sid
+                self._sync_barrier_state()
+            else:
+                self._log("SYS", f"忽略迟到或未匹配的 ARM 回执: session={ack_sid}")
             return
         if line.startswith("OK CAL_DEFAULT"):
             self.state["calibrated"] = True
@@ -421,20 +443,20 @@ class GimbalSerialBridge:
         if m_st:
             self.state["mode"] = m_st.group(1)
             self.state["calibrated"] = m_st.group(2) == "1"
-            self.state["armed"] = m_st.group(3) == "1"
-            self.state["pwm"] = m_st.group(4) == "1"
+            if not self._stop_latched:
+                self.state["armed"] = m_st.group(3) == "1"
+                self.state["pwm"] = m_st.group(4) == "1"
             self.state["pan_deg"] = float(m_st.group(8))
             self.state["tilt_deg"] = float(m_st.group(9))
+            self.state["sync_uncertain"] = False
 
-    def send_command_checked(
+    def _send_command_checked_locked(
         self,
         cmd: str,
         ok_prefixes: tuple[str, ...],
         timeout_s: float = 1.2,
+        priority_stop: bool = False,
     ) -> dict[str, Any]:
-        cmd = cmd.strip()
-        if not cmd:
-            return {"requested": False, "confirmed": False, "delivery": "rejected", "reply": ""}
         with self._lock:
             if not self._connected:
                 raise RuntimeError("尚未连接云台串口。")
@@ -445,6 +467,8 @@ class GimbalSerialBridge:
                 self._log("RX", reply)
                 self._record_rx_event(reply)
                 if any(reply.startswith(p) for p in ok_prefixes):
+                    if priority_stop or cmd.upper() == "STATUS":
+                        self.state["sync_uncertain"] = False
                     return {"requested": True, "confirmed": True, "delivery": "confirmed", "reply": reply}
                 return {"requested": True, "confirmed": False, "delivery": "rejected", "reply": reply}
 
@@ -452,22 +476,56 @@ class GimbalSerialBridge:
             if ser is None:
                 raise RuntimeError("串口句柄已关闭。")
             start_seq = self._rx_seq
+            start_epoch = self._control_epoch
             ser.write((cmd + "\n").encode("ascii"))
             ser.flush()
 
             deadline = time.monotonic() + max(0.05, float(timeout_s))
             while True:
-                for seq, line in self._rx_events:
-                    if seq <= start_seq:
+                if not priority_stop and self._control_epoch != start_epoch:
+                    return {
+                        "requested": True,
+                        "confirmed": False,
+                        "delivery": "preempted_by_stop",
+                        "reply": "",
+                    }
+                for ev in self._rx_events:
+                    seq, line, consumed = ev
+                    if seq <= start_seq or consumed:
                         continue
                     if any(line.startswith(p) for p in ok_prefixes):
+                        ev[2] = True
+                        if priority_stop or cmd.upper() == "STATUS":
+                            self.state["sync_uncertain"] = False
                         return {"requested": True, "confirmed": True, "delivery": "confirmed", "reply": line}
                     if line.startswith("ERR ") or line.startswith("FAULT "):
+                        ev[2] = True
                         return {"requested": True, "confirmed": False, "delivery": "rejected", "reply": line}
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    self.state["sync_uncertain"] = True
+                    self.state["last_timeout_cmd"] = cmd
                     return {"requested": True, "confirmed": False, "delivery": "timeout", "reply": ""}
                 self._rx_cond.wait(timeout=remaining)
+
+    def send_command_checked(
+        self,
+        cmd: str,
+        ok_prefixes: tuple[str, ...],
+        timeout_s: float = 1.2,
+        priority_stop: bool = False,
+    ) -> dict[str, Any]:
+        cmd = cmd.strip()
+        if not cmd:
+            return {"requested": False, "confirmed": False, "delivery": "rejected", "reply": ""}
+        if priority_stop:
+            return self._send_command_checked_locked(
+                cmd, ok_prefixes, timeout_s=timeout_s, priority_stop=True
+            )
+        with self._cmd_lock:
+            return self._send_command_checked_locked(
+                cmd, ok_prefixes, timeout_s=timeout_s, priority_stop=False
+            )
 
     def send_raw(self, cmd: str, timeout_s: float = 0.6) -> str:
         cmd = cmd.strip()
@@ -476,31 +534,36 @@ class GimbalSerialBridge:
         if cmd.upper() == "STOP":
             res = self.stop(reason="raw_stop", timeout_s=max(timeout_s, 0.8))
             return res["reply"] or f"TIMEOUT ({res['delivery']})"
-        with self._lock:
-            if not self._connected:
-                raise RuntimeError("尚未连接云台串口。")
-            self._log("TX", cmd)
-            if self._mock:
-                reply = self._handle_mock(cmd)
-                self._parse_line(reply)
-                self._log("RX", reply)
-                self._record_rx_event(reply)
-                return reply
-            ser = self._ser
-            if ser is None:
-                raise RuntimeError("串口句柄已关闭。")
-            start_seq = self._rx_seq
-            ser.write((cmd + "\n").encode("ascii"))
-            ser.flush()
-            deadline = time.monotonic() + max(0.05, float(timeout_s))
-            while True:
-                for seq, line in self._rx_events:
-                    if seq > start_seq:
-                        return line
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return "TIMEOUT"
-                self._rx_cond.wait(timeout=remaining)
+        with self._cmd_lock:
+            with self._lock:
+                if not self._connected:
+                    raise RuntimeError("尚未连接云台串口。")
+                self._log("TX", cmd)
+                if self._mock:
+                    reply = self._handle_mock(cmd)
+                    self._parse_line(reply)
+                    self._log("RX", reply)
+                    self._record_rx_event(reply)
+                    return reply
+                ser = self._ser
+                if ser is None:
+                    raise RuntimeError("串口句柄已关闭。")
+                start_seq = self._rx_seq
+                ser.write((cmd + "\n").encode("ascii"))
+                ser.flush()
+                deadline = time.monotonic() + max(0.05, float(timeout_s))
+                while True:
+                    for ev in self._rx_events:
+                        seq, line, consumed = ev
+                        if seq > start_seq and not consumed:
+                            ev[2] = True
+                            return line
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        self.state["sync_uncertain"] = True
+                        self.state["last_timeout_cmd"] = cmd
+                        return "TIMEOUT"
+                    self._rx_cond.wait(timeout=remaining)
 
     def _handle_mock(self, cmd: str) -> str:
         parts = cmd.split()
@@ -595,7 +658,7 @@ class GimbalSerialBridge:
                 "laser_warning": LASER_WARNING,
                 "status": self.get_status(),
             }
-        res = self.send_command_checked("STOP", ("OK STOP",), timeout_s=timeout_s)
+        res = self.send_command_checked("STOP", ("OK STOP",), timeout_s=timeout_s, priority_stop=True)
         with self._lock:
             self._device_stop_confirmed = bool(res["confirmed"])
             self._sync_barrier_state()
@@ -619,9 +682,23 @@ class GimbalSerialBridge:
                 raise PermissionError("请先执行 INIT（CAL_DEFAULT VERIFIED）完成基础校准。")
             self._last_client_seen_mono = time.monotonic()
             sid = self._next_session()
-        res = self.send_command_checked(f"ARM {sid}", ("OK ARM",), timeout_s=1.0)
-        self._raise_if_unconfirmed(res, "ARM")
+            arm_epoch = self._control_epoch
+            self._pending_arm_session = sid
+            self._pending_arm_epoch = arm_epoch
+        try:
+            res = self.send_command_checked(f"ARM {sid}", (f"OK ARM session={sid}",), timeout_s=1.0)
+        finally:
+            with self._lock:
+                if self._pending_arm_session == sid:
+                    self._pending_arm_session = None
+                    self._pending_arm_epoch = None
+        if not res["confirmed"]:
+            with self._lock:
+                self._min_valid_arm_session = max(self._min_valid_arm_session, sid + 1)
+            self._raise_if_unconfirmed(res, "ARM")
         with self._lock:
+            if self._control_epoch != arm_epoch:
+                raise PermissionError("授权过程中触发急停，已撤销本次 ARM。")
             self._stop_latched = False
             self._device_stop_confirmed = False
             self._control_epoch += 1
