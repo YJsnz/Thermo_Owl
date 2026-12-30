@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from .serial_bridge import GimbalSerialBridge
@@ -12,6 +12,7 @@ from .solver import (
     DEFAULT_TILT_AXIS,
     evaluate_validation,
     solve_extrinsics,
+    solve_homography,
 )
 from .store import CalibrationStore
 
@@ -82,6 +83,16 @@ class GotoGroundReq(BaseModel):
 
 class ApplyCornersReq(BaseModel):
     corners: list[dict[str, Any]]
+    geometry: dict[str, Any] | None = None
+
+
+class SolveHomogReq(BaseModel):
+    corners: list[dict[str, Any]]
+    center_point: dict[str, Any] | None = None
+
+
+class ApplyHomogReq(BaseModel):
+    homography: dict[str, Any]
     geometry: dict[str, Any] | None = None
 
 
@@ -158,6 +169,25 @@ def goto_ground(req: GotoGroundReq) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/gimbal/aim")
+def aim_gimbal(req: GotoReq) -> dict[str, Any]:
+    try:
+        return {"status": bridge.aim(req.pan_deg, req.tilt_deg)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/gimbal/apply-homography")
+def apply_homography_route(req: ApplyHomogReq) -> dict[str, Any]:
+    try:
+        bridge.apply_homography(req.homography)
+        if req.geometry:
+            bridge.apply_geometry(req.geometry)
+        return {"status": bridge.get_status(), "mode": "homography"}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/gimbal/apply-corners")
 def apply_corners(req: ApplyCornersReq) -> dict[str, Any]:
     try:
@@ -209,6 +239,14 @@ def send_raw(req: RawReq) -> dict[str, Any]:
         return {"reply": reply, "status": bridge.get_status()}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/calibration/solve-homography")
+def solve_calibration_homography(req: SolveHomogReq) -> dict[str, Any]:
+    try:
+        return solve_homography(req.corners, center_point=req.center_point)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/calibration/solve")
@@ -282,3 +320,27 @@ def get_calibration_version(cal_id: int) -> dict[str, Any]:
     if not item:
         raise HTTPException(status_code=404, detail="标定版本不存在")
     return item
+
+
+@router.websocket("/ws/gimbal")
+async def ws_gimbal(ws: WebSocket) -> None:
+    await ws.accept()
+    try:
+        while True:
+            msg = await ws.receive_json()
+            kind = str(msg.get("type", "")).lower()
+            try:
+                if kind == "aim":
+                    st = bridge.aim(float(msg["pan_deg"]), float(msg["tilt_deg"]))
+                elif kind == "jog":
+                    st = bridge.aim_jog(float(msg.get("dpan_deg", 0.0)), float(msg.get("dtilt_deg", 0.0)))
+                elif kind == "stop":
+                    bridge.send_raw("STOP")
+                    st = bridge.get_status()
+                else:
+                    st = bridge.get_status()
+                await ws.send_json({"ok": True, "status": st})
+            except Exception as exc:
+                await ws.send_json({"ok": False, "error": str(exc), "status": bridge.get_status()})
+    except WebSocketDisconnect:
+        return

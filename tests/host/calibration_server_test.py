@@ -4,9 +4,44 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from server.app.calibration import router as cal_router
-from server.app.calibration.solver import predict_angles, solve_extrinsics
+from server.app.calibration.solver import eval_homography, predict_angles, solve_extrinsics, solve_homography
 from server.app.calibration.store import CalibrationStore
 from server.app.main import app
+
+
+def test_homography_4_plus_1_eliminates_bulge_and_roll() -> None:
+    """Simulated tilted + yaw-offset floor square: 4+1 homography recovers center & midpoints accurately."""
+    import math
+    # Construct synthetic tilted plane in turret frame (roll=5 deg, pan_off=-6 deg, tref=48 deg, H=820mm)
+    true_tref = 48.0
+    roll = math.radians(5.0)
+    pan_off = -6.0
+    H_true = 820.0
+
+    def sim_pt(u: float, v: float) -> tuple[float, float]:
+        x = -500.0 + 1000.0 * u
+        y = 500.0 + 1000.0 * v
+        z = -H_true + x * math.tan(roll)  # rolled floor
+        pan = math.degrees(math.atan2(x, y)) + pan_off
+        r = math.hypot(x, y)
+        tilt = true_tref + math.degrees(math.atan2(z, r))
+        return pan, tilt
+
+    corners = []
+    for label, (u, v) in [("TL", (0, 1)), ("TR", (1, 1)), ("BR", (1, 0)), ("BL", (0, 0))]:
+        p, t = sim_pt(u, v)
+        corners.append({"label": label, "pan_deg": p, "tilt_deg": t})
+    cp, ct = sim_pt(0.5, 0.5)
+    res = solve_homography(corners, center_point={"pan_deg": cp, "tilt_deg": ct})
+    assert res["swapped_near_far"] is False
+    assert res["used_center_point"] is True
+    assert res["center_err_deg"] < 0.05
+
+    # Check left midpoint (u=0, v=0.5) accuracy (linear interp would be off by >8 deg!)
+    p_true, t_true = sim_pt(0.0, 0.5)
+    p_est, t_est = eval_homography(res["homography"], 0.0, 0.5)
+    assert abs(p_est - p_true) < 0.15
+    assert abs(t_est - t_true) < 0.15
 
 
 def test_solver_recovers_ground_extrinsics() -> None:
@@ -117,6 +152,29 @@ def test_api_mock_flow_and_validation_gate(tmp_path: Path) -> None:
         },
     )
     assert ac.status_code == 200 and ac.json()["applied_corners"] == 4
+
+    # Apply homography & test real-time AIM + WebSocket
+    hom_res = client.post(
+        "/api/v1/calibration/solve-homography",
+        json={
+            "corners": [
+                {"label": "TL", "pan_deg": -21.0, "tilt_deg": 25.0},
+                {"label": "TR", "pan_deg": 22.0, "tilt_deg": 29.0},
+                {"label": "BR", "pan_deg": 59.0, "tilt_deg": 1.0},
+                {"label": "BL", "pan_deg": -61.0, "tilt_deg": -10.0},
+            ],
+            "center_point": {"pan_deg": 3.7, "tilt_deg": 9.5},
+        },
+    )
+    assert hom_res.status_code == 200
+    ah = client.post("/api/v1/gimbal/apply-homography", json={"homography": hom_res.json()["homography"]})
+    assert ah.status_code == 200 and ah.json()["mode"] == "homography"
+
+    with client.websocket_connect("/api/v1/ws/gimbal") as ws:
+        ws.send_json({"type": "aim", "pan_deg": 12.5, "tilt_deg": -4.0})
+        reply = ws.receive_json()
+        assert reply["ok"] is True
+        assert reply["status"]["pan_deg"] == 12.5 and reply["status"]["tilt_deg"] == -4.0
 
     # Stop releases torque and disarms; quick demos auto re-arm
     st = client.post("/api/v1/gimbal/stop").json()["status"]

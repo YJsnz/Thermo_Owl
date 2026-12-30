@@ -5,7 +5,7 @@ import math
 from typing import Any
 
 import numpy as np
-from scipy.optimize import least_squares
+from scipy.optimize import least_squares, minimize_scalar
 
 # Default SG90 bench parameters matching esp32/laser_scan_demo/laser_scan_demo.ino
 DEFAULT_PAN_AXIS: dict[str, int] = {
@@ -145,4 +145,149 @@ def evaluate_validation(
             "max_rmse_mm": max_allowed_rmse_mm,
             "max_err_mm": max_allowed_err_mm,
         },
+    }
+
+
+def eval_homography(hom: dict[str, Any], u: float, v: float) -> tuple[float, float]:
+    """Matches OwlHomographyEval in esp32/laser_scan_demo/ground_scan.c."""
+    h = hom["h"]
+    tref = float(hom["tref_deg"])
+    a = h[0] * u + h[1] * v + h[2]
+    b = h[3] * u + h[4] * v + h[5]
+    w = h[6] * u + h[7] * v + 1.0
+    if w <= 0.05:
+        raise ValueError("单应矩阵在目标区域内存在奇异点 (w <= 0.05)。")
+    rx = a / w
+    ry = b / w
+    pan_rad = math.atan(rx)
+    tilt_rad = math.atan(ry * math.cos(pan_rad))
+    return math.degrees(pan_rad), math.degrees(tilt_rad) + tref
+
+
+def _dlt_homography_4pt(
+    uv_pts: list[tuple[float, float]],
+    ang_pts: list[tuple[float, float]],
+    tref_deg: float,
+) -> list[float] | None:
+    A = []
+    for (u, v), (pan_deg, tilt_deg) in zip(uv_pts, ang_pts):
+        if abs(pan_deg) >= 85.0:
+            return None
+        tr_deg = tilt_deg - tref_deg
+        if tr_deg >= -0.5 or tr_deg <= -88.0:
+            return None
+        pr = math.radians(pan_deg)
+        tr = math.radians(tr_deg)
+        rx = math.tan(pr)
+        ry = math.tan(tr) / math.cos(pr)
+        A.append([u, v, 1.0, 0.0, 0.0, 0.0, -rx * u, -rx * v, -rx])
+        A.append([0.0, 0.0, 0.0, u, v, 1.0, -ry * u, -ry * v, -ry])
+    _, _, vt = np.linalg.svd(np.array(A, dtype=float))
+    H = vt[-1].reshape(3, 3)
+    if abs(H[2, 2]) < 1e-12:
+        return None
+    H = H / H[2, 2]
+    h8 = [float(H[0, 0]), float(H[0, 1]), float(H[0, 2]),
+          float(H[1, 0]), float(H[1, 1]), float(H[1, 2]),
+          float(H[2, 0]), float(H[2, 1])]
+    # Verify non-singular across [0,1]^2
+    for r in range(5):
+        vv = r * 0.25
+        for c in range(5):
+            uu = c * 0.25
+            if h8[6] * uu + h8[7] * vv + 1.0 <= 0.1:
+                return None
+    return h8
+
+
+def solve_homography(
+    corners: list[dict[str, Any]],
+    center_point: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Solve 3x3 ray-plane homography from 4 clockwise corners (TL, TR, BR, BL) + optional center."""
+    if len(corners) != 4:
+        raise ValueError("必须提供恰好 4 个顺时针角点（TL, TR, BR, BL）。")
+
+    raw_ang = [(float(c["pan_deg"]), float(c["tilt_deg"])) for c in corners]
+    # Check if user recorded near edge first (lower tilt) and far edge second (higher tilt)
+    far_tilt_avg = 0.5 * (raw_ang[0][1] + raw_ang[1][1])
+    near_tilt_avg = 0.5 * (raw_ang[2][1] + raw_ang[3][1])
+    swapped_near_far = far_tilt_avg < near_tilt_avg
+    if swapped_near_far:
+        # Re-map so TL(0,1)/TR(1,1) are far (higher tilt) and BL(0,0)/BR(1,0) are near (lower tilt)
+        # User recorded [0]=NL, [1]=NR, [2]=FR, [3]=FL -> canonical [TL, TR, BR, BL] = [FL, FR, NR, NL]
+        canon_ang = [raw_ang[3], raw_ang[2], raw_ang[1], raw_ang[0]]
+    else:
+        canon_ang = raw_ang
+
+    uv_pts = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+    max_tilt = max(t for _, t in canon_ang)
+    if center_point is not None and center_point.get("tilt_deg") is not None:
+        max_tilt = max(max_tilt, float(center_point["tilt_deg"]))
+
+    lo_tref = max_tilt + 4.0
+    hi_tref = max_tilt + 68.0
+    center_err_deg: float | None = None
+
+    if center_point is not None and center_point.get("pan_deg") is not None and center_point.get("tilt_deg") is not None:
+        cp_pan = float(center_point["pan_deg"])
+        cp_tilt = float(center_point["tilt_deg"])
+
+        def obj(tref_val: float) -> float:
+            h8 = _dlt_homography_4pt(uv_pts, canon_ang, tref_val)
+            if h8 is None:
+                return 1e6
+            pp, pt = eval_homography({"tref_deg": tref_val, "h": h8}, 0.5, 0.5)
+            return (pp - cp_pan) ** 2 + (pt - cp_tilt) ** 2
+
+        opt = minimize_scalar(obj, bounds=(lo_tref, hi_tref), method="bounded")
+        best_tref = float(opt.x)
+        h8 = _dlt_homography_4pt(uv_pts, canon_ang, best_tref)
+        if h8 is None:
+            raise ValueError("单应矩阵求解失败：请检查 4 个角点是否顺时针分布且未交叉。")
+        pp, pt = eval_homography({"tref_deg": best_tref, "h": h8}, 0.5, 0.5)
+        center_err_deg = round(math.hypot(pp - cp_pan, pt - cp_tilt), 3)
+    else:
+        best_tref = min(max(max_tilt + 20.0, 45.0), hi_tref)
+        h8 = _dlt_homography_4pt(uv_pts, canon_ang, best_tref)
+        if h8 is None:
+            for cand in np.linspace(lo_tref + 2.0, hi_tref - 2.0, 20):
+                h8 = _dlt_homography_4pt(uv_pts, canon_ang, float(cand))
+                if h8 is not None:
+                    best_tref = float(cand)
+                    break
+        if h8 is None:
+            raise ValueError("单应矩阵求解失败：请检查 4 个角点是否顺时针分布且未交叉。")
+
+    hom = {
+        "tref_deg": round(best_tref, 4),
+        "h": [round(v, 7) for v in h8],
+    }
+
+    grid_preview = []
+    for r in range(6):
+        vv = r / 5.0
+        for c in range(6):
+            uu = c / 5.0
+            pp, pt = eval_homography(hom, uu, vv)
+            grid_preview.append({"r": r, "c": c, "u": uu, "v": vv, "pan_deg": round(pp, 2), "tilt_deg": round(pt, 2)})
+
+    edges_mid = {}
+    for name, (uu, vv) in [
+        ("left_mid", (0.0, 0.5)),
+        ("right_mid", (1.0, 0.5)),
+        ("near_mid", (0.5, 0.0)),
+        ("far_mid", (0.5, 1.0)),
+        ("center", (0.5, 0.5)),
+    ]:
+        pp, pt = eval_homography(hom, uu, vv)
+        edges_mid[name] = {"pan_deg": round(pp, 2), "tilt_deg": round(pt, 2)}
+
+    return {
+        "homography": hom,
+        "swapped_near_far": swapped_near_far,
+        "center_err_deg": center_err_deg,
+        "edges_mid": edges_mid,
+        "grid_preview": grid_preview,
+        "used_center_point": center_err_deg is not None,
     }

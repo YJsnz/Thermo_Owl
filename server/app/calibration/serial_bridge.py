@@ -220,7 +220,7 @@ class GimbalSerialBridge:
             self.state["armed"] = False
             self.state["pwm"] = False
             return
-        if line.startswith("OK HOME") or line.startswith("OK GOTO"):
+        if line.startswith("OK HOME") or line.startswith("OK GOTO") or line.startswith("OK AIM"):
             self.state["pwm"] = True
             self.state["armed"] = True
             m = re.search(r"pan=([+-]?\d+(?:\.\d+)?)\s+tilt=([+-]?\d+(?:\.\d+)?)", line)
@@ -299,6 +299,18 @@ class GimbalSerialBridge:
         if op == "SQSPEED" and len(parts) == 2:
             spd = max(20, min(120, int(parts[1])))
             return f"OK SQSPEED deg_s={spd} (trap cruise)"
+        if op == "AIM" and len(parts) == 3:
+            if not self.state["armed"]:
+                return "ERR AIM requires ARM <session_id>"
+            p = max(-75.0, min(70.0, float(parts[1])))
+            t = max(-130.0, min(30.0, float(parts[2])))
+            return f"OK AIM pan={p:+.1f} tilt={t:+.1f}"
+        if op == "SQHOMOG":
+            if len(parts) == 2 and parts[1].upper() == "CLEAR":
+                return "OK SQHOMOG mode=geom"
+            if len(parts) == 10:
+                return "OK SQHOMOG mode=homography"
+            return "ERR SQHOMOG requires tref + 8 params or CLEAR"
         if op == "SQCORNERS":
             if len(parts) == 2 and parts[1].upper() == "CLEAR":
                 return "OK SQCORNERS mode=geom"
@@ -365,6 +377,33 @@ class GimbalSerialBridge:
                         if self.state["armed"]:
                             break
                     time.sleep(0.04)
+
+    def aim(self, pan_deg: float, tilt_deg: float) -> dict[str, Any]:
+        """Low-latency interruptible aim for joystick/drag/hold-to-jog (no 120ms sleep)."""
+        self.ensure_armed()
+        p = max(-75.0, min(70.0, float(pan_deg)))
+        t = max(-130.0, min(30.0, float(tilt_deg)))
+        self.send_raw(f"AIM {p:.1f} {t:.1f}")
+        with self._lock:
+            if self.state["armed"]:
+                self.state["pan_deg"] = round(p, 1)
+                self.state["tilt_deg"] = round(t, 1)
+            return dict(self.state)
+
+    def aim_jog(self, dpan_deg: float, dtilt_deg: float) -> dict[str, Any]:
+        with self._lock:
+            p = self.state["pan_deg"] + float(dpan_deg)
+            t = self.state["tilt_deg"] + float(dtilt_deg)
+        return self.aim(p, t)
+
+    def apply_homography(self, hom: dict[str, Any]) -> dict[str, Any]:
+        tref = float(hom["tref_deg"])
+        h = hom["h"]
+        if len(h) != 8:
+            raise ValueError("单应矩阵必须包含 8 个归一化系数。")
+        coeffs = " ".join(f"{float(v):.6f}" for v in h)
+        self.send_raw(f"SQHOMOG {tref:.4f} {coeffs}")
+        return self.get_status()
 
     def goto(self, pan_deg: float, tilt_deg: float) -> dict[str, Any]:
         self.ensure_armed()
