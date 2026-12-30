@@ -233,29 +233,86 @@ code {
 }
 .seg-btn.active { background: var(--surface); color: var(--accent); font-weight: 700; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
 
-/* 方向盘 */
-.dpad {
+/* 虚拟摇杆区 */
+.joystick-dock {
   display: grid;
-  grid-template-columns: repeat(3, 68px);
-  grid-template-rows: repeat(3, 50px);
-  gap: 7px;
-  justify-content: center;
-  margin: 4px 0;
-}
-.dpad-btn {
-  border: 1px solid var(--border-strong);
+  grid-template-columns: 146px 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 8px;
   border-radius: 12px;
   background: var(--surface-muted);
-  color: var(--ink);
-  font-size: 16px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.12s ease;
+  border: 1px solid var(--border);
 }
-.dpad-btn:hover { background: var(--accent-soft); border-color: #9cbcff; color: var(--accent); }
-.dpad-btn:active { transform: scale(0.95); }
-.dpad-home { font-size: 11px; font-family: var(--mono); background: var(--ink); color: #fff; border-color: var(--ink); }
-.dpad-home:hover { background: #263554; color: #fff; }
+.joystick-pad {
+  position: relative;
+  width: 140px;
+  height: 140px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 45%, #192844, #0c1424);
+  border: 2px solid #2b426b;
+  box-shadow: inset 0 4px 16px rgba(0, 0, 0, 0.45), 0 4px 12px rgba(23, 32, 51, 0.14);
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.joystick-pad.dragging { cursor: grabbing; border-color: var(--accent); }
+.joy-ring {
+  position: absolute;
+  inset: 22px;
+  border-radius: 50%;
+  border: 1px dashed rgba(148, 179, 255, 0.25);
+  pointer-events: none;
+}
+.joy-cross-h, .joy-cross-v {
+  position: absolute;
+  background: rgba(148, 179, 255, 0.18);
+  pointer-events: none;
+}
+.joy-cross-h { left: 14px; right: 14px; top: 50%; height: 1px; }
+.joy-cross-v { top: 14px; bottom: 14px; left: 50%; width: 1px; }
+.joy-dir {
+  position: absolute;
+  font-size: 9.5px;
+  color: #8ca5cf;
+  font-family: var(--mono);
+  pointer-events: none;
+}
+.joy-n { top: 5px; left: 50%; transform: translateX(-50%); }
+.joy-s { bottom: 5px; left: 50%; transform: translateX(-50%); }
+.joy-w { left: 6px; top: 50%; transform: translateY(-50%); }
+.joy-e { right: 6px; top: 50%; transform: translateY(-50%); }
+.joy-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 42px;
+  height: 42px;
+  margin-left: -21px;
+  margin-top: -21px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #6ba3ff, #1e5eff 65%, #113ba8);
+  border: 2px solid #dbe8ff;
+  box-shadow: 0 4px 14px rgba(30, 94, 255, 0.55);
+  pointer-events: none;
+  transition: transform 0.08s ease-out;
+}
+.joystick-pad.dragging .joy-knob { transition: none; }
+.joy-side { display: flex; flex-direction: column; gap: 6px; }
+.seg-col { display: flex; flex-direction: column; gap: 4px; }
+.seg-col .seg-btn {
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+.seg-col .seg-btn.active {
+  background: var(--accent-soft);
+  border-color: #9cbcff;
+  color: var(--accent);
+}
+#arenaSvg { width: 100%; max-height: 460px; display: block; cursor: crosshair; touch-action: none; user-select: none; }
 
 .nav-row { display: flex; align-items: center; justify-content: space-between; margin-top: auto; padding-top: 6px; border-top: 1px dashed var(--border); }
 

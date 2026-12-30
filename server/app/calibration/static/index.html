@@ -15,7 +15,7 @@
         <img src="/assets/branding/product-symbol.png" alt="Thermo_Owl" class="brand-logo" />
         <div class="brand-meta">
           <div class="brand-title">Thermo_Owl</div>
-          <div class="brand-sub">云台光学标定工作台 · GIMBAL CALIBRATION</div>
+          <div class="brand-sub">云台光学标定工作台 · 3×3 PROJECTIVE HOMOGRAPHY</div>
         </div>
       </div>
 
@@ -28,12 +28,13 @@
 
       <div class="status-pills">
         <span class="pill" id="pillConn"><i class="dot"></i><span>离线</span></span>
+        <span class="pill" id="pillWs"><i class="dot"></i><span>WS</span></span>
         <span class="pill" id="pillCal"><i class="dot"></i><span>CAL</span></span>
         <span class="pill" id="pillArm"><i class="dot"></i><span>ARM</span></span>
         <span class="pill" id="pillPwm"><i class="dot"></i><span>PWM</span></span>
       </div>
 
-      <button id="estopBtn" class="btn btn-estop" title="立即撤去舵机 PWM 并解除授权（空格/ESC）">
+      <button id="estopBtn" class="btn btn-estop" title="立即撤去舵机 PWM 并解除授权（ESC）">
         ■ 急停 STOP
       </button>
     </header>
@@ -44,22 +45,22 @@
       <span>常亮激光头由外部电源独立供电：<strong>STOP / 超时 / 断开仅撤去舵机 PWM 并解除授权，不会熄灭激光</strong>，实物操作请保留独立物理开关并做好眼部防护。</span>
     </div>
 
-    <!-- 主工作区：左侧向导 + 中央深空光学靶场 + 右侧控制台 -->
+    <!-- 主工作区：左侧摇杆+4+1点标定 + 中央可拖拽光学靶场 + 右侧控制台 -->
     <main class="workspace">
-      <!-- 左侧：同屏顺时针标定向导 -->
+      <!-- 左侧：同屏顺时针 4+1 点标定 -->
       <section class="card wizard-panel">
         <div class="stepper stepper-2" role="tablist">
           <button class="step-tab active" data-step="1">
             <span class="step-num">01</span>
-            <span class="step-label">顺时针四角标定</span>
+            <span class="step-label">摇杆瞄准与 4+1 标定</span>
           </button>
           <button class="step-tab" data-step="2">
             <span class="step-num">02</span>
-            <span class="step-label">验收与版本入库</span>
+            <span class="step-label">独立验收与入库</span>
           </button>
         </div>
 
-        <!-- Step 1: 同屏点动 + 顺时针 4 角点录点 + 一键应用到画正方形 -->
+        <!-- Step 1 -->
         <div class="step-body active" id="step-1">
           <button id="initBtn" class="btn btn-accent btn-block">⚡ INIT &amp; ARM（加载基准并授权）</button>
 
@@ -74,46 +75,50 @@
             </div>
           </div>
 
-          <div class="step-size-row">
-            <span class="field-label">点动步长</span>
-            <div class="seg-group" id="stepSizeGroup">
-              <button class="seg-btn" data-deg="0.5">0.5°</button>
-              <button class="seg-btn active" data-deg="2">2.0°</button>
-              <button class="seg-btn" data-deg="5">5.0°</button>
+          <!-- 虚拟摇杆 + 灵敏度档位 -->
+          <div class="joystick-dock">
+            <div class="joystick-pad" id="joystickPad" title="按住拖动控制云台连续转动，松手即停">
+              <div class="joy-ring"></div>
+              <div class="joy-cross-h"></div>
+              <div class="joy-cross-v"></div>
+              <span class="joy-dir joy-n">远/抬</span>
+              <span class="joy-dir joy-s">近/压</span>
+              <span class="joy-dir joy-w">左</span>
+              <span class="joy-dir joy-e">右</span>
+              <div class="joy-knob" id="joyKnob"></div>
+            </div>
+            <div class="joy-side">
+              <span class="field-label">瞄准速度档位</span>
+              <div class="seg-col" id="speedModeGroup">
+                <button class="seg-btn" data-scale="0.5">精细微调 (0.5×)</button>
+                <button class="seg-btn active" data-scale="1.5">标准跟手 (1.5×)</button>
+                <button class="seg-btn" data-scale="3.2">快速大范围 (3.2×)</button>
+              </div>
+              <button class="btn btn-primary btn-xs btn-block" id="dpadHomeBtn">⌂ 平滑回原点 HOME</button>
+              <div class="hint-sm">按住 <code>WASD</code> / <code>↑↓←→</code> 连续移动<br/>按住 <code>Shift</code> 精细慢速 · 右侧靶场也可直接拖曳</div>
             </div>
           </div>
 
-          <div class="dpad" aria-label="云台点动方向盘">
-            <div class="dpad-empty"></div>
-            <button class="dpad-btn" data-dpan="0" data-dtilt="1" title="上抬 Tilt+ (↑)">▲</button>
-            <div class="dpad-empty"></div>
-            <button class="dpad-btn" data-dpan="-1" data-dtilt="0" title="左转 Pan- (←)">◀</button>
-            <button class="dpad-btn dpad-home" id="dpadHomeBtn" title="平滑回原点 HOME">HOME</button>
-            <button class="dpad-btn" data-dpan="1" data-dtilt="0" title="右转 Pan+ (→)">▶</button>
-            <div class="dpad-empty"></div>
-            <button class="dpad-btn" data-dpan="0" data-dtilt="-1" title="下压 Tilt- (↓)">▼</button>
-            <div class="dpad-empty"></div>
-          </div>
-
+          <!-- 顺时针 4+1 点标定 -->
           <div class="cw-bar">
             <div class="cw-head">
-              <span class="field-label">顺时针录点（①TL → ②TR → ③BR → ④BL）</span>
-              <span class="hint-sm" id="cwHint">按 <code>空格</code> 记录</span>
+              <span class="field-label">顺时针 4 角点 + 中心点（5点最准）</span>
+              <span class="hint-sm">按 <code>空格</code> 录点</span>
             </div>
             <div class="cp-list" id="cpList"></div>
-            <button id="recordNextBtn" class="btn btn-primary btn-block">● 记录当前角点（TL）</button>
+            <button id="recordNextBtn" class="btn btn-primary btn-block">● 记录当前点（① 远左 TL）</button>
             <div class="btn-row">
-              <button id="applyCornersBtn" class="btn btn-accent btn-sm" style="flex:1">✓ 应用到画正方形</button>
+              <button id="applyHomogBtn" class="btn btn-accent btn-sm" style="flex:1">✓ 下发单应标定</button>
               <button id="drawCalSqBtn" class="btn btn-ghost btn-sm" style="flex:1">□ 立即画正方形</button>
             </div>
           </div>
 
           <div class="fit-result" id="fitResult">
-            <div class="fit-empty">录满 4 点后自动拟合外参，点击「应用到画正方形」直接下发精确 4 角点</div>
+            <div class="fit-empty">录满 4 角点自动求解 3×3 射线单应矩阵；再录 ⑤ 中心点可进一步消除透视误差</div>
           </div>
 
           <div class="nav-row">
-            <span class="hint-sm"><code>↑↓←→</code> 微调 · <code>空格</code> 录点</span>
+            <span class="hint-sm">支持 <code>SQHOMOG</code> 透视校正</span>
             <button class="btn btn-ghost btn-sm" data-goto-step="2">验收与入库 →</button>
           </div>
         </div>
@@ -122,7 +127,7 @@
         <div class="step-body" id="step-2">
           <div class="section-head">
             <h3>2 个独立验证点验收与入库</h3>
-            <p class="hint">点击「前往」让云台指向验证点，用卷尺测量光斑与标记点的偏差（mm），合格后写入版本库并下发。</p>
+            <p class="hint">点击「前往」让云台按单应矩阵指向验证点，用卷尺测光斑偏差（mm），合格后入库并激活。</p>
           </div>
 
           <div class="vp-list" id="vpList"></div>
@@ -145,27 +150,28 @@
           </div>
 
           <div class="nav-row">
-            <button class="btn btn-ghost btn-sm" data-goto-step="1">← 返回四角标定</button>
+            <button class="btn btn-ghost btn-sm" data-goto-step="1">← 返回 4+1 标定</button>
             <span class="hint-sm" id="activeCalHint">当前无激活标定版本</span>
           </div>
         </div>
       </section>
 
-      <!-- 中央：深空光学靶场 SVG 视口 -->
+      <!-- 中央：可拖拽瞄准的深空光学靶场 SVG 视口 -->
       <section class="viewport-card">
         <div class="viewport-head">
           <div>
-            <div class="viewport-title">GROUND OPTICAL TARGET · 1m × 1m</div>
-            <div class="viewport-sub">深空光学靶场（理想投影模型 · 非光学闭环反馈）</div>
+            <div class="viewport-title">OPTICAL TARGET PAD · DRAG TO AIM</div>
+            <div class="viewport-sub">按住此深色靶场直接拖动即可实时拉动激光（按住 Shift 5× 精细微调）</div>
           </div>
           <div class="hud-badges">
+            <span class="hud-chip" id="hudCalMode">MODEL: GEOM</span>
             <span class="hud-chip" id="hudMode">MODE: IDLE</span>
             <span class="hud-chip" id="hudSpeed">TRAP 95°/s</span>
           </div>
         </div>
 
         <div class="viewport-stage">
-          <svg id="arenaSvg" viewBox="0 0 600 480" role="img" aria-label="地面光学靶场">
+          <svg id="arenaSvg" viewBox="0 0 600 480" role="img" aria-label="地面光学靶场（可拖拽瞄准）">
             <defs>
               <pattern id="gridMinor" width="24" height="24" patternUnits="userSpaceOnUse">
                 <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(148, 179, 255, 0.08)" stroke-width="1"/>
@@ -182,16 +188,18 @@
             </defs>
             <rect x="0" y="0" width="600" height="480" fill="#0b1322"/>
             <rect x="40" y="28" width="520" height="416" fill="url(#gridMajor)" stroke="rgba(148, 179, 255, 0.22)" stroke-width="1"/>
+            <text x="300" y="20" text-anchor="middle" fill="#6b83ad" font-size="10.5" font-family="monospace">▲ 远边 FAR（远离桌子，抬头方向）</text>
+            <text x="300" y="466" text-anchor="middle" fill="#6b83ad" font-size="10.5" font-family="monospace">▼ 近边 NEAR（靠近桌子，低头方向）</text>
             <g id="arenaDynamic"></g>
           </svg>
         </div>
 
         <div class="viewport-foot">
-          <span>坐标系：前方为 <code>+Y</code>（50..150 cm），右侧为 <code>+X</code>（-50..+50 cm）</span>
+          <span>单应模型：直接消除安装高度、偏左偏右、侧倾及边线外鼓误差</span>
           <span class="legend">
-            <i><b class="lg-cp"></b>标定角点</i>
+            <i><b class="lg-cp"></b>4+1 标定点</i>
             <i><b class="lg-vp"></b>独立验证点</i>
-            <i><b class="lg-laser"></b>激光目标点</i>
+            <i><b class="lg-laser"></b>激光实时位置</i>
           </span>
         </div>
       </section>
