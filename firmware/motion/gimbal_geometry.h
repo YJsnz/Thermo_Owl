@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+#define OWL_MOTION_ABS_ANGLE_MAX_CDEG 36000
+#define OWL_MOTION_MAX_PERIOD_MS      1000u
+
 typedef enum {
     OWL_MOTION_OK = 0,
     OWL_MOTION_ERR_INVALID_ARG = -1,
@@ -10,6 +13,7 @@ typedef enum {
     OWL_MOTION_ERR_OUT_OF_LIMITS = -3,
     OWL_MOTION_ERR_SINGULAR = -4,
     OWL_MOTION_ERR_OCCLUDED = -5,
+    OWL_MOTION_ERR_OVERFLOW = -6,
 } OwlMotionStatus;
 
 typedef enum {
@@ -69,6 +73,8 @@ OwlMotionStatus OwlMotionValidateCalibration(const OwlMotionCalibration *cal);
  * Inverse kinematics: ground (x_mm, y_mm) -> (pan_cdeg, tilt_cdeg).
  * Never clamps unreachable angles into soft limits; returns ERR_OUT_OF_LIMITS
  * with out->reachable = 0 when outside ROI or angle limits.
+ * Note: reachable == 1 only reflects pure mathematical / axis-aligned ROI / soft-limit
+ * checks; it does NOT replace ESP32 local calibration, limits, or obstacle clearance.
  */
 OwlMotionStatus OwlMotionGroundToAngles(const OwlMotionCalibration *cal,
                                         double x_mm,

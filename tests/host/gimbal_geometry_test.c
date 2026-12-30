@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include "gimbal_geometry.h"
@@ -51,6 +52,16 @@ static void test_validation(void)
     cal.pan_max_cdeg = 9000;
     cal.model = OWL_MOTION_MODEL_HOMOGRAPHY;
     assert(OwlMotionValidateCalibration(&cal) == OWL_MOTION_ERR_SINGULAR);
+
+    /* Extreme INT32_MAX / INT32_MIN zero offsets and limits rejected. */
+    cal = make_analytical_cal();
+    cal.pan_zero_cdeg = INT32_MAX;
+    assert(OwlMotionValidateCalibration(&cal) == OWL_MOTION_ERR_INVALID_ARG);
+    cal.pan_zero_cdeg = INT32_MIN;
+    assert(OwlMotionValidateCalibration(&cal) == OWL_MOTION_ERR_INVALID_ARG);
+    cal = make_analytical_cal();
+    cal.update_period_ms = OWL_MOTION_MAX_PERIOD_MS + 1u;
+    assert(OwlMotionValidateCalibration(&cal) == OWL_MOTION_ERR_INVALID_ARG);
 }
 
 static void test_analytical_roundtrip_and_singularity(void)
@@ -117,6 +128,14 @@ static void test_homography_and_photo(void)
 
     double H_bad[9] = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0 };
     assert(OwlMotionPhotoToGround(H_bad, 10.0, 10.0, &gx, &gy) == OWL_MOTION_ERR_SINGULAR);
+
+    /* Rank-deficient degenerate transform mapping all pixels to (10, 20). */
+    double H_rank1[9] = { 0.0, 0.0, 10.0, 0.0, 0.0, 20.0, 0.0, 0.0, 1.0 };
+    assert(OwlMotionPhotoToGround(H_rank1, 10.0, 20.0, &gx, &gy) == OWL_MOTION_ERR_SINGULAR);
+
+    double H_nan[9] = { NAN, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
+    assert(OwlMotionPhotoToGround(H_nan, 10.0, 20.0, &gx, &gy) == OWL_MOTION_ERR_INVALID_ARG);
+    assert(OwlMotionPhotoToGround(H_photo, INFINITY, 20.0, &gx, &gy) == OWL_MOTION_ERR_INVALID_ARG);
 }
 
 static void test_move_duration(void)
@@ -130,6 +149,16 @@ static void test_move_duration(void)
     assert(OwlMotionEstimateMoveMs(&cal, 0, 0, 3000, 1000, &ms) == OWL_MOTION_OK);
     assert(ms == 1240u);
     assert(ms % cal.update_period_ms == 0u);
+
+    /* Extreme angle inputs rejected cleanly without signed overflow. */
+    assert(OwlMotionEstimateMoveMs(&cal, INT32_MIN, 0, INT32_MAX, 0, &ms) ==
+           OWL_MOTION_ERR_INVALID_ARG);
+
+    /* Valid slow speed stays within uint32_t without overflow. */
+    cal.max_speed_cdeg_s = 1u;
+    cal.max_accel_cdeg_s2 = 1u;
+    assert(OwlMotionEstimateMoveMs(&cal, -18000, 0, 18000, 0, &ms) == OWL_MOTION_OK);
+    assert(ms == 54000000u);
 }
 
 int main(void)
