@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thermo_Owl · 云台光学标定控制台</title>
+  <link rel="icon" type="image/png" href="/assets/branding/product-symbol.png" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部精密仪器栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="/assets/branding/product-symbol.png" alt="Thermo_Owl" class="brand-logo" />
+        <div class="brand-meta">
+          <div class="brand-title">Thermo_Owl</div>
+          <div class="brand-sub">云台光学标定工作台 · GIMBAL CALIBRATION</div>
+        </div>
+      </div>
+
+      <div class="conn-group">
+        <select id="portSelect" class="select-ctrl" aria-label="串口选择"></select>
+        <button id="refreshPortsBtn" class="btn btn-ghost btn-sm" title="刷新串口列表">↻ 刷新</button>
+        <button id="connectBtn" class="btn btn-primary btn-sm">连接</button>
+        <button id="disconnectBtn" class="btn btn-ghost btn-sm" disabled>断开</button>
+      </div>
+
+      <div class="status-pills">
+        <span class="pill" id="pillConn"><i class="dot"></i><span>离线</span></span>
+        <span class="pill" id="pillCal"><i class="dot"></i><span>CAL</span></span>
+        <span class="pill" id="pillArm"><i class="dot"></i><span>ARM</span></span>
+        <span class="pill" id="pillPwm"><i class="dot"></i><span>PWM</span></span>
+      </div>
+
+      <button id="estopBtn" class="btn btn-estop" title="立即撤去舵机 PWM 并解除授权（空格/ESC）">
+        ■ 急停 STOP
+      </button>
+    </header>
+
+    <!-- 激光安全警示条 -->
+    <div class="safety-banner">
+      <span class="safety-tag">LASER SAFETY</span>
+      <span>常亮激光头由外部电源独立供电：<strong>STOP / 超时 / 断开仅撤去舵机 PWM 并解除授权，不会熄灭激光</strong>，实物操作请保留独立物理开关并做好眼部防护。</span>
+    </div>
+
+    <!-- 主工作区：左侧向导 + 中央深空光学靶场 + 右侧控制台 -->
+    <main class="workspace">
+      <!-- 左侧：三步标定向导 -->
+      <section class="card wizard-panel">
+        <div class="stepper" role="tablist">
+          <button class="step-tab active" data-step="1">
+            <span class="step-num">01</span>
+            <span class="step-label">连接与点动</span>
+          </button>
+          <button class="step-tab" data-step="2">
+            <span class="step-num">02</span>
+            <span class="step-label">四角拟合</span>
+          </button>
+          <button class="step-tab" data-step="3">
+            <span class="step-num">03</span>
+            <span class="step-label">验收与入库</span>
+          </button>
+        </div>
+
+        <!-- Step 1 -->
+        <div class="step-body active" id="step-1">
+          <div class="section-head">
+            <h3>初始化授权与方向盘微调</h3>
+            <p class="hint">先点击 <code>INIT &amp; ARM</code> 加载基准参数并授权，再用十字键或键盘方向键把激光对准地面目标。</p>
+          </div>
+
+          <button id="initBtn" class="btn btn-accent btn-block">⚡ INIT &amp; ARM（加载默认标定并授权）</button>
+
+          <div class="readout-grid">
+            <div class="readout">
+              <span class="readout-label">PAN 水平角</span>
+              <span class="readout-val" id="valPan">+0.0°</span>
+            </div>
+            <div class="readout">
+              <span class="readout-label">TILT 俯仰角</span>
+              <span class="readout-val" id="valTilt">+0.0°</span>
+            </div>
+          </div>
+
+          <div class="step-size-row">
+            <span class="field-label">点动步长</span>
+            <div class="seg-group" id="stepSizeGroup">
+              <button class="seg-btn" data-deg="0.5">0.5°</button>
+              <button class="seg-btn active" data-deg="2">2.0°</button>
+              <button class="seg-btn" data-deg="5">5.0°</button>
+            </div>
+          </div>
+
+          <div class="dpad" aria-label="云台点动方向盘">
+            <div class="dpad-empty"></div>
+            <button class="dpad-btn" data-dpan="0" data-dtilt="1" title="上抬 Tilt+ (↑)">▲</button>
+            <div class="dpad-empty"></div>
+            <button class="dpad-btn" data-dpan="-1" data-dtilt="0" title="左转 Pan- (←)">◀</button>
+            <button class="dpad-btn dpad-home" id="dpadHomeBtn" title="平滑回原点 HOME">HOME</button>
+            <button class="dpad-btn" data-dpan="1" data-dtilt="0" title="右转 Pan+ (→)">▶</button>
+            <div class="dpad-empty"></div>
+            <button class="dpad-btn" data-dpan="0" data-dtilt="-1" title="下压 Tilt- (↓)">▼</button>
+            <div class="dpad-empty"></div>
+          </div>
+
+          <div class="nav-row">
+            <span class="hint-sm">支持键盘 <code>↑ ↓ ← →</code> 点动</span>
+            <button class="btn btn-primary btn-sm" data-goto-step="2">下一步：四角拟合 →</button>
+          </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="step-body" id="step-2">
+          <div class="section-head">
+            <h3>地面 4 角点采集与外参拟合</h3>
+            <p class="hint">在地面标出 1m×1m 区域四角，分别用激光对准后点击「记录」，自动求解光心高度与零偏。</p>
+          </div>
+
+          <div class="cp-list" id="cpList"></div>
+
+          <button id="solveBtn" class="btn btn-accent btn-block">✦ 运行最小二乘外参拟合</button>
+
+          <div class="fit-result" id="fitResult">
+            <div class="fit-empty">尚未拟合：请记录 4 个角点后点击拟合</div>
+          </div>
+
+          <div class="nav-row">
+            <button class="btn btn-ghost btn-sm" data-goto-step="1">← 上一步</button>
+            <button class="btn btn-primary btn-sm" data-goto-step="3">下一步：独立验收 →</button>
+          </div>
+        </div>
+
+        <!-- Step 3 -->
+        <div class="step-body" id="step-3">
+          <div class="section-head">
+            <h3>2 个独立验证点验收与入库</h3>
+            <p class="hint">点击「前往」让云台指向验证点，用卷尺测量光斑与标记点的偏差（mm），合格后写入版本库并下发。</p>
+          </div>
+
+          <div class="vp-list" id="vpList"></div>
+
+          <div class="check-row">
+            <label class="checkbox-label">
+              <input type="checkbox" id="clearanceChk" checked />
+              <span>已现场确认机械限位与运动包络无干涉（<code>clearance_verified=true</code>）</span>
+            </label>
+          </div>
+
+          <div class="btn-row">
+            <button id="validateBtn" class="btn btn-ghost btn-sm">计算误差</button>
+            <button id="saveCalBtn" class="btn btn-accent btn-sm">保存并激活 cal_id</button>
+            <button id="exportJsonBtn" class="btn btn-ghost btn-sm">导出 JSON</button>
+          </div>
+
+          <div class="val-result" id="valResult">
+            <div class="fit-empty">待计算：阈值 RMSE ≤ 35 mm 且单点 ≤ 50 mm</div>
+          </div>
+
+          <div class="nav-row">
+            <button class="btn btn-ghost btn-sm" data-goto-step="2">← 上一步</button>
+            <span class="hint-sm" id="activeCalHint">当前无激活标定版本</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 中央：深空光学靶场 SVG 视口 -->
+      <section class="viewport-card">
+        <div class="viewport-head">
+          <div>
+            <div class="viewport-title">GROUND OPTICAL TARGET · 1m × 1m</div>
+            <div class="viewport-sub">深空光学靶场（理想投影模型 · 非光学闭环反馈）</div>
+          </div>
+          <div class="hud-badges">
+            <span class="hud-chip" id="hudMode">MODE: IDLE</span>
+            <span class="hud-chip" id="hudSpeed">TRAP 95°/s</span>
+          </div>
+        </div>
+
+        <div class="viewport-stage">
+          <svg id="arenaSvg" viewBox="0 0 600 480" role="img" aria-label="地面光学靶场">
+            <defs>
+              <pattern id="gridMinor" width="24" height="24" patternUnits="userSpaceOnUse">
+                <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(148, 179, 255, 0.08)" stroke-width="1"/>
+              </pattern>
+              <pattern id="gridMajor" width="96" height="96" patternUnits="userSpaceOnUse">
+                <rect width="96" height="96" fill="url(#gridMinor)"/>
+                <path d="M 96 0 L 0 0 0 96" fill="none" stroke="rgba(148, 179, 255, 0.18)" stroke-width="1"/>
+              </pattern>
+              <radialGradient id="laserGlow" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#ff5e7e" stop-opacity="0.95"/>
+                <stop offset="35%" stop-color="#ff3358" stop-opacity="0.45"/>
+                <stop offset="100%" stop-color="#ff3358" stop-opacity="0"/>
+              </radialGradient>
+            </defs>
+            <rect x="0" y="0" width="600" height="480" fill="#0b1322"/>
+            <rect x="40" y="28" width="520" height="416" fill="url(#gridMajor)" stroke="rgba(148, 179, 255, 0.22)" stroke-width="1"/>
+            <g id="arenaDynamic"></g>
+          </svg>
+        </div>
+
+        <div class="viewport-foot">
+          <span>坐标系：前方为 <code>+Y</code>（50..150 cm），右侧为 <code>+X</code>（-50..+50 cm）</span>
+          <span class="legend">
+            <i><b class="lg-cp"></b>标定角点</i>
+            <i><b class="lg-vp"></b>独立验证点</i>
+            <i><b class="lg-laser"></b>激光目标点</i>
+          </span>
+        </div>
+      </section>
+
+      <!-- 右侧：快捷演示 + 版本历史 -->
+      <aside class="side-col">
+        <section class="card quick-panel">
+          <h3>快捷演示与调速</h3>
+          <div class="quick-grid">
+            <button id="qHomeBtn" class="btn btn-ghost btn-sm">⌂ HOME</button>
+            <button id="qSquareBtn" class="btn btn-primary btn-sm">□ 画正方形 1 圈</button>
+            <button id="qCornersBtn" class="btn btn-ghost btn-sm">◈ 五点校验</button>
+            <button id="qStartBtn" class="btn btn-ghost btn-sm">▦ 6×6 扫描</button>
+          </div>
+          <div class="speed-box">
+            <div class="speed-head">
+              <span>梯形参考角速度</span>
+              <strong id="speedVal">95 °/s</strong>
+            </div>
+            <input id="speedSlider" type="range" min="20" max="120" step="5" value="95" />
+            <button id="applySpeedBtn" class="btn btn-ghost btn-sm btn-block">应用 SQSPEED</button>
+          </div>
+        </section>
+
+        <section class="card history-panel">
+          <div class="history-head">
+            <h3>标定版本库（SQLite）</h3>
+            <button id="refreshHistBtn" class="btn btn-ghost btn-xs">刷新</button>
+          </div>
+          <div class="history-list" id="historyList">
+            <div class="fit-empty">暂无已保存的标定版本</div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- 底部：暗色串口监视终端 -->
+    <section class="terminal-card">
+      <div class="terminal-head">
+        <span>SERIAL TELEMETRY · 115200 8N1</span>
+        <div class="term-actions">
+          <input id="rawCmdInput" class="raw-input" placeholder="输入原生指令，如 STATUS / HOME / SQSPEED 95" />
+          <button id="sendRawBtn" class="btn btn-ghost btn-xs">发送</button>
+        </div>
+      </div>
+      <div class="terminal-body" id="terminalBody"></div>
+    </section>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

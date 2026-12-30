@@ -1,0 +1,475 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    step: 1,
+    stepDeg: 2,
+    gimbal: {
+      connected: false,
+      mode: "IDLE",
+      calibrated: false,
+      armed: false,
+      pwm: false,
+      pan_deg: 0,
+      tilt_deg: 0,
+      sq_speed: 95,
+    },
+    geometry: {
+      height_mm: 750,
+      tilt_ref_cdeg: 3500,
+      pan_offset_cdeg: 0,
+      y_near_mm: 500,
+      y_far_mm: 1500,
+      x_half_mm: 500,
+    },
+    controlPoints: [
+      { label: "BL", x_mm: -500, y_mm: 500, pan_deg: null, tilt_deg: null },
+      { label: "BR", x_mm: 500, y_mm: 500, pan_deg: null, tilt_deg: null },
+      { label: "TR", x_mm: 500, y_mm: 1500, pan_deg: null, tilt_deg: null },
+      { label: "TL", x_mm: -500, y_mm: 1500, pan_deg: null, tilt_deg: null },
+    ],
+    validationPoints: [
+      { label: "VAL1", x_mm: 0, y_mm: 1000, measured_dx_mm: 0, measured_dy_mm: 0, error_mm: null },
+      { label: "VAL2", x_mm: 250, y_mm: 800, measured_dx_mm: 0, measured_dy_mm: 0, error_mm: null },
+    ],
+    fitSummary: null,
+    valSummary: null,
+    lastSavedPkg: null,
+    pollTimer: null,
+  };
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function mapToSvg(x_mm, y_mm) {
+    const px = 300 + (x_mm / 650) * 230;
+    const py = 408 - ((y_mm - 350) / 1300) * 340;
+    return [px, py];
+  }
+
+  function renderArena() {
+    const g = $("arenaDynamic");
+    const geom = state.geometry;
+    const [x0, y0] = mapToSvg(-geom.x_half_mm, geom.y_near_mm);
+    const [x1, y1] = mapToSvg(geom.x_half_mm, geom.y_far_mm);
+    const [cx, cy] = mapToSvg(0, (geom.y_near_mm + geom.y_far_mm) / 2);
+
+    let html = "";
+    // 1m x 1m 扫描框
+    html += `<rect x="${x0}" y="${y1}" width="${x1 - x0}" height="${y0 - y1}" fill="rgba(30,94,255,0.08)" stroke="#3b82f6" stroke-width="1.6" stroke-dasharray="6 4"/>`;
+    // 中心十字
+    html += `<line x1="${cx - 10}" y1="${cy}" x2="${cx + 10}" y2="${cy}" stroke="rgba(189,211,255,0.4)" stroke-width="1"/>`;
+    html += `<line x1="${cx}" y1="${cy - 10}" x2="${cx}" y2="${cy + 10}" stroke="rgba(189,211,255,0.4)" stroke-width="1"/>`;
+    // 标注
+    html += `<text x="${x0}" y="${y1 - 8}" fill="#8da2c6" font-size="11" font-family="monospace">Y=${(geom.y_far_mm / 10).toFixed(0)}cm</text>`;
+    html += `<text x="${x0}" y="${y0 + 16}" fill="#8da2c6" font-size="11" font-family="monospace">Y=${(geom.y_near_mm / 10).toFixed(0)}cm</text>`;
+
+    // 4 个标定角点
+    for (const cp of state.controlPoints) {
+      const [px, py] = mapToSvg(cp.x_mm, cp.y_mm);
+      const done = cp.pan_deg !== null;
+      const color = done ? "#34d399" : "#38bdf8";
+      html += `<polygon points="${px},${py - 8} ${px + 8},${py} ${px},${py + 8} ${px - 8},${py}" fill="${done ? "rgba(52,211,153,0.28)" : "rgba(56,189,248,0.18)"}" stroke="${color}" stroke-width="1.8"/>`;
+      html += `<text x="${px + 12}" y="${py + 4}" fill="${color}" font-size="11" font-weight="700" font-family="monospace">${cp.label}</text>`;
+    }
+
+    // 2 个独立验证点 + 误差向量
+    for (const vp of state.validationPoints) {
+      const [px, py] = mapToSvg(vp.x_mm, vp.y_mm);
+      html += `<circle cx="${px}" cy="${py}" r="8" fill="rgba(251,191,36,0.16)" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="3 2"/>`;
+      html += `<text x="${px + 12}" y="${py + 4}" fill="#fbbf24" font-size="11" font-weight="700" font-family="monospace">${vp.label}</text>`;
+      if (vp.measured_dx_mm || vp.measured_dy_mm) {
+        const [ex, ey] = mapToSvg(vp.x_mm + vp.measured_dx_mm, vp.y_mm + vp.measured_dy_mm);
+        html += `<line x1="${px}" y1="${py}" x2="${ex}" y2="${ey}" stroke="#f87171" stroke-width="2"/>`;
+        html += `<circle cx="${ex}" cy="${ey}" r="3.5" fill="#f87171"/>`;
+      }
+    }
+
+    // 估算当前激光落点
+    const tref = geom.tilt_ref_cdeg / 100.0;
+    const poff = (geom.pan_offset_cdeg || 0) / 100.0;
+    const pitchDown = tref - state.gimbal.tilt_deg;
+    let lx = 0, ly = (geom.y_near_mm + geom.y_far_mm) / 2;
+    if (pitchDown > 8 && pitchDown < 85) {
+      const r = geom.height_mm / Math.tan((pitchDown * Math.PI) / 180);
+      const rad = ((state.gimbal.pan_deg - poff) * Math.PI) / 180;
+      lx = r * Math.sin(rad);
+      ly = r * Math.cos(rad);
+    }
+    const [sx, sy] = mapToSvg(
+      Math.max(-650, Math.min(650, lx)),
+      Math.max(350, Math.min(1650, ly))
+    );
+    html += `<circle cx="${sx}" cy="${sy}" r="22" fill="url(#laserGlow)"/>`;
+    html += `<circle cx="${sx}" cy="${sy}" r="4.5" fill="#ff3358" stroke="#fff" stroke-width="1.4"/>`;
+    html += `<text x="${sx + 10}" y="${sy - 10}" fill="#ffb3c1" font-size="10.5" font-family="monospace">${state.gimbal.pan_deg >= 0 ? "+" : ""}${state.gimbal.pan_deg.toFixed(1)}°, ${state.gimbal.tilt_deg >= 0 ? "+" : ""}${state.gimbal.tilt_deg.toFixed(1)}°</text>`;
+
+    g.innerHTML = html;
+  }
+
+  function renderStatus(st, logs) {
+    if (st) state.gimbal = st;
+    const g = state.gimbal;
+    const setPill = (id, on, text, cls = "ok") => {
+      const el = $(id);
+      el.className = "pill" + (on ? ` ${cls}` : "");
+      el.querySelector("span").textContent = text;
+    };
+    setPill("pillConn", g.connected, g.connected ? (g.mock ? "MOCK 在线" : g.port) : "离线");
+    setPill("pillCal", g.calibrated, "CAL");
+    setPill("pillArm", g.armed, "ARM", g.armed ? "warn" : "ok");
+    setPill("pillPwm", g.pwm, "PWM", g.pwm ? "warn" : "ok");
+
+    $("connectBtn").disabled = g.connected;
+    $("disconnectBtn").disabled = !g.connected;
+    $("valPan").textContent = `${g.pan_deg >= 0 ? "+" : ""}${Number(g.pan_deg).toFixed(1)}°`;
+    $("valTilt").textContent = `${g.tilt_deg >= 0 ? "+" : ""}${Number(g.tilt_deg).toFixed(1)}°`;
+    $("hudMode").textContent = `MODE: ${g.mode}`;
+    $("hudSpeed").textContent = `TRAP ${g.sq_speed}°/s`;
+
+    if (logs) {
+      const body = $("terminalBody");
+      const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 30;
+      body.innerHTML = logs
+        .map(
+          (l) =>
+            `<div class="log-line"><span class="log-ts">${l.ts}</span><span class="log-${l.dir.toLowerCase()}">[${l.dir}]</span><span>${escapeHtml(l.text)}</span></div>`
+        )
+        .join("");
+      if (atBottom) body.scrollTop = body.scrollHeight;
+    }
+    renderArena();
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function renderControlPoints() {
+    $("cpList").innerHTML = state.controlPoints
+      .map(
+        (cp, idx) => `
+      <div class="pt-row ${cp.pan_deg !== null ? "done" : ""}">
+        <span class="pt-tag">${cp.label}</span>
+        <div class="pt-meta">
+          <span>(${cp.x_mm} mm, ${cp.y_mm} mm)</span>
+          <span class="pt-coord">${
+            cp.pan_deg !== null
+              ? `已记录: ${cp.pan_deg.toFixed(1)}°, ${cp.tilt_deg.toFixed(1)}°`
+              : "未记录"
+          }</span>
+        </div>
+        <button class="btn btn-ghost btn-xs" data-record-cp="${idx}">记录</button>
+      </div>`
+      )
+      .join("");
+    document.querySelectorAll("[data-record-cp]").forEach((btn) => {
+      btn.onclick = () => {
+        const i = Number(btn.dataset.recordCp);
+        state.controlPoints[i].pan_deg = Number(state.gimbal.pan_deg.toFixed(2));
+        state.controlPoints[i].tilt_deg = Number(state.gimbal.tilt_deg.toFixed(2));
+        renderControlPoints();
+        renderArena();
+      };
+    });
+  }
+
+  function renderValidationPoints() {
+    $("vpList").innerHTML = state.validationPoints
+      .map(
+        (vp, idx) => `
+      <div class="pt-row vp">
+        <span class="pt-tag">${vp.label}</span>
+        <div class="pt-meta">
+          <span>(${vp.x_mm} mm, ${vp.y_mm} mm)</span>
+          <div class="vp-inputs">
+            <input type="number" step="1" value="${vp.measured_dx_mm}" data-vp-dx="${idx}" placeholder="dx mm" title="X偏差(mm)" />
+            <input type="number" step="1" value="${vp.measured_dy_mm}" data-vp-dy="${idx}" placeholder="dy mm" title="Y偏差(mm)" />
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-xs" data-goto-vp="${idx}">前往</button>
+      </div>`
+      )
+      .join("");
+
+    document.querySelectorAll("[data-vp-dx]").forEach((inp) => {
+      inp.oninput = () => {
+        state.validationPoints[Number(inp.dataset.vpDx)].measured_dx_mm = Number(inp.value || 0);
+        renderArena();
+      };
+    });
+    document.querySelectorAll("[data-vp-dy]").forEach((inp) => {
+      inp.oninput = () => {
+        state.validationPoints[Number(inp.dataset.vpDy)].measured_dy_mm = Number(inp.value || 0);
+        renderArena();
+      };
+    });
+    document.querySelectorAll("[data-goto-vp]").forEach((btn) => {
+      btn.onclick = async () => {
+        const vp = state.validationPoints[Number(btn.dataset.gotoVp)];
+        try {
+          const d = await api("/api/v1/gimbal/goto-ground", {
+            method: "POST",
+            body: JSON.stringify({ x_mm: vp.x_mm, y_mm: vp.y_mm, geometry: state.geometry }),
+          });
+          renderStatus(d.status);
+        } catch (e) {
+          alert(e.message);
+        }
+      };
+    });
+  }
+
+  function switchStep(step) {
+    state.step = step;
+    document.querySelectorAll(".step-tab").forEach((t) => t.classList.toggle("active", Number(t.dataset.step) === step));
+    document.querySelectorAll(".step-body").forEach((b) => b.classList.toggle("active", b.id === `step-${step}`));
+  }
+
+  async function refreshPorts() {
+    const d = await api("/api/v1/gimbal/ports");
+    const sel = $("portSelect");
+    const cur = sel.value;
+    sel.innerHTML = d.ports.map((p) => `<option value="${p.port}">${p.port} — ${p.description}</option>`).join("");
+    if (d.ports.some((p) => p.port === cur)) sel.value = cur;
+    else if (d.ports.some((p) => p.port === "COM9")) sel.value = "COM9";
+  }
+
+  async function refreshHistory() {
+    const d = await api("/api/v1/calibration/versions");
+    const box = $("historyList");
+    if (!d.versions.length) {
+      box.innerHTML = `<div class="fit-empty">暂无已保存的标定版本</div>`;
+      $("activeCalHint").textContent = "当前无激活标定版本";
+      return;
+    }
+    $("activeCalHint").textContent = d.active ? `已激活 cal_id=${d.active.cal_id}` : "当前无激活标定版本";
+    box.innerHTML = d.versions
+      .map(
+        (v) => `
+      <div class="hist-item ${v.is_active ? "active" : ""}">
+        <div class="hist-top">
+          <span>cal_id #${v.cal_id} ${v.is_active ? "★ ACTIVE" : ""}</span>
+          <span>${v.validation_passed ? "PASS" : "FAIL"}</span>
+        </div>
+        <div>RMSE: ${v.rmse_mm} mm · Max: ${v.max_err_mm} mm</div>
+        <div class="hint-sm">${v.created_at}</div>
+      </div>`
+      )
+      .join("");
+  }
+
+  async function poll() {
+    try {
+      const d = await api("/api/v1/gimbal/status");
+      renderStatus(d.status, d.logs);
+    } catch {}
+  }
+
+  // 事件绑定
+  document.querySelectorAll(".step-tab").forEach((t) => (t.onclick = () => switchStep(Number(t.dataset.step))));
+  document.querySelectorAll("[data-goto-step]").forEach((b) => (b.onclick = () => switchStep(Number(b.dataset.gotoStep))));
+
+  document.querySelectorAll("#stepSizeGroup .seg-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#stepSizeGroup .seg-btn").forEach((x) => x.classList.remove("active"));
+      btn.classList.add("active");
+      state.stepDeg = Number(btn.dataset.deg);
+    };
+  });
+
+  $("refreshPortsBtn").onclick = refreshPorts;
+  $("connectBtn").onclick = async () => {
+    try {
+      const d = await api("/api/v1/gimbal/connect", { method: "POST", body: JSON.stringify({ port: $("portSelect").value }) });
+      renderStatus(d.status);
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  $("disconnectBtn").onclick = async () => {
+    const d = await api("/api/v1/gimbal/disconnect", { method: "POST" });
+    renderStatus(d.status);
+  };
+  $("initBtn").onclick = async () => {
+    try {
+      const d = await api("/api/v1/gimbal/init", { method: "POST" });
+      renderStatus(d.status);
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  $("estopBtn").onclick = async () => {
+    try {
+      const d = await api("/api/v1/gimbal/stop", { method: "POST" });
+      renderStatus(d.status);
+    } catch {}
+  };
+  $("dpadHomeBtn").onclick = $("qHomeBtn").onclick = async () => {
+    try {
+      const d = await api("/api/v1/gimbal/home", { method: "POST" });
+      renderStatus(d.status);
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+
+  document.querySelectorAll(".dpad-btn[data-dpan]").forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        const d = await api("/api/v1/gimbal/jog", {
+          method: "POST",
+          body: JSON.stringify({
+            dpan_deg: Number(btn.dataset.dpan) * state.stepDeg,
+            dtilt_deg: Number(btn.dataset.dtilt) * state.stepDeg,
+          }),
+        });
+        renderStatus(d.status);
+      } catch (e) {
+        alert(e.message);
+      }
+    };
+  });
+
+  $("solveBtn").onclick = async () => {
+    const missing = state.controlPoints.filter((p) => p.pan_deg === null);
+    if (missing.length) {
+      alert(`请先记录剩余角点：${missing.map((m) => m.label).join(", ")}`);
+      return;
+    }
+    try {
+      const d = await api("/api/v1/calibration/solve", {
+        method: "POST",
+        body: JSON.stringify({ control_points: state.controlPoints }),
+      });
+      state.geometry = d.geometry;
+      state.fitSummary = d;
+      $("fitResult").innerHTML =
+        `H = ${d.geometry.height_mm} mm<br/>` +
+        `tilt_ref = ${(d.geometry.tilt_ref_cdeg / 100).toFixed(2)}°<br/>` +
+        `pan_offset = ${(d.geometry.pan_offset_cdeg / 100).toFixed(2)}°<br/>` +
+        `角度残差 RMSE = ${d.fit_angle_rmse_deg}° (max ${d.fit_angle_max_deg}°)`;
+      renderArena();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+
+  $("validateBtn").onclick = async () => {
+    try {
+      const d = await api("/api/v1/calibration/validate", {
+        method: "POST",
+        body: JSON.stringify({ validation_points: state.validationPoints }),
+      });
+      state.valSummary = d;
+      const box = $("valResult");
+      box.className = "val-result " + (d.validation_passed ? "res-pass" : "res-fail");
+      box.innerHTML =
+        `验收结论：${d.validation_passed ? "PASS 通过" : "FAIL 超差（禁止启用）"}<br/>` +
+        `RMSE = ${d.validation_rmse_mm} mm / Max = ${d.validation_max_err_mm} mm`;
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+
+  $("saveCalBtn").onclick = async () => {
+    const pts = state.controlPoints.every((p) => p.pan_deg !== null)
+      ? state.controlPoints
+      : state.controlPoints.map((p) => ({ ...p, pan_deg: 0, tilt_deg: 0 }));
+    try {
+      const d = await api("/api/v1/calibration/save", {
+        method: "POST",
+        body: JSON.stringify({
+          geometry: state.geometry,
+          control_points: pts,
+          validation_points: state.validationPoints,
+          clearance_verified: $("clearanceChk").checked,
+          activate: true,
+          apply_to_device: true,
+        }),
+      });
+      state.lastSavedPkg = d.package;
+      $("valResult").className = "val-result " + (d.package.validation_passed ? "res-pass" : "res-fail");
+      $("valResult").innerHTML =
+        `已保存 cal_id #${d.cal_id} (${d.is_active ? "已激活" : "未激活"})` +
+        `${d.applied_to_device ? " · 已下发 GEOM" : ""}<br/>` +
+        `RMSE = ${d.package.validation_rmse_mm} mm / Max = ${d.package.validation_max_err_mm} mm`;
+      await refreshHistory();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+
+  $("exportJsonBtn").onclick = () => {
+    const pkg = state.lastSavedPkg || {
+      schema_version: "1.0",
+      geometry: state.geometry,
+      control_points: state.controlPoints,
+      validation_points: state.validationPoints,
+    };
+    const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `thermo_owl_cal_${pkg.cal_id || "draft"}.json`;
+    a.click();
+  };
+
+  $("qSquareBtn").onclick = () => api("/api/v1/gimbal/square", { method: "POST", body: JSON.stringify({ laps: 1 }) }).catch((e) => alert(e.message));
+  $("qCornersBtn").onclick = () => api("/api/v1/gimbal/raw", { method: "POST", body: JSON.stringify({ command: "CORNERS" }) }).catch((e) => alert(e.message));
+  $("qStartBtn").onclick = () => api("/api/v1/gimbal/raw", { method: "POST", body: JSON.stringify({ command: "START" }) }).catch((e) => alert(e.message));
+  $("speedSlider").oninput = () => ($("speedVal").textContent = `${$("speedSlider").value} °/s`);
+  $("applySpeedBtn").onclick = () => api("/api/v1/gimbal/sqspeed", { method: "POST", body: JSON.stringify({ deg_s: Number($("speedSlider").value) }) }).catch((e) => alert(e.message));
+  $("refreshHistBtn").onclick = refreshHistory;
+
+  $("sendRawBtn").onclick = async () => {
+    const cmd = $("rawCmdInput").value.trim();
+    if (!cmd) return;
+    $("rawCmdInput").value = "";
+    try {
+      await api("/api/v1/gimbal/raw", { method: "POST", body: JSON.stringify({ command: cmd }) });
+      poll();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  $("rawCmdInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("sendRawBtn").click();
+  });
+
+  // 键盘方向键点动
+  document.addEventListener("keydown", (e) => {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
+    if (e.key === "Escape") {
+      $("estopBtn").click();
+      return;
+    }
+    const map = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, 1],
+      ArrowDown: [0, -1],
+    };
+    if (map[e.key] && state.gimbal.connected && state.gimbal.armed) {
+      e.preventDefault();
+      api("/api/v1/gimbal/jog", {
+        method: "POST",
+        body: JSON.stringify({ dpan_deg: map[e.key][0] * state.stepDeg, dtilt_deg: map[e.key][1] * state.stepDeg }),
+      }).then((d) => renderStatus(d.status)).catch(() => {});
+    }
+  });
+
+  renderControlPoints();
+  renderValidationPoints();
+  renderArena();
+  refreshPorts();
+  refreshHistory();
+  poll();
+  state.pollTimer = setInterval(poll, 450);
+})();
