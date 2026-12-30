@@ -1,12 +1,14 @@
 """FastAPI routes for gimbal control and ground-plane calibration."""
 from __future__ import annotations
 
+import secrets
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from .serial_bridge import GimbalSerialBridge
+from .serial_bridge import DeviceCommandError, GimbalSerialBridge
 from .solver import (
     DEFAULT_PAN_AXIS,
     DEFAULT_TILT_AXIS,
@@ -15,11 +17,58 @@ from .solver import (
     solve_homography,
 )
 from .store import CalibrationStore
+from .validator import (
+    validate_calibration_package,
+    validate_corners_payload,
+    validate_geometry,
+    validate_homography_payload,
+)
 
 router = APIRouter(prefix="/api/v1")
 
 bridge = GimbalSerialBridge()
 store = CalibrationStore()
+
+CONTROL_TOKEN = secrets.token_urlsafe(24)
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def get_control_token() -> str:
+    return CONTROL_TOKEN
+
+
+def is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    norm = host.strip().lower()
+    if norm.startswith("[") and norm.endswith("]"):
+        norm = norm[1:-1]
+    return norm in LOOPBACK_HOSTS
+
+
+def is_allowed_origin(origin: str | None, request_host: str | None) -> bool:
+    """Validate that an Origin header (if present) is a same-origin loopback URL."""
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    if not is_loopback_host(parsed.hostname):
+        return False
+    if request_host and parsed.netloc.lower() != request_host.lower():
+        return False
+    return True
+
+
+def _raise_bridge_error(exc: Exception) -> None:
+    if isinstance(exc, PermissionError):
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if isinstance(exc, DeviceCommandError):
+        code = 502 if exc.delivery == "timeout" else 409
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    if isinstance(exc, ValueError):
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 class ConnectReq(BaseModel):
@@ -58,20 +107,21 @@ class SolveReq(BaseModel):
 
 class ValidateReq(BaseModel):
     validation_points: list[dict[str, Any]]
+    control_points: list[dict[str, Any]] | None = None
     max_allowed_rmse_mm: float = 35.0
     max_allowed_err_mm: float = 50.0
 
 
 class SaveCalReq(BaseModel):
     device_id: str = "esp32-gimbal-01"
-    clearance_verified: bool = True
+    clearance_verified: bool = False
     notes: str = ""
     geometry: dict[str, Any]
     control_points: list[dict[str, Any]]
     validation_points: list[dict[str, Any]]
     pan: dict[str, int] | None = None
     tilt: dict[str, int] | None = None
-    activate: bool = True
+    activate: bool = False
     apply_to_device: bool = False
 
 
@@ -84,6 +134,9 @@ class GotoGroundReq(BaseModel):
 class ApplyCornersReq(BaseModel):
     corners: list[dict[str, Any]]
     geometry: dict[str, Any] | None = None
+    clearance_verified: bool = False
+    cal_id: int | None = None
+    allow_unverified_preview: bool = False
 
 
 class SolveHomogReq(BaseModel):
@@ -94,6 +147,9 @@ class SolveHomogReq(BaseModel):
 class ApplyHomogReq(BaseModel):
     homography: dict[str, Any]
     geometry: dict[str, Any] | None = None
+    clearance_verified: bool = False
+    cal_id: int | None = None
+    allow_unverified_preview: bool = False
 
 
 @router.get("/gimbal/ports")
@@ -112,12 +168,12 @@ def connect_gimbal(req: ConnectReq) -> dict[str, Any]:
         st = bridge.connect(req.port, req.baud)
         return {"status": st}
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/disconnect")
 def disconnect_gimbal() -> dict[str, Any]:
-    return {"status": bridge.disconnect()}
+    return bridge.disconnect()
 
 
 @router.post("/gimbal/init")
@@ -125,111 +181,170 @@ def init_gimbal() -> dict[str, Any]:
     try:
         return {"status": bridge.init_and_arm()}
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
+
+
+@router.post("/gimbal/arm")
+def arm_gimbal() -> dict[str, Any]:
+    try:
+        return {"status": bridge.arm()}
+    except Exception as exc:
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/stop")
 def stop_gimbal() -> dict[str, Any]:
-    try:
-        bridge.send_raw("STOP")
-        return {"status": bridge.get_status()}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return bridge.stop(reason="http_stop")
 
 
 @router.post("/gimbal/home")
 def home_gimbal() -> dict[str, Any]:
     try:
-        return {"status": bridge.home()}
+        return bridge.home()
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/jog")
 def jog_gimbal(req: JogReq) -> dict[str, Any]:
     try:
-        return {"status": bridge.jog(req.dpan_deg, req.dtilt_deg)}
+        return bridge.jog(req.dpan_deg, req.dtilt_deg)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/goto")
 def goto_gimbal(req: GotoReq) -> dict[str, Any]:
     try:
-        return {"status": bridge.goto(req.pan_deg, req.tilt_deg)}
+        return bridge.goto(req.pan_deg, req.tilt_deg)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/goto-ground")
 def goto_ground(req: GotoGroundReq) -> dict[str, Any]:
+    geom_errs = validate_geometry(req.geometry)
+    if geom_errs:
+        raise HTTPException(status_code=422, detail="；".join(geom_errs[:5]))
     try:
-        return {"status": bridge.goto_ground_point(req.x_mm, req.y_mm, req.geometry)}
+        return bridge.goto_ground_point(req.x_mm, req.y_mm, req.geometry)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/aim")
 def aim_gimbal(req: GotoReq) -> dict[str, Any]:
     try:
-        return {"status": bridge.aim(req.pan_deg, req.tilt_deg)}
+        return bridge.aim(req.pan_deg, req.tilt_deg)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
+
+
+def _check_apply_authorization(
+    clearance_verified: bool,
+    cal_id: int | None,
+    allow_unverified_preview: bool,
+) -> str:
+    if clearance_verified is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="必须先由操作者明确确认机械间隙无干涉（clearance_verified=true）。",
+        )
+    if cal_id is not None:
+        item = store.get_version(cal_id)
+        if not item:
+            raise HTTPException(status_code=404, detail=f"标定版本 cal_id={cal_id} 不存在。")
+        pkg = item["package"]
+        if not (item["is_active"] and pkg.get("validation_passed") and pkg.get("clearance_verified")):
+            raise HTTPException(
+                status_code=422,
+                detail="该标定版本未通过验证或未激活，禁止作为正式标定下发。",
+            )
+        return "verified_active"
+    if not allow_unverified_preview:
+        raise HTTPException(
+            status_code=422,
+            detail="未提供已激活的 cal_id 时，必须显式设置 allow_unverified_preview=true 才能下发预览。",
+        )
+    return "unverified_preview"
 
 
 @router.post("/gimbal/apply-homography")
 def apply_homography_route(req: ApplyHomogReq) -> dict[str, Any]:
+    cal_state = _check_apply_authorization(
+        req.clearance_verified, req.cal_id, req.allow_unverified_preview
+    )
+    errs = validate_homography_payload(req.homography)
+    if req.geometry is not None:
+        errs.extend(validate_geometry(req.geometry))
+    if errs:
+        raise HTTPException(status_code=422, detail="；".join(errs[:5]))
     try:
-        bridge.apply_homography(req.homography)
-        if req.geometry:
-            bridge.apply_geometry(req.geometry)
-        return {"status": bridge.get_status(), "mode": "homography"}
+        res = bridge.apply_homography(req.homography)
+        if req.geometry is not None:
+            res = bridge.apply_geometry(req.geometry)
+        return {
+            **res,
+            "mode": "homography",
+            "calibration_state": cal_state,
+        }
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/apply-corners")
 def apply_corners(req: ApplyCornersReq) -> dict[str, Any]:
+    cal_state = _check_apply_authorization(
+        req.clearance_verified, req.cal_id, req.allow_unverified_preview
+    )
+    errs = validate_corners_payload(req.corners)
+    if req.geometry is not None:
+        errs.extend(validate_geometry(req.geometry))
+    if errs:
+        raise HTTPException(status_code=422, detail="；".join(errs[:5]))
     try:
-        bridge.apply_square_corners(req.corners)
-        if req.geometry:
-            bridge.apply_geometry(req.geometry)
-        return {"status": bridge.get_status(), "applied_corners": len(req.corners)}
+        res = bridge.apply_square_corners(req.corners)
+        if req.geometry is not None:
+            res = bridge.apply_geometry(req.geometry)
+        return {
+            **res,
+            "applied_corners": len(req.corners),
+            "calibration_state": cal_state,
+        }
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/square")
 def run_square(req: SquareReq) -> dict[str, Any]:
     try:
-        return {"status": bridge.square(req.laps)}
+        return bridge.square(req.laps)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/corners")
 def run_corners() -> dict[str, Any]:
     try:
-        return {"status": bridge.corners()}
+        return bridge.corners()
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/start")
 def run_start_scan() -> dict[str, Any]:
     try:
-        return {"status": bridge.start_scan()}
+        return bridge.start_scan()
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/sqspeed")
 def set_sqspeed(req: SpeedReq) -> dict[str, Any]:
     try:
-        bridge.send_raw(f"SQSPEED {req.deg_s}")
-        return {"status": bridge.get_status()}
+        return bridge.set_sqspeed(req.deg_s)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/gimbal/raw")
@@ -238,7 +353,7 @@ def send_raw(req: RawReq) -> dict[str, Any]:
         reply = bridge.send_raw(req.command)
         return {"reply": reply, "status": bridge.get_status()}
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _raise_bridge_error(exc)
 
 
 @router.post("/calibration/solve-homography")
@@ -269,6 +384,7 @@ def validate_calibration(req: ValidateReq) -> dict[str, Any]:
             req.validation_points,
             max_allowed_rmse_mm=req.max_allowed_rmse_mm,
             max_allowed_err_mm=req.max_allowed_err_mm,
+            control_points=req.control_points,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -277,7 +393,7 @@ def validate_calibration(req: ValidateReq) -> dict[str, Any]:
 @router.post("/calibration/save")
 def save_calibration(req: SaveCalReq) -> dict[str, Any]:
     try:
-        eval_res = evaluate_validation(req.validation_points)
+        eval_res = evaluate_validation(req.validation_points, control_points=req.control_points)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -285,7 +401,7 @@ def save_calibration(req: SaveCalReq) -> dict[str, Any]:
         "schema_version": "1.0",
         "cal_id": 1,
         "device_id": req.device_id,
-        "created_at": "",
+        "created_at": "pending",
         "clearance_verified": bool(req.clearance_verified),
         "notes": req.notes,
         "pan": req.pan or DEFAULT_PAN_AXIS,
@@ -297,16 +413,41 @@ def save_calibration(req: SaveCalReq) -> dict[str, Any]:
         "validation_max_err_mm": eval_res["validation_max_err_mm"],
         "validation_passed": eval_res["validation_passed"],
     }
-    saved = store.save_version(pkg, activate=req.activate)
+    schema_errors = validate_calibration_package(pkg)
+    if schema_errors:
+        raise HTTPException(
+            status_code=422,
+            detail="标定包未通过 schema 校验：" + "；".join(schema_errors[:5]),
+        )
+
+    try:
+        saved = store.save_version(pkg, activate=req.activate)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     applied = False
+    apply_delivery = "skipped"
+    apply_error = ""
     if req.apply_to_device and saved["is_active"] and bridge.get_status()["connected"]:
-        if len(req.control_points) == 4 and all(p.get("pan_deg") is not None for p in req.control_points):
-            bridge.apply_square_corners(req.control_points)
-        bridge.apply_geometry(req.geometry)
-        applied = True
+        try:
+            if len(req.control_points) == 4 and all(p.get("pan_deg") is not None for p in req.control_points):
+                bridge.apply_square_corners(req.control_points)
+            bridge.apply_geometry(req.geometry)
+            applied = True
+            apply_delivery = "confirmed"
+        except DeviceCommandError as exc:
+            apply_delivery = exc.delivery
+            apply_error = str(exc)
+        except Exception as exc:
+            apply_delivery = "rejected"
+            apply_error = str(exc)
 
-    return {**saved, "applied_to_device": applied}
+    return {
+        **saved,
+        "applied_to_device": applied,
+        "device_apply_delivery": apply_delivery,
+        "device_apply_error": apply_error,
+    }
 
 
 @router.get("/calibration/versions")
@@ -324,23 +465,63 @@ def get_calibration_version(cal_id: int) -> dict[str, Any]:
 
 @router.websocket("/ws/gimbal")
 async def ws_gimbal(ws: WebSocket) -> None:
+    client_host = ws.client.host if ws.client else None
+    if not is_loopback_host(client_host):
+        await ws.close(code=1008)
+        return
+    origin = ws.headers.get("origin")
+    req_host = ws.headers.get("host")
+    if origin and not is_allowed_origin(origin, req_host):
+        await ws.close(code=1008)
+        return
+    token = (
+        ws.query_params.get("token")
+        or ws.headers.get("x-thermo-token")
+        or ws.cookies.get("thermo_session")
+        or ""
+    )
+    if not secrets.compare_digest(token, CONTROL_TOKEN):
+        await ws.close(code=1008)
+        return
+
     await ws.accept()
+    ws_id, ws_epoch = bridge.register_ws_client()
     try:
         while True:
             msg = await ws.receive_json()
             kind = str(msg.get("type", "")).lower()
             try:
-                if kind == "aim":
-                    st = bridge.aim(float(msg["pan_deg"]), float(msg["tilt_deg"]))
-                elif kind == "jog":
-                    st = bridge.aim_jog(float(msg.get("dpan_deg", 0.0)), float(msg.get("dtilt_deg", 0.0)))
+                if kind in ("heartbeat", "ping"):
+                    bridge.touch_client_lease()
+                    await ws.send_json({"ok": True, "status": bridge.get_status()})
                 elif kind == "stop":
-                    bridge.send_raw("STOP")
-                    st = bridge.get_status()
+                    res = bridge.stop(reason="ws_stop")
+                    await ws.send_json({"ok": True, **res})
+                elif kind in ("aim", "jog"):
+                    if not bridge.is_ws_epoch_valid(ws_epoch):
+                        await ws.send_json(
+                            {
+                                "ok": False,
+                                "revoked": True,
+                                "error": "会话已因急停或重新授权而撤销，请先显式重新授权后再恢复操作。",
+                                "status": bridge.get_status(),
+                            }
+                        )
+                        continue
+                    if kind == "aim":
+                        res = bridge.aim(float(msg["pan_deg"]), float(msg["tilt_deg"]))
+                    else:
+                        res = bridge.aim_jog(
+                            float(msg.get("dpan_deg", 0.0)), float(msg.get("dtilt_deg", 0.0))
+                        )
+                    await ws.send_json({"ok": True, **res})
                 else:
-                    st = bridge.get_status()
-                await ws.send_json({"ok": True, "status": st})
+                    await ws.send_json({"ok": True, "status": bridge.get_status()})
             except Exception as exc:
-                await ws.send_json({"ok": False, "error": str(exc), "status": bridge.get_status()})
+                await ws.send_json(
+                    {"ok": False, "error": str(exc), "status": bridge.get_status()}
+                )
     except WebSocketDisconnect:
         return
+    finally:
+        bridge.unregister_ws_client(ws_id)

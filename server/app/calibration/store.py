@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .validator import validate_calibration_package
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "calibration.db"
 
 
@@ -42,10 +44,16 @@ class CalibrationStore:
 
     def save_version(self, package: dict[str, Any], activate: bool = False) -> dict[str, Any]:
         now_iso = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-        can_activate = (
+        candidate = dict(package)
+        candidate["cal_id"] = 1
+        candidate["created_at"] = now_iso
+        schema_errors = validate_calibration_package(candidate)
+        if schema_errors:
+            raise ValueError("标定包未通过 schema 校验：" + "；".join(schema_errors[:5]))
+        can_activate = bool(
             activate
-            and bool(package.get("validation_passed"))
-            and bool(package.get("clearance_verified"))
+            and package.get("validation_passed") is True
+            and package.get("clearance_verified") is True
         )
         with self._connect() as conn:
             if can_activate:
@@ -69,7 +77,7 @@ class CalibrationStore:
                 ),
             )
             cal_id = int(cur.lastrowid)
-            stored = dict(package)
+            stored = dict(candidate)
             stored["cal_id"] = cal_id
             stored["created_at"] = now_iso
             conn.execute(
@@ -77,7 +85,12 @@ class CalibrationStore:
                 (json.dumps(stored, ensure_ascii=False), cal_id),
             )
             conn.commit()
-        return {"cal_id": cal_id, "is_active": can_activate, "package": stored}
+        return {
+            "cal_id": cal_id,
+            "is_active": can_activate,
+            "status": "active" if can_activate else "draft",
+            "package": stored,
+        }
 
     def list_versions(self) -> list[dict[str, Any]]:
         with self._connect() as conn:

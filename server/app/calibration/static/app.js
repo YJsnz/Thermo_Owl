@@ -46,33 +46,77 @@
     arenaDrag: { active: false, lastX: 0, lastY: 0, accPan: 0, accTilt: 0 },
   };
 
+  const CONTROL_TOKEN = (document.querySelector('meta[name="thermo-token"]') || {}).content || "";
+
   async function api(path, opts = {}) {
     const res = await fetch(path, {
-      headers: { "Content-Type": "application/json" },
       ...opts,
+      headers: {
+        "Content-Type": "application/json",
+        ...(CONTROL_TOKEN ? { "X-Thermo-Token": CONTROL_TOKEN } : {}),
+        ...(opts.headers || {}),
+      },
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     return data;
   }
 
+  function clearAllMotionInputs() {
+    state.joyVec.active = false;
+    state.joyVec.x = 0;
+    state.joyVec.y = 0;
+    state.keysHeld.clear();
+    state.shiftHeld = false;
+    state.arenaDrag.active = false;
+    state.arenaDrag.accPan = 0;
+    state.arenaDrag.accTilt = 0;
+    if (joyPad) joyPad.classList.remove("dragging");
+    if (joyKnob) joyKnob.style.transform = "translate(0px, 0px)";
+  }
+
   // --- WebSocket 低延迟瞄准通道 ---
-  function connectWs() {
+  let wsHbTimer = null;
+  let wsReconnectTimer = null;
+  function connectWs(forceReconnect = false) {
+    if (forceReconnect && state.ws) {
+      try {
+        state.ws.close();
+      } catch {}
+    }
+    if (wsReconnectTimer) {
+      clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
+    }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${location.host}/api/v1/ws/gimbal`);
+    const qs = CONTROL_TOKEN ? `?token=${encodeURIComponent(CONTROL_TOKEN)}` : "";
+    const ws = new WebSocket(`${proto}//${location.host}/api/v1/ws/gimbal${qs}`);
     ws.onopen = () => {
       state.ws = ws;
       state.wsOpen = true;
       updateWsPill();
+      if (wsHbTimer) clearInterval(wsHbTimer);
+      wsHbTimer = setInterval(() => {
+        if (state.wsOpen && state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(JSON.stringify({ type: "heartbeat" }));
+        }
+      }, 1500);
     };
     ws.onclose = () => {
-      state.wsOpen = false;
-      updateWsPill();
-      setTimeout(connectWs, 1500);
+      if (state.ws === ws) {
+        state.wsOpen = false;
+        updateWsPill();
+      }
+      if (wsHbTimer) {
+        clearInterval(wsHbTimer);
+        wsHbTimer = null;
+      }
+      wsReconnectTimer = setTimeout(() => connectWs(false), 1500);
     };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
+        if (msg.revoked) clearAllMotionInputs();
         if (msg.status) renderStatus(msg.status);
       } catch {}
     };
@@ -86,18 +130,13 @@
   }
 
   function sendJogFast(dpan, dtilt) {
-    if (!state.gimbal.connected || !state.gimbal.calibrated) return;
+    if (!state.gimbal.connected || !state.gimbal.calibrated || !state.gimbal.armed || state.gimbal.stop_latched) {
+      clearAllMotionInputs();
+      return;
+    }
     if (Math.abs(dpan) < 0.05 && Math.abs(dtilt) < 0.05) return;
-    if (state.wsOpen && state.ws) {
+    if (state.wsOpen && state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify({ type: "jog", dpan_deg: dpan, dtilt_deg: dtilt }));
-    } else {
-      api("/api/v1/gimbal/aim", {
-        method: "POST",
-        body: JSON.stringify({
-          pan_deg: state.gimbal.pan_deg + dpan,
-          tilt_deg: state.gimbal.tilt_deg + dtilt,
-        }),
-      }).then((d) => renderStatus(d.status)).catch(() => {});
     }
   }
 
@@ -218,7 +257,10 @@
   }
 
   function renderStatus(st, logs) {
-    if (st) state.gimbal = st;
+    if (st) {
+      state.gimbal = st;
+      if (st.stop_latched || !st.armed) clearAllMotionInputs();
+    }
     const g = state.gimbal;
     const setPill = (id, on, text, cls = "ok") => {
       const el = $(id);
@@ -228,7 +270,7 @@
     };
     setPill("pillConn", g.connected, g.connected ? (g.mock ? "MOCK 在线" : g.port) : "离线");
     setPill("pillCal", g.calibrated, "CAL");
-    setPill("pillArm", g.armed, "ARM", g.armed ? "warn" : "ok");
+    setPill("pillArm", g.armed && !g.stop_latched, g.stop_latched ? "STOP 锁存" : "ARM", g.stop_latched ? "warn" : "ok");
     setPill("pillPwm", g.pwm, "PWM", g.pwm ? "warn" : "ok");
 
     $("connectBtn").disabled = g.connected;
@@ -536,16 +578,42 @@
     try {
       const d = await api("/api/v1/gimbal/init", { method: "POST" });
       renderStatus(d.status);
+      connectWs(true);
     } catch (e) {
       alert(e.message);
     }
   };
+  if ($("armBtn")) {
+    $("armBtn").onclick = async () => {
+      try {
+        const d = await api("/api/v1/gimbal/arm", { method: "POST" });
+        renderStatus(d.status);
+        connectWs(true);
+      } catch (e) {
+        alert(e.message);
+      }
+    };
+  }
   $("estopBtn").onclick = async () => {
+    clearAllMotionInputs();
     try {
       const d = await api("/api/v1/gimbal/stop", { method: "POST" });
       renderStatus(d.status);
-    } catch {}
+      if (d.device_confirmed) {
+        $("fitResult").innerHTML = `<span style="color:#0b875b;font-weight:700">✓ 设备已确认 STOP（PWM 已撤去）。</span><br/>外接常亮激光头仍须物理开关断电；恢复请显式点击「重新授权 ARM」。`;
+      } else {
+        $("fitResult").innerHTML = `<span style="color:#b42318;font-weight:700">⚠ 已请求 STOP，但未收到设备确认（${escapeHtml(d.delivery || "timeout")}）。</span><br/>请检查串口链路并立即物理断开舵机/激光电源！`;
+      }
+    } catch (e) {
+      $("fitResult").innerHTML = `<span style="color:#b42318;font-weight:700">⚠ 停止请求失败：${escapeHtml(e.message)}</span>`;
+    }
   };
+  window.addEventListener("pagehide", () => {
+    clearAllMotionInputs();
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon("/api/v1/gimbal/stop");
+    }
+  });
   $("dpadHomeBtn").onclick = $("qHomeBtn").onclick = async () => {
     try {
       const d = await api("/api/v1/gimbal/home", { method: "POST" });
@@ -561,15 +629,23 @@
       alert("请先按顺时针录满前 4 个角点（①远左 → ②远右 → ③近右 → ④近左）");
       return;
     }
+    if (!$("clearanceChk").checked) {
+      alert("请先在「02 独立验收与入库」中勾选已现场确认机械间隙无干涉（clearance_verified=true）。");
+      return;
+    }
     try {
       const d = await api("/api/v1/gimbal/apply-homography", {
         method: "POST",
-        body: JSON.stringify({ homography: state.homography }),
+        body: JSON.stringify({
+          homography: state.homography,
+          clearance_verified: true,
+          allow_unverified_preview: true,
+        }),
       });
       renderStatus(d.status);
       $("fitResult").innerHTML =
-        `<span style="color:#0b875b;font-weight:700">✓ 已下发 3×3 射线单应矩阵（SQHOMOG）！</span><br/>` +
-        `现在「画正方形」「五点校验」「6×6 扫描」均走精确透视校正`;
+        `<span style="color:#0b875b;font-weight:700">✓ 设备已确认接收 3×3 单应矩阵（临时预览模式）</span><br/>` +
+        `请前往「02 独立验收与入库」完成 2 点误差校验后正式激活。`;
     } catch (e) {
       alert(e.message);
     }
@@ -620,10 +696,14 @@
           apply_to_device: false,
         }),
       });
-      if (state.homography && d.is_active && state.gimbal.connected) {
+      if (state.homography && d.is_active && state.gimbal.connected && $("clearanceChk").checked) {
         await api("/api/v1/gimbal/apply-homography", {
           method: "POST",
-          body: JSON.stringify({ homography: state.homography }),
+          body: JSON.stringify({
+            homography: state.homography,
+            clearance_verified: true,
+            cal_id: d.cal_id,
+          }),
         });
       }
       state.lastSavedPkg = { ...d.package, homography: state.homography };

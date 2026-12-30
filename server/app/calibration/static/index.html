@@ -62,7 +62,10 @@
 
         <!-- Step 1 -->
         <div class="step-body active" id="step-1">
-          <button id="initBtn" class="btn btn-accent btn-block">⚡ INIT &amp; ARM（加载基准并授权）</button>
+          <div class="btn-row">
+            <button id="initBtn" class="btn btn-accent" style="flex:1.2">⚡ INIT &amp; ARM</button>
+            <button id="armBtn" class="btn btn-ghost" style="flex:1" title="急停或断连后由操作者明确确认重新授权">🔓 重新授权 ARM</button>
+          </div>
 
           <div class="readout-grid">
             <div class="readout">
@@ -134,8 +137,8 @@
 
           <div class="check-row">
             <label class="checkbox-label">
-              <input type="checkbox" id="clearanceChk" checked />
-              <span>已现场确认机械限位与运动包络无干涉（<code>clearance_verified=true</code>）</span>
+              <input type="checkbox" id="clearanceChk" />
+              <span>已现场确认机械限位与运动包络无干涉（<code>clearance_verified=true</code>，默认不勾选）</span>
             </label>
           </div>
 

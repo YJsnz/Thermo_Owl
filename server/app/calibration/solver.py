@@ -106,27 +106,75 @@ def solve_extrinsics(
     }
 
 
+def _require_finite(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} 必须为有限数值。")
+    num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"{name} 必须为有限数值。")
+    return num
+
+
 def evaluate_validation(
     validation_points: list[dict[str, Any]],
     max_allowed_rmse_mm: float = 35.0,
     max_allowed_err_mm: float = 50.0,
+    control_points: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compute independent validation RMSE and max error with pass/fail gate."""
     if len(validation_points) < 2:
         raise ValueError("至少需要 2 个独立验证点才能完成验收。")
 
+    cp_coords: list[tuple[float, float]] = []
+    if control_points:
+        for cp in control_points:
+            if isinstance(cp, dict) and "x_mm" in cp and "y_mm" in cp:
+                cx = _require_finite(cp["x_mm"], "control_point.x_mm")
+                cy = _require_finite(cp["y_mm"], "control_point.y_mm")
+                cp_coords.append((cx, cy))
+
     enriched: list[dict[str, Any]] = []
     errors: list[float] = []
-    for pt in validation_points:
-        dx = float(pt["measured_dx_mm"])
-        dy = float(pt["measured_dy_mm"])
+    seen_labels: set[str] = set()
+    vp_coords: list[tuple[float, float]] = []
+
+    for idx, pt in enumerate(validation_points):
+        if not isinstance(pt, dict):
+            raise ValueError(f"validation_points[{idx}] 必须为对象。")
+        raw_label = pt.get("label")
+        if not isinstance(raw_label, str) or not raw_label.strip():
+            raise ValueError(f"validation_points[{idx}].label 必须为非空字符串。")
+        norm_label = raw_label.strip().lower()
+        if norm_label in seen_labels:
+            raise ValueError(f"独立验证点标签重复：{raw_label}")
+        seen_labels.add(norm_label)
+
+        x = _require_finite(pt.get("x_mm"), f"validation_points[{idx}].x_mm")
+        y = _require_finite(pt.get("y_mm"), f"validation_points[{idx}].y_mm")
+        if y <= 0.0:
+            raise ValueError(f"validation_points[{idx}].y_mm 必须大于 0。")
+        dx = _require_finite(pt.get("measured_dx_mm"), f"validation_points[{idx}].measured_dx_mm")
+        dy = _require_finite(pt.get("measured_dy_mm"), f"validation_points[{idx}].measured_dy_mm")
+
+        for j, (ox, oy) in enumerate(vp_coords):
+            if math.hypot(x - ox, y - oy) < 50.0:
+                raise ValueError(
+                    f"独立验证点不能重复或过于接近（[{idx}] 与 [{j}] 间距须 >= 50 mm）。"
+                )
+        for j, (cx, cy) in enumerate(cp_coords):
+            if math.hypot(x - cx, y - cy) < 20.0:
+                raise ValueError(
+                    f"独立验证点 [{idx}] 不能与标定控制点 [{j}] 重合（间距须 >= 20 mm）。"
+                )
+        vp_coords.append((x, y))
+
         err = math.hypot(dx, dy)
         errors.append(err)
         enriched.append(
             {
-                "label": str(pt["label"]),
-                "x_mm": float(pt["x_mm"]),
-                "y_mm": float(pt["y_mm"]),
+                "label": raw_label.strip(),
+                "x_mm": x,
+                "y_mm": y,
                 "measured_dx_mm": round(dx, 2),
                 "measured_dy_mm": round(dy, 2),
                 "error_mm": round(err, 2),
