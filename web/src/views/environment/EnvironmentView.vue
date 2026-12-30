@@ -143,7 +143,8 @@
       演示说明：页面启动时预填最近 15 分钟的确定性模拟 env 样本，并按 1
       秒节拍继续追加（温度/湿度每 3 秒，照度每 1 秒）；模拟消息包含 INVALID
       与 STALE。它不代表真实环境读数。后续接入 FastAPI / MQTT 时，只需要替换
-      数据源，页面字段与 flags 语义保持不变。
+      数据源，页面字段与 flags 语义保持不变。当前提供 5 分钟、30 分钟和 2
+      小时时间窗；24 小时时间窗将在接入服务端历史后提供。
     </p>
   </div>
 </template>
@@ -171,13 +172,13 @@ import {
 } from './environmentSeries.js'
 
 const WINDOW_OPTIONS = [
-  { label: '1 分钟', ms: 60 * 1000 },
   { label: '5 分钟', ms: 5 * 60 * 1000 },
-  { label: '15 分钟', ms: 15 * 60 * 1000 },
+  { label: '30 分钟', ms: 30 * 60 * 1000 },
+  { label: '2 小时', ms: 2 * 60 * 60 * 1000 },
 ]
 
 const selectedKind = ref('air_temperature')
-const windowMs = ref(WINDOW_OPTIONS[1].ms)
+const windowMs = ref(WINDOW_OPTIONS[0].ms)
 const history = shallowRef(createEnvironmentHistory())
 
 const readings = computed(() => summarizeLatestByKind(history.value.messages))

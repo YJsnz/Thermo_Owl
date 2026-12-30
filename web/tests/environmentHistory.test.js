@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   appendEnvironmentMessages,
   createEnvironmentHistory,
+  HISTORY_MAX_WINDOW_MS,
 } from '../src/views/environment/environmentHistory.js'
 
 function envSample(overrides = {}) {
@@ -59,5 +60,28 @@ describe('environment history', () => {
     expect(history.messages.map((sample) => sample.t_mono_ms)).toEqual([10000])
     expect(history.seqs.has(1)).toBe(false)
     expect(history.seqs.has(3)).toBe(true)
+  })
+
+  it('keeps two hours of raw history by default, including the exact boundary', () => {
+    expect(HISTORY_MAX_WINDOW_MS).toBe(2 * 60 * 60 * 1000)
+    expect(createEnvironmentHistory().maxWindowMs).toBe(HISTORY_MAX_WINDOW_MS)
+
+    let history = createEnvironmentHistory()
+    history = appendEnvironmentMessages(history, [
+      envSample({ seq: 1, t_mono_ms: 0 }),
+      envSample({ seq: 2, t_mono_ms: HISTORY_MAX_WINDOW_MS }),
+    ])
+    expect(history.messages.map((sample) => sample.t_mono_ms)).toEqual([
+      0,
+      HISTORY_MAX_WINDOW_MS,
+    ])
+
+    history = appendEnvironmentMessages(history, [
+      envSample({ seq: 3, t_mono_ms: HISTORY_MAX_WINDOW_MS + 1000 }),
+    ])
+    expect(history.messages.map((sample) => sample.t_mono_ms)).toEqual([
+      HISTORY_MAX_WINDOW_MS,
+      HISTORY_MAX_WINDOW_MS + 1000,
+    ])
   })
 })

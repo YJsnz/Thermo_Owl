@@ -1,6 +1,6 @@
 import { compareSamples } from './environmentSeries.js'
 
-export const HISTORY_MAX_WINDOW_MS = 15 * 60 * 1000
+export const HISTORY_MAX_WINDOW_MS = 2 * 60 * 60 * 1000
 
 export function createEnvironmentHistory(maxWindowMs = HISTORY_MAX_WINDOW_MS) {
   return {
