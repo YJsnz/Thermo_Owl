@@ -673,7 +673,12 @@ static void startScan(int corners_only) {
     Serial.println("ERR BUSY stop active mode first");
     return;
   }
-  if (OwlGroundScanBuild(&scan, &geom, &ctrl.cal, corners_only) != 0) {
+  int build_rc = sq_custom_valid
+    ? OwlGroundScanBuildFromCorners(&scan, &geom, &ctrl.cal,
+                                    sq_custom_pan_cdeg, sq_custom_tilt_cdeg,
+                                    corners_only)
+    : OwlGroundScanBuild(&scan, &geom, &ctrl.cal, corners_only);
+  if (build_rc != 0) {
     Serial.println("ERR SCAN_BUILD");
     return;
   }

@@ -65,6 +65,17 @@ int OwlGroundScanBuild(OwlGroundScan *scan,
                        const OwlGimbalCalibration *cal,
                        int corners_only);
 
+/*
+ * Builds either a serpentine rows x cols grid or a 5-point alignment sequence
+ * directly from 4 calibrated clockwise corner angles (0:TL, 1:TR, 2:BR, 3:BL).
+ */
+int OwlGroundScanBuildFromCorners(OwlGroundScan *scan,
+                                  const OwlGroundGeom *geom,
+                                  const OwlGimbalCalibration *cal,
+                                  const int32_t pan_cdeg[4],
+                                  const int32_t tilt_cdeg[4],
+                                  int corners_only);
+
 #ifdef __cplusplus
 }
 #endif

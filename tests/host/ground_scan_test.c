@@ -78,6 +78,19 @@ int main(void)
     bad.y_far_mm = bad.y_near_mm;
     assert(OwlGroundScanBuild(&scan, &bad, &wide, 0) != 0);
 
+    /* 6. Bilinear 5-point and 6x6 build from calibrated clockwise corners (TL, TR, BR, BL). */
+    int32_t cp[4] = { -1200, 2800, 4200, -3200 };
+    int32_t ct[4] = {  1000,  800, -1400, -1200 };
+    assert(OwlGroundScanBuildFromCorners(&scan, &geom, &wide, cp, ct, 1) == 0);
+    assert(scan.count == 5 && scan.reachable_count == 5);
+    assert(scan.points[0].pan_cdeg == -3200 && scan.points[0].tilt_cdeg == -1200); /* BL */
+    assert(scan.points[3].pan_cdeg == -1200 && scan.points[3].tilt_cdeg ==  1000); /* TL */
+    assert(scan.points[4].pan_cdeg ==   650 && scan.points[4].tilt_cdeg ==  -200); /* center */
+
+    assert(OwlGroundScanBuildFromCorners(&scan, &geom, &wide, cp, ct, 0) == 0);
+    assert(scan.count == 36 && scan.reachable_count == 36 && scan.oob_count == 0);
+    assert(scan.points[0].pan_cdeg == -3200 && scan.points[5].pan_cdeg == 4200);
+
     puts("Ground scan planner: OK");
     return 0;
 }
