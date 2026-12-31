@@ -26,6 +26,10 @@ ARDUINO = r"""
 extern uint32_t fake_now;
 extern int fake_stop;
 inline uint32_t millis() { return fake_now; }
+inline uint32_t micros() { return fake_now * 1000u; }
+inline void delay(uint32_t ms) { fake_now += ms; }
+using gpio_num_t = int;
+inline int gpio_get_level(int) { return HIGH; }
 inline void pinMode(int,int) {}
 inline void digitalWrite(int,int) {}
 inline int digitalRead(int) { return fake_stop; }
@@ -34,10 +38,32 @@ struct SerialMock {
   void begin(int) {}
   int available() { return (int)in.size(); }
   int read() { int c=in.front(); in.pop_front(); return c; }
-  void println(const char*) {}
-  template<class... A> void printf(const char*, A...) {}
+  void println(const char *s) { last_line = s ? s : ""; }
+  template<class... A> void printf(const char *fmt, A... args) {
+    char buf[512];
+    std::snprintf(buf, sizeof(buf), fmt, args...);
+    last_line = buf;
+  }
+  std::string last_line;
 };
 extern SerialMock Serial;
+"""
+WIRE = r"""
+#pragma once
+#include <cstdint>
+#include <cstddef>
+struct TwoWire {
+  void begin(int = -1, int = -1) {}
+  void setClock(uint32_t) {}
+  void beginTransmission(uint8_t) {}
+  size_t write(uint8_t) { return 1; }
+  size_t write(const uint8_t*, size_t n) { return n; }
+  uint8_t endTransmission(bool = true) { return 1; }
+  size_t requestFrom(int, int, int = 1) { return 0; }
+  int available() { return 0; }
+  int read() { return -1; }
+};
+extern TwoWire Wire;
 """
 SERVO = r"""
 #pragma once
@@ -72,7 +98,7 @@ struct LGFX_Device {
   void setPanel(Panel_ST7796*) {}
   bool init() { return false; }
 """ + "\n".join("  template<class... A> void " + name + "(A...) {}" for name in (
-    "fillRoundRect drawRect fillRect setTextSize setTextColor setCursor printf print "
+    "fillRoundRect drawRoundRect drawRect fillRect setTextSize setTextColor setCursor printf print "
     "fillScreen fillCircle drawFastHLine drawFastVLine drawLine setRotation"
 ).split()) + "\n};\n}\n"
 
@@ -81,10 +107,12 @@ TEST = r"""
 #include <cstring>
 #include <cstdio>
 #include "Arduino.h"
+#include "Wire.h"
 uint32_t fake_now = 0;
 int fake_stop = HIGH;
 int attach_calls = 0;
 SerialMock Serial;
+TwoWire Wire;
 #include "laser_scan_demo.ino"
 
 static void command(const char *s) {
@@ -102,6 +130,29 @@ static void stopped() {
 }
 int main() {
   setup();
+  // Verify IR freshness / error / stale / legitimate 0.0C lifecycle
+  command("IR");
+  assert(Serial.last_line.find("status=unmeasured") != std::string::npos);
+  assert(Serial.last_line.find("valid=0") != std::string::npos);
+  irRecordObjSample(0, fake_now);
+  command("IR");
+  assert(Serial.last_line.find("status=ok") != std::string::npos);
+  assert(Serial.last_line.find("valid=1") != std::string::npos);
+  assert(Serial.last_line.find("t_obj=0.0") != std::string::npos);
+  assert(Serial.last_line.find("seq=1") != std::string::npos);
+  fake_now += IR_OBJ_STALE_MS + 100;
+  command("IR");
+  assert(Serial.last_line.find("status=stale") != std::string::npos);
+  assert(Serial.last_line.find("valid=0") != std::string::npos);
+  irRecordObjError();
+  command("IR");
+  assert(Serial.last_line.find("status=error") != std::string::npos);
+  assert(Serial.last_line.find("valid=0") != std::string::npos);
+  irRecordObjSample(265, fake_now);
+  command("IR");
+  assert(Serial.last_line.find("status=ok") != std::string::npos);
+  assert(Serial.last_line.find("valid=1") != std::string::npos);
+  assert(Serial.last_line.find("seq=2") != std::string::npos);
   command("CAL_DEFAULT VERIFIED");
   command("ARM 1");
   command("START");
@@ -223,7 +274,7 @@ int main() {
 def main():
     with tempfile.TemporaryDirectory(prefix="owl-stop-") as directory:
         tmp = Path(directory)
-        for name, content in (("Arduino.h", ARDUINO), ("ESP32Servo.h", SERVO),
+        for name, content in (("Arduino.h", ARDUINO), ("Wire.h", WIRE), ("ESP32Servo.h", SERVO),
                               ("LovyanGFX.hpp", DISPLAY), ("test.cpp", TEST)):
             (tmp / name).write_text(content, encoding="utf-8")
         objects = []

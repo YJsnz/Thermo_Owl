@@ -8,8 +8,8 @@ from .solver import eval_homography
 
 PAN_MIN_DEG = -75.0
 PAN_MAX_DEG = 70.0
-TILT_MIN_DEG = -130.0
-TILT_MAX_DEG = 30.0
+TILT_MIN_DEG = -70.0
+TILT_MAX_DEG = 125.0
 UINT32_MAX = 2**32 - 1
 
 _TOP_KEYS = {

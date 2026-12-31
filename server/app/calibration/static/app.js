@@ -144,7 +144,7 @@
   function angleToSvg(pan_deg, tilt_deg) {
     // 直接在可控角域空间可视化映射（Pan -70..+70 -> X, Tilt -35..+32 -> Y），确保任何安装姿态都能清晰看到完整形状与偏左/侧倾！
     const px = 300 + (pan_deg / 72) * 245;
-    const py = 260 - ((tilt_deg - 4) / 42) * 185;
+    const py = 240 - (tilt_deg / 55) * 195;
     return [Math.max(46, Math.min(554, px)), Math.max(36, Math.min(436, py))];
   }
 
@@ -192,11 +192,11 @@
       if (polyPts.length > 4) {
         html += `<polygon points="${polyPts.join(" ")}" fill="rgba(52,211,153,0.13)" stroke="#34d399" stroke-width="2.2"/>`;
       }
-      // 绘制透视校正 6x6 网格点
-      for (let r = 0; r < 6; r++) {
-        const v = r / 5;
-        for (let c = 0; c < 6; c++) {
-          const u = c / 5;
+      // 绘制透视校正 7x7 网格点
+      for (let r = 0; r < 7; r++) {
+        const v = r / 6;
+        for (let c = 0; c < 7; c++) {
+          const u = c / 6;
           const pt = evalHomLocal(hom, u, v);
           if (pt) {
             const [gx, gy] = angleToSvg(pt[0], pt[1]);
@@ -530,6 +530,56 @@
     else if (d.ports.some((p) => p.port === "COM9")) sel.value = "COM9";
   }
 
+  async function loadSavedCalibration(calId, applyNow) {
+    try {
+      const pkg = await api(`/api/v1/calibration/versions/${calId}`);
+      if (pkg.geometry) {
+        state.geometry = { ...state.geometry, ...pkg.geometry };
+      }
+      if (Array.isArray(pkg.control_points)) {
+        pkg.control_points.forEach((cp, idx) => {
+          const target =
+            state.calPoints.find((p) => cp.label && p.label === cp.label) ||
+            state.calPoints[idx];
+          if (target && typeof cp.pan_deg === "number" && typeof cp.tilt_deg === "number") {
+            target.pan_deg = cp.pan_deg;
+            target.tilt_deg = cp.tilt_deg;
+          }
+        });
+      }
+      state.homography = pkg.homography || null;
+      state.lastSavedPkg = pkg;
+      renderControlPoints();
+      renderArena();
+      if (!state.homography) {
+        await autoSolveHomography();
+      }
+      if ($("fitResult")) {
+        $("fitResult").innerHTML = `<span style="color:#0b875b;font-weight:700">✓ 已从 SQLite 载入标定版本 cal_id #${calId}</span>`;
+      }
+      if (applyNow) {
+        let d;
+        if (state.homography) {
+          d = await api("/api/v1/gimbal/apply-homography", {
+            method: "POST",
+            body: JSON.stringify({ homography: state.homography, cal_id: calId, clearance_verified: true }),
+          });
+        } else {
+          d = await api("/api/v1/gimbal/apply-geometry", {
+            method: "POST",
+            body: JSON.stringify({ geometry: state.geometry, cal_id: calId, clearance_verified: true }),
+          });
+        }
+        renderStatus(d.status);
+        if ($("fitResult")) {
+          $("fitResult").innerHTML = `<span style="color:#0b875b;font-weight:700">✓ 已载入并下发 SQLite 标定版本 cal_id #${calId}</span>`;
+        }
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
   async function refreshHistory() {
     const d = await api("/api/v1/calibration/versions");
     const box = $("historyList");
@@ -549,9 +599,19 @@
         </div>
         <div>RMSE: ${v.rmse_mm} mm · Max: ${v.max_err_mm} mm</div>
         <div class="hint-sm">${v.created_at}</div>
+        <div class="btn-row" style="margin-top:6px;">
+          <button class="btn btn-ghost btn-xs" style="flex:1" data-load-cal="${v.cal_id}">载入参数</button>
+          <button class="btn btn-accent btn-xs" style="flex:1" data-apply-cal="${v.cal_id}">载入并下发</button>
+        </div>
       </div>`
       )
       .join("");
+    box.querySelectorAll("[data-load-cal]").forEach((btn) => {
+      btn.onclick = () => loadSavedCalibration(Number(btn.dataset.loadCal), false);
+    });
+    box.querySelectorAll("[data-apply-cal]").forEach((btn) => {
+      btn.onclick = () => loadSavedCalibration(Number(btn.dataset.applyCal), true);
+    });
   }
 
   async function poll() {
@@ -774,12 +834,368 @@
     state.shiftHeld = false;
   });
 
+  // --- GD60914F 实时物温 / 峰值追踪 / 激光-红外偏角补偿 ---
+  const irState = {
+    t_obj_c: null,
+    t_amb_c: null,
+    valid: false,
+    peak_c: null,
+    peak_pan: null,
+    peak_tilt: null,
+    laser_pan: null,
+    laser_tilt: null,
+    offset_pan_deg: -1.0,
+    offset_tilt_deg: 0.3,
+    offset_dirty: false,
+    pending: false,
+  };
+
+  function fmtSigned(v) {
+    return `${v >= 0 ? "+" : ""}${v.toFixed(2)}°`;
+  }
+
+  function renderIr() {
+    if ($("valIrObj")) $("valIrObj").textContent = irState.valid && irState.t_obj_c !== null ? `${irState.t_obj_c.toFixed(1)}°C` : "--.-°C";
+    if ($("valIrAmb")) $("valIrAmb").textContent = irState.valid && irState.t_amb_c !== null ? `${irState.t_amb_c.toFixed(1)}°C` : "--.-°C";
+    if ($("valIrPeak")) $("valIrPeak").textContent = irState.peak_c !== null ? `${irState.peak_c.toFixed(1)}°C` : "--.-°C";
+    if ($("irOffsetInfo")) {
+      const lp = irState.laser_pan !== null ? `激光(${irState.laser_pan.toFixed(1)},${irState.laser_tilt.toFixed(1)}) ` : "";
+      const pp = irState.peak_pan !== null ? `峰值(${irState.peak_pan.toFixed(1)},${irState.peak_tilt.toFixed(1)}) ` : "";
+      $("irOffsetInfo").textContent = `${lp}${pp}补偿 Δpan=${fmtSigned(irState.offset_pan_deg)} Δtilt=${fmtSigned(irState.offset_tilt_deg)}`;
+    }
+  }
+
+  async function pollIr() {
+    if (!state.gimbal.connected || irState.pending) return;
+    irState.pending = true;
+    try {
+      const d = await api("/api/v1/gimbal/ir");
+      irState.valid = !!d.ir_valid;
+      irState.t_obj_c = d.t_obj_c;
+      irState.t_amb_c = d.t_amb_c;
+      if (!irState.offset_dirty && typeof d.ir_offset_pan_deg === "number") irState.offset_pan_deg = d.ir_offset_pan_deg;
+      if (!irState.offset_dirty && typeof d.ir_offset_tilt_deg === "number") irState.offset_tilt_deg = d.ir_offset_tilt_deg;
+      if (irState.valid && irState.t_obj_c !== null && (irState.peak_c === null || irState.t_obj_c > irState.peak_c)) {
+        irState.peak_c = irState.t_obj_c;
+        irState.peak_pan = typeof d.pan_deg === "number" ? d.pan_deg : state.gimbal.pan_deg;
+        irState.peak_tilt = typeof d.tilt_deg === "number" ? d.tilt_deg : state.gimbal.tilt_deg;
+      }
+      renderIr();
+    } catch {
+      /* ignore transient poll failures while moving */
+    } finally {
+      irState.pending = false;
+    }
+  }
+
+  if ($("btnIrMarkLaser")) {
+    $("btnIrMarkLaser").addEventListener("click", () => {
+      irState.laser_pan = state.gimbal.pan_deg;
+      irState.laser_tilt = state.gimbal.tilt_deg;
+      /* Clear stale peak so old readings elsewhere cannot pollute the offset calculation. */
+      irState.peak_c = null;
+      irState.peak_pan = null;
+      irState.peak_tilt = null;
+      renderIr();
+    });
+  }
+  if ($("btnIrMarkPeak")) {
+    $("btnIrMarkPeak").addEventListener("click", () => {
+      const p = irState.peak_pan !== null ? irState.peak_pan : state.gimbal.pan_deg;
+      const t = irState.peak_tilt !== null ? irState.peak_tilt : state.gimbal.tilt_deg;
+      irState.peak_pan = p;
+      irState.peak_tilt = t;
+      if (irState.laser_pan !== null) {
+        irState.offset_pan_deg = Math.max(-20, Math.min(20, p - irState.laser_pan));
+        irState.offset_tilt_deg = Math.max(-20, Math.min(20, t - irState.laser_tilt));
+        irState.offset_dirty = true;
+      }
+      renderIr();
+    });
+  }
+  if ($("btnIrResetPeak")) {
+    $("btnIrResetPeak").addEventListener("click", () => {
+      irState.peak_c = null;
+      irState.peak_pan = null;
+      irState.peak_tilt = null;
+      renderIr();
+    });
+  }
+  if ($("btnIrApplyOffset")) {
+    $("btnIrApplyOffset").addEventListener("click", async () => {
+      try {
+        await api("/api/v1/gimbal/ir-offset", {
+          method: "POST",
+          body: JSON.stringify({ dpan_deg: irState.offset_pan_deg, dtilt_deg: irState.offset_tilt_deg }),
+        });
+        irState.offset_dirty = false;
+        renderIr();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+  }
+
+  // --- 实时红外热场地图（31x21 IDW + 等温线）---
+  const IRONBOW_STOPS = [
+    [0.0, [26, 35, 126]],
+    [0.2, [106, 27, 154]],
+    [0.45, [198, 40, 40]],
+    [0.7, [255, 112, 67]],
+    [0.88, [255, 238, 88]],
+    [1.0, [255, 255, 255]],
+  ];
+
+  function ironbowColor(tNorm) {
+    const x = Math.max(0, Math.min(1, tNorm));
+    for (let i = 1; i < IRONBOW_STOPS.length; i++) {
+      if (x <= IRONBOW_STOPS[i][0]) {
+        const [p0, c0] = IRONBOW_STOPS[i - 1];
+        const [p1, c1] = IRONBOW_STOPS[i];
+        const f = (x - p0) / Math.max(1e-6, p1 - p0);
+        const r = Math.round(c0[0] + (c1[0] - c0[0]) * f);
+        const g = Math.round(c0[1] + (c1[1] - c0[1]) * f);
+        const b = Math.round(c0[2] + (c1[2] - c0[2]) * f);
+        return `rgb(${r},${g},${b})`;
+      }
+    }
+    return "rgb(255,255,255)";
+  }
+
+  let thermalState = null;
+
+  function renderThermalMap(ts) {
+    const canvas = $("thermalCanvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width;
+    const H = canvas.height;
+    const pad = 20;
+    const iw = W - pad * 2;
+    const ih = H - pad * 2;
+
+    ctx.fillStyle = "#0b1322";
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(148,179,255,0.22)";
+    ctx.strokeRect(pad, pad, iw, ih);
+
+    if (!ts || !ts.field) return;
+    const f = ts.field;
+    const tMin = f.t_min_c;
+    const tMax = f.t_max_c;
+    const span = tMin !== null && tMax !== null ? Math.max(0.5, tMax - tMin) : 1.0;
+
+    if ($("thermalLegendMax")) $("thermalLegendMax").textContent = tMax !== null ? `${tMax.toFixed(1)}°C` : "--.-°C";
+    if ($("thermalLegendMin")) $("thermalLegendMin").textContent = tMin !== null ? `${tMin.toFixed(1)}°C` : "--.-°C";
+    if ($("thermalLegendMid")) $("thermalLegendMid").textContent = tMin !== null && tMax !== null ? `${((tMin + tMax) / 2).toFixed(1)}°C` : "--.-°C";
+
+    if ($("thermalStats")) {
+      const hs = f.hotspot ? ` · 热点 ${f.hotspot.t_obj_c.toFixed(1)}°C` : "";
+      const amb = f.t_amb_c !== null ? ` · 环温 ${f.t_amb_c.toFixed(1)}°C` : "";
+      const err = ts.error ? ` · 错误: ${ts.error}` : "";
+      const STATUS_LABELS = {
+        running: "扫描中",
+        stopping: "停止中",
+        completed: "已完成",
+        partial: "部分有效",
+        failed: "失败",
+        cancelled: "已取消",
+        idle: "待命",
+      };
+      const st = ts.running ? "扫描中" : STATUS_LABELS[ts.status] || "待命";
+      const vc = typeof ts.valid_count === "number" ? ` · 有效 ${ts.valid_count}/${ts.total}` : "";
+      const off = ts.use_ir_offset
+        ? ` · 补偿(${Number(ts.offset_pan_deg).toFixed(2)}°,${Number(ts.offset_tilt_deg).toFixed(2)}°)`
+        : " · 未补偿";
+      const mpcTxt = ts.use_mpc
+        ? ` · MPC${ts.mpc_summary && ts.mpc_summary.total_mpc_steps ? "(" + ts.mpc_summary.total_mpc_steps + "步)" : ""}`
+        : "";
+      const cov = f.coverage
+        ? ` · 实测${f.coverage.measured_cells}/插值${f.coverage.interpolated_cells}/欠采${f.coverage.undersampled_cells}`
+        : "";
+      $("thermalStats").textContent = `${st} ${ts.done}/${ts.total}${vc} · 耗时 ${ts.elapsed_s}s${off}${mpcTxt}${cov}${hs}${amb}${err}`;
+    }
+
+    const gw = f.width;
+    const gh = f.height;
+    const cw = iw / gw;
+    const ch = ih / gh;
+
+    for (let gy = 0; gy < gh; gy++) {
+      for (let gx = 0; gx < gw; gx++) {
+        const val = f.grid[gy][gx];
+        const x = pad + gx * cw;
+        const y = pad + (gh - 1 - gy) * ch;
+        if (val === null || val === undefined || tMin === null) {
+          ctx.fillStyle = (gx + gy) % 2 === 0 ? "#101a2f" : "#0d1628";
+        } else {
+          ctx.fillStyle = ironbowColor((val - tMin) / span);
+        }
+        ctx.fillRect(x, y, cw + 0.6, ch + 0.6);
+      }
+    }
+
+    // Simple isotherm contour dots along cell boundaries
+    if ($("chkContours") && $("chkContours").checked && tMin !== null && tMax !== null && tMax - tMin >= 0.4) {
+      ctx.strokeStyle = "rgba(10,16,30,0.65)";
+      ctx.lineWidth = 1;
+      for (let lvl = 1; lvl <= 4; lvl++) {
+        const iso = tMin + (span * lvl) / 5;
+        ctx.beginPath();
+        for (let gy = 0; gy < gh - 1; gy++) {
+          for (let gx = 0; gx < gw - 1; gx++) {
+            const v0 = f.grid[gy][gx];
+            const v1 = f.grid[gy][gx + 1];
+            const v2 = f.grid[gy + 1][gx];
+            if (v0 === null || v1 === null || v2 === null) continue;
+            if ((v0 - iso) * (v1 - iso) <= 0 || (v0 - iso) * (v2 - iso) <= 0) {
+              const x = pad + (gx + 0.5) * cw;
+              const y = pad + (gh - 1.5 - gy) * ch;
+              ctx.rect(x, y, 1.5, 1.5);
+            }
+          }
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Sample points
+    const showLbl = $("chkPointLabels") && $("chkPointLabels").checked;
+    (ts.points || []).forEach((pt, idx) => {
+      const px = pad + pt.u * iw;
+      const py = pad + (1 - pt.v) * ih;
+      const isActive = ts.running && idx === ts.current_index;
+      ctx.beginPath();
+      ctx.arc(px, py, isActive ? 7 : 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = isActive ? "#00f5d4" : pt.valid ? "#ffffff" : "rgba(255,255,255,0.28)";
+      ctx.fill();
+      ctx.strokeStyle = "#0b1322";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      if (showLbl && pt.valid && pt.t_obj_c !== null) {
+        ctx.font = "10px monospace";
+        ctx.fillStyle = "#ffffff";
+        ctx.strokeStyle = "rgba(0,0,0,0.75)";
+        ctx.lineWidth = 2.5;
+        const txt = `${pt.t_obj_c.toFixed(1)}`;
+        ctx.strokeText(txt, px + 5, py - 4);
+        ctx.fillText(txt, px + 5, py - 4);
+      }
+    });
+
+    // Hotspot crosshair
+    if (f.hotspot) {
+      const hx = pad + f.hotspot.u * iw;
+      const hy = pad + (1 - f.hotspot.v) * ih;
+      ctx.strokeStyle = "#ff2e63";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 10, 0, Math.PI * 2);
+      ctx.moveTo(hx - 14, hy);
+      ctx.lineTo(hx + 14, hy);
+      ctx.moveTo(hx, hy - 14);
+      ctx.lineTo(hx, hy + 14);
+      ctx.stroke();
+    }
+  }
+
+  async function refreshThermalHistory() {
+    const sel = $("thermalHistorySelect");
+    if (!sel) return;
+    try {
+      const d = await api("/api/v1/thermal-scan/history");
+      const scans = d.scans || [];
+      if (!scans.length) {
+        sel.innerHTML = `<option value="">暂无历史扫描</option>`;
+        return;
+      }
+      sel.innerHTML = scans
+        .map(
+          (s) =>
+            `<option value="${s.scan_id}">#${s.scan_id} ${s.mode} [${s.status || "unknown"} ${s.valid_count ?? s.done}/${s.total}] ${s.t_max_c !== null ? s.t_max_c + "°C" : "--"}</option>`
+        )
+        .join("");
+    } catch {}
+  }
+
+  if ($("btnReplayThermal")) {
+    $("btnReplayThermal").onclick = async () => {
+      const sel = $("thermalHistorySelect");
+      if (!sel || !sel.value) return;
+      try {
+        const d = await api(`/api/v1/thermal-scan/history/${sel.value}`);
+        thermalState = d;
+        renderThermalMap(d);
+      } catch (err) {
+        alert(err.message);
+      }
+    };
+  }
+
+  async function pollThermal() {
+    const wasRunning = !!(thermalState && thermalState.running);
+    try {
+      const d = await api("/api/v1/thermal-scan/state");
+      thermalState = d;
+      renderThermalMap(d);
+      if (wasRunning && !d.running) {
+        refreshThermalHistory();
+      }
+    } catch {}
+  }
+
+  async function startCalibratedThermalScan(cornersOnly) {
+    if (!state.homography) {
+      alert("请先在「标定版本库」点击「载入参数」，或录满 4 角点求解 3×3 单应矩阵。");
+      return;
+    }
+    try {
+      const d = await api("/api/v1/thermal-scan/start", {
+        method: "POST",
+        body: JSON.stringify({
+          homography: state.homography,
+          cal_id: state.activeCalId || null,
+          clearance_verified: $("clearanceChk") ? $("clearanceChk").checked : false,
+          allow_unverified_preview: !state.activeCalId,
+          rows: 7,
+          cols: 7,
+          use_ir_offset: $("chkIrOffset") ? $("chkIrOffset").checked : true,
+          use_mpc: $("chkUseMpc") ? $("chkUseMpc").checked : false,
+          corners_only: !!cornersOnly,
+        }),
+      });
+      thermalState = d;
+      renderThermalMap(d);
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  if ($("btnStartThermalScan")) $("btnStartThermalScan").onclick = () => startCalibratedThermalScan(false);
+  if ($("btnStopThermalScan")) {
+    $("btnStopThermalScan").onclick = async () => {
+      try {
+        await api("/api/v1/thermal-scan/stop", { method: "POST" });
+        await pollThermal();
+      } catch {}
+    };
+  }
+  if ($("qCornersBtn")) $("qCornersBtn").onclick = () => startCalibratedThermalScan(true);
+  if ($("qStartBtn")) $("qStartBtn").onclick = () => startCalibratedThermalScan(false);
+
   renderControlPoints();
   renderValidationPoints();
   renderArena();
+  renderIr();
+  pollThermal();
+  refreshThermalHistory();
   refreshPorts();
   refreshHistory();
   connectWs();
   poll();
   setInterval(poll, 600);
+  setInterval(pollIr, 750);
+  setInterval(() => {
+    if (thermalState && thermalState.running) pollThermal();
+  }, 650);
 })();

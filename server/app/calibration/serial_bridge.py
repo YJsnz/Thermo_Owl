@@ -89,6 +89,11 @@ class GimbalSerialBridge:
             "sq_speed": 95,
             "pan_dir": -1,
             "tilt_dir": -1,
+            "t_obj_c": None,
+            "t_amb_c": None,
+            "ir_valid": False,
+            "ir_offset_pan_deg": -1.0,
+            "ir_offset_tilt_deg": 0.3,
             "session": self._session,
             "stop_latched": False,
             "control_epoch": 0,
@@ -451,6 +456,25 @@ class GimbalSerialBridge:
             if m:
                 self.state["sq_speed"] = int(m.group(1))
             return
+        if line.startswith("OK IR "):
+            parsed = self._parse_ir_reply(line)
+            if parsed is not None:
+                self.state["ir_valid"] = parsed["ir_valid"]
+                self.state["t_obj_c"] = parsed["t_obj_c"]
+                self.state["t_amb_c"] = parsed["t_amb_c"]
+                self.state["ir_status"] = parsed["ir_status"]
+                self.state["ir_seq"] = parsed["ir_seq"]
+                if parsed["ir_offset_pan_deg"] is not None:
+                    self.state["ir_offset_pan_deg"] = parsed["ir_offset_pan_deg"]
+                if parsed["ir_offset_tilt_deg"] is not None:
+                    self.state["ir_offset_tilt_deg"] = parsed["ir_offset_tilt_deg"]
+            return
+        if line.startswith("OK IROFFSET "):
+            m_off = re.search(r"pan=([+-]?\d+(?:\.\d+)?)\s+tilt=([+-]?\d+(?:\.\d+)?)", line)
+            if m_off:
+                self.state["ir_offset_pan_deg"] = float(m_off.group(1))
+                self.state["ir_offset_tilt_deg"] = float(m_off.group(2))
+            return
         m_st = _STATUS_RE.search(line)
         if m_st:
             self.state["mode"] = m_st.group(1)
@@ -661,7 +685,7 @@ class GimbalSerialBridge:
             if not self.state["armed"]:
                 return "ERR GOTO requires ARM <session_id>"
             p = max(-75.0, min(70.0, float(parts[1])))
-            t = max(-130.0, min(30.0, float(parts[2])))
+            t = max(-70.0, min(125.0, float(parts[2])))
             return f"OK GOTO pan={p:+.1f} tilt={t:+.1f} (hold until STOP/watchdog)"
         if op == "SQSPEED" and len(parts) == 2:
             spd = max(20, min(120, int(parts[1])))
@@ -670,7 +694,7 @@ class GimbalSerialBridge:
             if not self.state["armed"]:
                 return "ERR AIM requires ARM <session_id>"
             p = max(-75.0, min(70.0, float(parts[1])))
-            t = max(-130.0, min(30.0, float(parts[2])))
+            t = max(-70.0, min(125.0, float(parts[2])))
             return f"OK AIM pan={p:+.1f} tilt={t:+.1f}"
         if op == "SQHOMOG":
             if len(parts) == 2 and parts[1].upper() == "CLEAR":
@@ -831,12 +855,175 @@ class GimbalSerialBridge:
         self._raise_if_unconfirmed(cal_res, "CAL_DEFAULT VERIFIED")
         return self.arm(expected_epoch=tx_epoch)
 
+    MAX_IR_AGE_MS = 3000
+
+    @staticmethod
+    def _parse_ir_reply(line: str) -> dict[str, Any] | None:
+        m_obj = re.search(r"\bt_obj=([+-]?\d+(?:\.\d+)?)", line)
+        m_amb = re.search(r"\bt_amb=([+-]?\d+(?:\.\d+)?)", line)
+        m_val = re.search(r"\bvalid=(\d+)", line)
+        if not (m_obj and m_amb and m_val):
+            return None
+        m_amb_val = re.search(r"\bamb_valid=(\d+)", line)
+        m_seq = re.search(r"\bseq=(\d+)", line)
+        m_age = re.search(r"\bage_ms=(\d+)", line)
+        m_status = re.search(r"\bstatus=([a-zA-Z0-9_]+)", line)
+        m_opan = re.search(r"\boffset_pan=([+-]?\d+(?:\.\d+)?)", line)
+        m_otilt = re.search(r"\boffset_tilt=([+-]?\d+(?:\.\d+)?)", line)
+
+        has_v2_meta = (m_seq is not None) and (m_age is not None) and (m_status is not None)
+        raw_obj = float(m_obj.group(1))
+        raw_amb = float(m_amb.group(1))
+        val_flag = m_val.group(1) == "1"
+
+        if not has_v2_meta:
+            # Legacy protocol without seq/age_ms/status: display-only, never valid measurement
+            return {
+                "t_obj_c": None,
+                "t_amb_c": None,
+                "display_t_obj_c": raw_obj if val_flag else None,
+                "ir_valid": False,
+                "ir_status": "legacy_unverified",
+                "ir_protocol": "legacy",
+                "ir_seq": int(m_seq.group(1)) if m_seq is not None else None,
+                "ir_age_ms": int(m_age.group(1)) if m_age is not None else None,
+                "ir_offset_pan_deg": float(m_opan.group(1)) if m_opan is not None else None,
+                "ir_offset_tilt_deg": float(m_otilt.group(1)) if m_otilt is not None else None,
+            }
+
+        status_str = m_status.group(1).lower()
+        seq_val = int(m_seq.group(1))
+        age_ms = int(m_age.group(1))
+        allowed_statuses = {"ok", "stale", "error", "unmeasured"}
+        if status_str not in allowed_statuses:
+            ir_valid = False
+            eff_status = f"invalid_status:{status_str}"
+        elif age_ms > GimbalSerialBridge.MAX_IR_AGE_MS:
+            ir_valid = False
+            eff_status = "stale"
+        elif val_flag and status_str == "ok" and seq_val > 0:
+            ir_valid = True
+            eff_status = "ok"
+        else:
+            ir_valid = False
+            eff_status = status_str if status_str != "ok" else "error"
+
+        amb_valid = (m_amb_val.group(1) == "1") if m_amb_val is not None else ir_valid
+        return {
+            "t_obj_c": raw_obj if ir_valid else None,
+            "t_amb_c": raw_amb if amb_valid else None,
+            "display_t_obj_c": raw_obj if ir_valid else None,
+            "ir_valid": ir_valid,
+            "ir_status": eff_status,
+            "ir_protocol": "v2",
+            "ir_seq": seq_val,
+            "ir_age_ms": age_ms,
+            "ir_offset_pan_deg": float(m_opan.group(1)) if m_opan is not None else None,
+            "ir_offset_tilt_deg": float(m_otilt.group(1)) if m_otilt is not None else None,
+        }
+
+    def read_ir(self) -> dict[str, Any]:
+        with self._cmd_lock:
+            res = self._send_command_checked_locked("IR", ("OK IR",), timeout_s=0.8)
+        with self._lock:
+            if not res.get("confirmed"):
+                status = str(res.get("delivery") or "error")
+                self.state["ir_valid"] = False
+                self.state["t_obj_c"] = None
+                self.state["t_amb_c"] = None
+                self.state["ir_status"] = status
+                self.state["ir_seq"] = None
+                self.state["ir_age_ms"] = None
+                return {
+                    "confirmed": False,
+                    "t_obj_c": None,
+                    "t_amb_c": None,
+                    "display_t_obj_c": None,
+                    "ir_valid": False,
+                    "ir_status": status,
+                    "ir_protocol": "none",
+                    "ir_seq": None,
+                    "ir_age_ms": None,
+                    "reply": res.get("reply", ""),
+                    "ir_offset_pan_deg": float(self.state.get("ir_offset_pan_deg", -1.0)),
+                    "ir_offset_tilt_deg": float(self.state.get("ir_offset_tilt_deg", 0.3)),
+                    "pan_deg": float(self.state.get("pan_deg", 0.0)),
+                    "tilt_deg": float(self.state.get("tilt_deg", 0.0)),
+                }
+            parsed = self._parse_ir_reply(res.get("reply", ""))
+            if parsed is None:
+                self.state["ir_valid"] = False
+                self.state["t_obj_c"] = None
+                self.state["t_amb_c"] = None
+                self.state["ir_status"] = "parse_error"
+                self.state["ir_seq"] = None
+                self.state["ir_age_ms"] = None
+                return {
+                    "confirmed": True,
+                    "t_obj_c": None,
+                    "t_amb_c": None,
+                    "display_t_obj_c": None,
+                    "ir_valid": False,
+                    "ir_status": "parse_error",
+                    "ir_protocol": "unknown",
+                    "ir_seq": None,
+                    "ir_age_ms": None,
+                    "reply": res.get("reply", ""),
+                    "ir_offset_pan_deg": float(self.state.get("ir_offset_pan_deg", -1.0)),
+                    "ir_offset_tilt_deg": float(self.state.get("ir_offset_tilt_deg", 0.3)),
+                    "pan_deg": float(self.state.get("pan_deg", 0.0)),
+                    "tilt_deg": float(self.state.get("tilt_deg", 0.0)),
+                }
+            self.state["ir_valid"] = parsed["ir_valid"]
+            self.state["t_obj_c"] = parsed["t_obj_c"]
+            self.state["t_amb_c"] = parsed["t_amb_c"]
+            self.state["ir_status"] = parsed["ir_status"]
+            self.state["ir_seq"] = parsed["ir_seq"]
+            self.state["ir_age_ms"] = parsed["ir_age_ms"]
+            if parsed["ir_offset_pan_deg"] is not None:
+                self.state["ir_offset_pan_deg"] = parsed["ir_offset_pan_deg"]
+            if parsed["ir_offset_tilt_deg"] is not None:
+                self.state["ir_offset_tilt_deg"] = parsed["ir_offset_tilt_deg"]
+            return {
+                "confirmed": True,
+                "t_obj_c": parsed["t_obj_c"],
+                "t_amb_c": parsed["t_amb_c"],
+                "display_t_obj_c": parsed["display_t_obj_c"],
+                "ir_valid": parsed["ir_valid"],
+                "ir_status": parsed["ir_status"],
+                "ir_protocol": parsed["ir_protocol"],
+                "ir_seq": parsed["ir_seq"],
+                "ir_age_ms": parsed["ir_age_ms"],
+                "reply": res.get("reply", ""),
+                "ir_offset_pan_deg": float(self.state.get("ir_offset_pan_deg", -1.0)),
+                "ir_offset_tilt_deg": float(self.state.get("ir_offset_tilt_deg", 0.3)),
+                "pan_deg": float(self.state.get("pan_deg", 0.0)),
+                "tilt_deg": float(self.state.get("tilt_deg", 0.0)),
+            }
+
+    def set_ir_offset(self, dpan_deg: float, dtilt_deg: float) -> dict[str, Any]:
+        dp = float(dpan_deg)
+        dt = float(dtilt_deg)
+        if not (-20.0 <= dp <= 20.0 and -20.0 <= dt <= 20.0):
+            raise ValueError("红外偏角补偿须在 [-20, 20] 度内")
+        with self._cmd_lock:
+            res = self._send_command_checked_locked(
+                f"IROFFSET {dp:.2f} {dt:.2f}",
+                ("OK IROFFSET",),
+                timeout_s=0.8,
+            )
+        if res.get("confirmed"):
+            with self._lock:
+                self.state["ir_offset_pan_deg"] = dp
+                self.state["ir_offset_tilt_deg"] = dt
+        return res
+
     def aim(self, pan_deg: float, tilt_deg: float) -> dict[str, Any]:
         """Low-latency interruptible aim; never auto-arms after STOP."""
         self._require_armed()
         self.touch_client_lease()
         p = max(-75.0, min(70.0, float(pan_deg)))
-        t = max(-130.0, min(30.0, float(tilt_deg)))
+        t = max(-70.0, min(125.0, float(tilt_deg)))
         res = self.send_command_checked(
             f"AIM {p:.1f} {t:.1f}", ("OK AIM",), timeout_s=0.3, require_armed=True
         )
@@ -868,7 +1055,7 @@ class GimbalSerialBridge:
         self._require_armed()
         self.touch_client_lease()
         p = max(-75.0, min(70.0, float(pan_deg)))
-        t = max(-130.0, min(30.0, float(tilt_deg)))
+        t = max(-70.0, min(125.0, float(tilt_deg)))
         res = self.send_command_checked(
             f"GOTO {p:.1f} {t:.1f}", ("OK GOTO",), timeout_s=1.2, require_armed=True
         )
