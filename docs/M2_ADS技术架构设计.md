@@ -585,7 +585,7 @@ sched_exec_deinit(): ops->deinit(s); scheduler_destroy(s)
 ### 9.3 配置与输出
 
 - 场景配置：第二批前仅有 `experiments/configs/task_set_s2_medium.json`；仿真器读取配置的**实现方式**（最小 JSON 子集解析 vs C 静态配置表）留第三批评审，**第一批不做 JSON 解析**（D8）。
-- 输出 CSV 字段严格按 `docs/调度实验方案.md §5.1`：`job_id, task_id, policy, release_ms, deadline_ms, start_ms, finish_ms, exec_ms, budget_ms, wait_ms, response_ms, missed, overrun`；文件命名 `experiments/results/{scenario}_{policy}_seed{seed}.csv`。
+- 输出 CSV 字段严格按 `docs/调度实验方案.md §5.1`：`job_id, task_id, policy, release_ms, deadline_ms, start_ms, started, finish_ms, exec_ms, budget_ms, wait_ms, response_ms, status, censored, missed, overrun`；文件命名 `experiments/results/{scenario}_{policy}_seed{seed}.csv`。`duration_ms` 边界仍未终结的作业为右删失，记录 `status=censored,censored=1`，不调用调度核心终态回调且不生成 MISS/COMPLETE/OVERRUN；Miss/OVERRUN 分母按 §5.5 仍为所有已释放作业。
 - 汇总指标与实验报告结构按实验方案 §6/§7；脚本 `scripts/run_experiments.bat`、`experiments/analyze.py`、报告 `experiments/reports/调度实验报告.md` 同属第三批交付（S1–S4 参数未核对前不得编码补全场景数值）。
 
 ## 10. 时间模型

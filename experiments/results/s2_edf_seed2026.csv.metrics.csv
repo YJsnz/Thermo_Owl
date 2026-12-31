@@ -1,2 +1,2 @@
-duration_ms,context_switches,preempts
-60000,4312,472
+duration_ms,context_switches,preempts,censored_jobs
+60000,4312,472,0
