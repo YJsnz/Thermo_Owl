@@ -1,6 +1,9 @@
 """Validate contracts/v1/calibration.schema.json and its bench example."""
+import copy
 import json
 from pathlib import Path
+
+from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = ROOT / "contracts" / "v1" / "calibration.schema.json"
@@ -31,11 +34,17 @@ def main() -> None:
     example = json.loads(EXAMPLE_PATH.read_text(encoding="utf-8"))
 
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    errors = list(validator.iter_errors(example))
+    if errors:
+        raise AssertionError(f"calibration example failed schema: {errors[0].message}")
+
     for field in schema["required"]:
         assert field in example, f"missing required field: {field}"
 
     assert example["schema_version"] == "1.0"
-    assert isinstance(example["cal_id"], int) and example["cal_id"] >= 1
+    assert isinstance(example["cal_id"], int) and 1 <= example["cal_id"] <= 4294967295
     assert example["clearance_verified"] is True
     _check_axis(example["pan"], "pan")
     _check_axis(example["tilt"], "tilt")
@@ -50,6 +59,12 @@ def main() -> None:
     assert example["validation_rmse_mm"] >= 0
     assert example["validation_max_err_mm"] >= example["validation_rmse_mm"] - 5.0
     assert example["validation_passed"] is True
+
+    for value in (0, 4294967296):
+        bad = copy.deepcopy(example)
+        bad["cal_id"] = value
+        if not list(validator.iter_errors(bad)):
+            raise AssertionError(f"calibration schema accepted cal_id {value}")
 
     print("Calibration contract v1: OK")
 

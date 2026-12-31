@@ -38,7 +38,7 @@ static void Queue(uint32_t v)
 
 static void Drain()
 {
-    for (int i = 0; i < 500 && (tx.queued || tx.sent < tx.used); ++i)
+    for (int i = 0; i < 800 && (tx.queued || tx.sent < tx.used); ++i)
         assert(OwlWireWrite(&tx, tx.used == tx.sent, false, Write, nullptr));
     assert(!tx.queued && tx.used == tx.sent);
 }
@@ -63,9 +63,11 @@ int main()
     capacity = 7;
     assert(!OwlWireWrite(&tx, true, true, Write, nullptr));
     assert(OwlWireWrite(&tx, true, false, Write, nullptr) == 7);
-    Queue(2); // Finish the in-flight fragment, then replace the older snapshot.
+    Queue(2); // The started field stays intact, newer snapshots share one waiting slot.
     Drain();
-    assert(Serial2.input.size() == 120 + 1404 + 15 * 24 + 27);
+    const size_t snapshot = 1404 + 15 * 24 + 27;
+    assert(Serial2.input.size() == 2 * snapshot);
+    Serial2.input[snapshot + 40] ^= 1;
     Serial2.input[120 + 40] ^= 1;
     Pump();
     assert(link_rx.errors && !tiles);

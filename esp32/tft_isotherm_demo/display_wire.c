@@ -170,10 +170,16 @@ static bool ValidView(OwlWireView v)
 bool OwlWireQueue(OwlWireTx *tx, const OwlField *f, uint16_t w, uint16_t h, OwlWireView v)
 {
     if (!tx || !tx->session || !f || !w || !h || !ValidView(v) ||
-        (tx->have_field && !Newer(f->version, tx->version))) return false;
-    /* A partially transmitted packet stays intact. The next packet starts
-     * the new version, superseding all unsent data of the old snapshot. */
-    OwlWirePack(tx->body, f, w, h);
+        (tx->have_field && !Newer(f->version, tx->pending ? tx->pending_version : tx->version)))
+        return false;
+    if (tx->pending || (tx->queued && tx->offset)) {
+        OwlWirePack(tx->body[tx->slot ^ 1u], f, w, h);
+        tx->pending_version = f->version;
+        tx->pending_view = v;
+        tx->pending = true;
+        return true;
+    }
+    OwlWirePack(tx->body[tx->slot], f, w, h);
     tx->version = f->version;
     tx->offset = 0;
     tx->view = v;
@@ -185,6 +191,7 @@ bool OwlWireSetView(OwlWireTx *tx, OwlWireView v)
 {
     if (!tx || !tx->have_field || !ValidView(v)) return false;
     tx->view = v;
+    if (tx->pending) tx->pending_view = v;
     tx->queued = true;
     return true;
 }
@@ -202,7 +209,7 @@ size_t OwlWireWrite(OwlWireTx *tx, bool drained, bool priority_pending,
             unsigned n = OWL_WIRE_SIZE - tx->offset;
             if (n > OWL_WIRE_CHUNK) n = OWL_WIRE_CHUNK;
             tx->used = OwlWireEncode(tx->packet, tx->session, ++tx->sequence, OWL_WIRE_FIELD,
-                                     tx->version, tx->offset, tx->body + tx->offset, n);
+                                     tx->version, tx->offset, tx->body[tx->slot] + tx->offset, n);
             tx->offset += n;
         } else {
             const uint8_t ui[] = {tx->view.page, tx->view.layer, tx->view.fault};
@@ -222,5 +229,15 @@ size_t OwlWireWrite(OwlWireTx *tx, bool drained, bool priority_pending,
         --tx->sequence;
     }
     tx->sent += n;
+    if (starting && n && !tx->queued && tx->pending) {
+        /* The UI now owns its encoded bytes even on a short write. Promote
+         * the waiting snapshot, but finish the immutable suffix first. */
+        tx->slot ^= 1u;
+        tx->version = tx->pending_version;
+        tx->view = tx->pending_view;
+        tx->offset = 0;
+        tx->queued = true;
+        tx->pending = false;
+    }
     return n;
 }

@@ -27,11 +27,12 @@ extern "C" {
 /* One immutable encoded fragment at a time. A short write consumes only its prefix.
  * Caller checks UART drained + higher priority work before every new fragment. */
 typedef struct {
-    uint32_t session, sequence, version;
+    uint32_t session, sequence, version, pending_version;
     unsigned offset, used, sent;
-    uint8_t body[OWL_WIRE_SIZE], packet[OWL_WIRE_MAX];
-    OwlWireView view;
-    bool queued, have_field;
+    /* Preserve a started FIELD until its UI. Coalesce only the waiting slot. */
+    uint8_t body[2][OWL_WIRE_SIZE], packet[OWL_WIRE_MAX], slot;
+    OwlWireView view, pending_view;
+    bool queued, have_field, pending;
 } OwlWireTx;
 
 bool OwlWireQueue(OwlWireTx *tx, const OwlField *f, uint16_t width_mm,

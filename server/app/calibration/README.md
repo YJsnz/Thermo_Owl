@@ -6,7 +6,7 @@
 - `store.py`：SQLite 持久化历次 `cal_id` 标定版本（默认保存于 `server/data/calibration.db`，已纳入 `.gitignore`）。
 - `serial_bridge.py`：线程安全 ESP32 串口桥（支持真实 `COMx @ 115200` 与内置无硬件 `MOCK` 模拟），内置 1.5s 自动 `PING` 心跳、单调递增 `ARM` 会话号及断连自动补发 `STOP`。
 - `router.py` / `static/`：提供 REST API、20Hz 低延迟瞄准 WebSocket（`/api/v1/ws/gimbal`）与精密光学风格单页控制台（虚拟摇杆、靶场拖拽瞄准、`WASD`/方向键连发、4+1 点标定、快捷演示及实时串口终端）。
-- `validator.py`：零依赖严格 Draft 2020-12 标定包校验器（对齐 `contracts/v1/calibration.schema.json`），拦截空几何、空控制点、重复验证点及未确认机械间隙（默认 `clearance_verified=false`）。
+- `validator.py`：零依赖严格 Draft 2020-12 标定包校验器（对齐 `contracts/v1/calibration.schema.json`），拦截空几何、空控制点、重复验证点、超出 uint32 范围的 `cal_id` 及未确认机械间隙（默认 `clearance_verified=false`）。
 
 ## 安全边界与确认机制
 

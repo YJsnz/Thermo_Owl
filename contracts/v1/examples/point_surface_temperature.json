@@ -1,0 +1,17 @@
+{
+  "schema": "ts/v1/point",
+  "device": "bearpi-01",
+  "boot_id": "boot-20261230-01",
+  "seq": 42,
+  "t_mono_ms": 123400,
+  "kind": "surface_temperature",
+  "scan_id": 7,
+  "point_id": 12,
+  "attempt": 0,
+  "cal_id": 3,
+  "x_mm": 300.0,
+  "y_mm": 500.0,
+  "t_ms": 123390,
+  "T_centi": 2412,
+  "flags": 0
+}

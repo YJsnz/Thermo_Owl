@@ -48,3 +48,4 @@ with tempfile.TemporaryDirectory() as tmp:
         # The frozen host fixture and the board codec must pass the same cases.
         run("display_link", ["-DOWL_BOARD_CODEC", "esp32/tft_isotherm_demo/display_wire.c",
                              "tests/host/sim_panel.c"])
+        run("display_load", ["esp32/tft_isotherm_demo/display_wire.c"])
