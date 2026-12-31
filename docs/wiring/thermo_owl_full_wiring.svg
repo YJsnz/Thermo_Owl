@@ -1,0 +1,296 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="980" viewBox="0 0 1600 980" font-family="Microsoft YaHei, PingFang SC, Segoe UI, Arial, sans-serif">
+  <defs>
+    <marker id="arr-uart-tx" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#7C3AED"/>
+    </marker>
+    <marker id="arr-uart-rx" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#0D9488"/>
+    </marker>
+  </defs>
+
+  <rect width="1600" height="980" fill="#FFFFFF"/>
+
+  <!-- Header -->
+  <text x="800" y="42" text-anchor="middle" font-size="26" font-weight="700" fill="#0F172A">Thermo_Owl 整机双板 + 830 孔面包板最终接线图（已实测通过）</text>
+  <text x="800" y="68" text-anchor="middle" font-size="14" fill="#475569">接线前先断电 · 两块开发板 3V3 各自独立供电严禁并联 · HW-131 独立 5V 仅接双舵机红线 · 全系统可靠共地（GND）</text>
+
+  <!-- ==================== 1. LEFT: BearPi Peripherals ==================== -->
+  <!-- SSD1309 OLED -->
+  <g id="oled-box">
+    <rect x="36" y="110" width="240" height="165" rx="12" fill="#F8FAFC" stroke="#475569" stroke-width="2.2"/>
+    <rect x="36" y="110" width="240" height="44" rx="12" fill="#475569"/>
+    <rect x="36" y="138" width="240" height="16" fill="#475569"/>
+    <text x="156" y="138" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">SSD1309 OLED (4 针 I²C)</text>
+    <text x="156" y="152" text-anchor="middle" font-size="11" fill="#E2E8F0">128×64 · 地址 0x3C · 3.3V</text>
+    <g font-size="13" fill="#1E293B" text-anchor="end">
+      <text x="262" y="186">SDA (I²C1)</text>
+      <text x="262" y="212">SCL (I²C1)</text>
+      <text x="262" y="238" fill="#DC2626">VCC (上红轨 3.3V)</text>
+      <text x="262" y="262" fill="#0F172A">GND (蓝轨)</text>
+    </g>
+    <circle cx="276" cy="182" r="5" fill="#2563EB"/>
+    <circle cx="276" cy="208" r="5" fill="#0284C7"/>
+    <circle cx="276" cy="234" r="5" fill="#DC2626"/>
+    <circle cx="276" cy="258" r="5" fill="#0F172A"/>
+  </g>
+
+  <!-- BH1750 -->
+  <g id="bh1750-box">
+    <rect x="36" y="295" width="240" height="165" rx="12" fill="#FEFCE8" stroke="#CA8A04" stroke-width="2.2"/>
+    <rect x="36" y="295" width="240" height="44" rx="12" fill="#CA8A04"/>
+    <rect x="36" y="323" width="240" height="16" fill="#CA8A04"/>
+    <text x="156" y="323" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">BH1750 光照传感器</text>
+    <text x="156" y="337" text-anchor="middle" font-size="11" fill="#FEF9C3">I²C1 共线 · ADDR 悬空 = 0x23</text>
+    <g font-size="13" fill="#1E293B" text-anchor="end">
+      <text x="262" y="371">SDA (并接第 45 列)</text>
+      <text x="262" y="397">SCL (并接第 50 列)</text>
+      <text x="262" y="423" fill="#DC2626">VCC (上红轨 3.3V)</text>
+      <text x="262" y="447" fill="#0F172A">GND (蓝轨)</text>
+    </g>
+    <circle cx="276" cy="367" r="5" fill="#2563EB"/>
+    <circle cx="276" cy="393" r="5" fill="#0284C7"/>
+    <circle cx="276" cy="419" r="5" fill="#DC2626"/>
+    <circle cx="276" cy="443" r="5" fill="#0F172A"/>
+  </g>
+
+  <!-- DHT11 -->
+  <g id="dht11-box">
+    <rect x="36" y="480" width="240" height="145" rx="12" fill="#ECFEFF" stroke="#0891B2" stroke-width="2.2"/>
+    <rect x="36" y="480" width="240" height="44" rx="12" fill="#0891B2"/>
+    <rect x="36" y="508" width="240" height="16" fill="#0891B2"/>
+    <text x="156" y="508" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">DHT11 温湿度模块</text>
+    <text x="156" y="522" text-anchor="middle" font-size="11" fill="#CFFAFE">单总线 · 3 针自带上拉</text>
+    <g font-size="13" fill="#1E293B" text-anchor="end">
+      <text x="262" y="556">DATA / OUT</text>
+      <text x="262" y="582" fill="#DC2626">VCC (上红轨 3.3V)</text>
+      <text x="262" y="608" fill="#0F172A">GND (蓝轨)</text>
+    </g>
+    <circle cx="276" cy="552" r="5" fill="#D97706"/>
+    <circle cx="276" cy="578" r="5" fill="#DC2626"/>
+    <circle cx="276" cy="604" r="5" fill="#0F172A"/>
+  </g>
+
+  <!-- ==================== 2. CENTER-LEFT: BearPi-HM Nano ==================== -->
+  <g id="bearpi-box">
+    <rect x="360" y="110" width="290" height="465" rx="14" fill="#EFF6FF" stroke="#1E40AF" stroke-width="2.5"/>
+    <rect x="360" y="110" width="290" height="54" rx="14" fill="#1E40AF"/>
+    <rect x="360" y="144" width="290" height="20" fill="#1E40AF"/>
+    <text x="505" y="138" text-anchor="middle" font-size="17" font-weight="700" fill="#FFFFFF">BearPi-HM Nano (Hi3861)</text>
+    <text x="505" y="156" text-anchor="middle" font-size="12" fill="#DBEAFE">主控 · 环境采集 · OLED · 调度 · Wi-Fi</text>
+
+    <!-- Left pins (to BearPi peripherals) -->
+    <g font-size="13" fill="#0F172A" text-anchor="start">
+      <text x="374" y="210">IO00 (I2C1_SDA)</text>
+      <text x="374" y="246">IO01 (I2C1_SCL)</text>
+      <text x="374" y="314" fill="#64748B">IO11 / IO12 (板载 F1/F2)</text>
+      <text x="374" y="352" fill="#64748B">IO02 (板载 LED 保留)</text>
+      <text x="374" y="390" fill="#64748B">IO03 / IO04 (UART0 调试口)</text>
+      <text x="374" y="556">IO07 (DHT11 DATA)</text>
+    </g>
+    <circle cx="360" cy="206" r="5" fill="#2563EB"/>
+    <circle cx="360" cy="242" r="5" fill="#0284C7"/>
+    <circle cx="360" cy="552" r="5" fill="#D97706"/>
+
+    <!-- Right pins (to UART1 & Power) -->
+    <g font-size="13" font-weight="600" fill="#0F172A" text-anchor="end">
+      <text x="636" y="256" fill="#7C3AED">IO06 (UART1_TX) →</text>
+      <text x="636" y="312" fill="#0D9488">IO05 (UART1_RX) ←</text>
+      <text x="636" y="420" fill="#DC2626">V3.3 (接上红轨)</text>
+      <text x="636" y="458" fill="#0F172A">GND (接蓝轨共地)</text>
+    </g>
+    <text x="636" y="274" font-size="10.5" fill="#6D28D9" text-anchor="end">注：JTAG 启动采样脚，对端须浮空</text>
+    <circle cx="650" cy="252" r="6" fill="#7C3AED"/>
+    <circle cx="650" cy="308" r="6" fill="#0D9488"/>
+    <circle cx="650" cy="416" r="6" fill="#DC2626"/>
+    <circle cx="650" cy="454" r="6" fill="#0F172A"/>
+
+    <!-- USB box -->
+    <rect x="420" y="575" width="170" height="44" rx="8" fill="#E2E8F0" stroke="#334155" stroke-width="2"/>
+    <text x="505" y="595" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F172A">USB (CH340 · COM13)</text>
+    <text x="505" y="611" text-anchor="middle" font-size="11" fill="#334155">115200 8N1 调试与烧录</text>
+  </g>
+
+  <!-- BearPi <-> Peripherals wires (I2C1 bus + DHT11) -->
+  <g fill="none" stroke-width="2.5">
+    <!-- I2C1 SDA bus node (x=312) -->
+    <path d="M281,182 L312,182 L312,367 L281,367" stroke="#2563EB"/>
+    <line x1="312" y1="206" x2="355" y2="206" stroke="#2563EB"/>
+    <!-- I2C1 SCL bus node (x=330) -->
+    <path d="M281,208 L330,208 L330,393 L281,393" stroke="#0284C7"/>
+    <line x1="330" y1="242" x2="355" y2="242" stroke="#0284C7"/>
+    <!-- DHT11 DATA -->
+    <line x1="281" y1="552" x2="355" y2="552" stroke="#D97706"/>
+  </g>
+  <rect x="292" y="138" width="58" height="32" rx="6" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.2"/>
+  <text x="321" y="152" text-anchor="middle" font-size="10" font-weight="700" fill="#1E40AF">面包板</text>
+  <text x="321" y="164" text-anchor="middle" font-size="10" fill="#1E40AF">45 / 50 列</text>
+
+  <!-- ==================== 3. CENTER BRIDGE: Dual-Board UART ==================== -->
+  <g id="uart-bridge">
+    <rect x="688" y="210" width="214" height="145" rx="10" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.8" stroke-dasharray="6,4"/>
+    <text x="795" y="232" text-anchor="middle" font-size="13" font-weight="700" fill="#5B21B6">双板 UART 3.3V 直连</text>
+    <text x="795" y="343" text-anchor="middle" font-size="11" fill="#4C1D95">115200 8N1 · 已实测 PING ↔ PONG</text>
+
+    <line x1="656" y1="252" x2="932" y2="252" stroke="#7C3AED" stroke-width="3" marker-end="url(#arr-uart-tx)"/>
+    <text x="795" y="246" text-anchor="middle" font-size="11.5" font-weight="600" fill="#6D28D9">IO06 (TX) → D26 (RX 浮空)</text>
+
+    <line x1="934" y1="308" x2="658" y2="308" stroke="#0D9488" stroke-width="3" marker-end="url(#arr-uart-rx)"/>
+    <text x="795" y="302" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F766E">D27 (TX) → IO05 (RX)</text>
+  </g>
+
+  <!-- ==================== 4. CENTER-RIGHT: ESP32 DevKit ==================== -->
+  <g id="esp32-box">
+    <rect x="940" y="110" width="290" height="465" rx="14" fill="#EEF2FF" stroke="#3730A3" stroke-width="2.5"/>
+    <rect x="940" y="110" width="290" height="54" rx="14" fill="#3730A3"/>
+    <rect x="940" y="144" width="290" height="20" fill="#3730A3"/>
+    <text x="1085" y="138" text-anchor="middle" font-size="17" font-weight="700" fill="#FFFFFF">ESP32 DevKit</text>
+    <text x="1085" y="156" text-anchor="middle" font-size="12" fill="#E0E7FF">彩屏 · 红外测温 · 双轴云台执行端</text>
+
+    <!-- Left pins (UART2 + Power) -->
+    <g font-size="13" font-weight="600" fill="#0F172A" text-anchor="start">
+      <text x="954" y="256" fill="#7C3AED">→ D26 (UART2_RX)</text>
+      <text x="954" y="312" fill="#0D9488">← D27 (UART2_TX)</text>
+      <text x="954" y="420" fill="#DC2626">3V3 (接中区第 5 列)</text>
+      <text x="954" y="458" fill="#0F172A">GND (接蓝轨共地)</text>
+      <text x="954" y="512" fill="#64748B">D0 (板载 BOOT 急停)</text>
+      <text x="954" y="544" fill="#991B1B">VIN (严禁接外部 5V)</text>
+    </g>
+    <text x="954" y="274" font-size="10.5" fill="#6D28D9" text-anchor="start">GPIO_FLOATING 关内部上拉</text>
+    <circle cx="940" cy="252" r="6" fill="#7C3AED"/>
+    <circle cx="940" cy="308" r="6" fill="#0D9488"/>
+    <circle cx="940" cy="416" r="6" fill="#DC2626"/>
+    <circle cx="940" cy="454" r="6" fill="#0F172A"/>
+
+    <!-- Right pins (TFT + IR + Gimbal) -->
+    <g font-size="12.5" fill="#0F172A" text-anchor="end">
+      <text x="1216" y="186">D18 (SCK)</text>
+      <text x="1216" y="208">D23 (MOSI)</text>
+      <text x="1216" y="230">D19 (MISO)</text>
+      <text x="1216" y="252">D5 (LCD_CS)</text>
+      <text x="1216" y="274">D16 (LCD_RS / DC)</text>
+      <text x="1216" y="296">D17 (LCD_RST)</text>
+
+      <text x="1216" y="366" font-weight="600" fill="#0F766E">D21 (I2C0_SDA)</text>
+      <text x="1216" y="394" font-weight="600" fill="#0F766E">D22 (I2C0_SCL)</text>
+
+      <text x="1216" y="492" font-weight="600" fill="#EA580C">D13 (Pan PWM)</text>
+      <text x="1216" y="528" font-weight="600" fill="#D97706">D14 (Tilt PWM)</text>
+    </g>
+    <circle cx="1230" cy="182" r="4.5" fill="#475569"/>
+    <circle cx="1230" cy="204" r="4.5" fill="#475569"/>
+    <circle cx="1230" cy="226" r="4.5" fill="#475569"/>
+    <circle cx="1230" cy="248" r="4.5" fill="#475569"/>
+    <circle cx="1230" cy="270" r="4.5" fill="#475569"/>
+    <circle cx="1230" cy="292" r="4.5" fill="#475569"/>
+    <circle cx="1230" cy="362" r="5" fill="#0F766E"/>
+    <circle cx="1230" cy="390" r="5" fill="#0F766E"/>
+    <circle cx="1230" cy="488" r="5" fill="#EA580C"/>
+    <circle cx="1230" cy="524" r="5" fill="#D97706"/>
+
+    <!-- USB box -->
+    <rect x="1000" y="575" width="170" height="44" rx="8" fill="#E2E8F0" stroke="#334155" stroke-width="2"/>
+    <text x="1085" y="595" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0F172A">USB (CH340 · COM12)</text>
+    <text x="1085" y="611" text-anchor="middle" font-size="11" fill="#334155">115200 8N1 调试与烧录</text>
+  </g>
+
+  <!-- ==================== 5. RIGHT: ESP32 Peripherals ==================== -->
+  <!-- TFT -->
+  <g id="tft-box">
+    <rect x="1310" y="110" width="254" height="205" rx="12" fill="#F8FAFC" stroke="#475569" stroke-width="2.2"/>
+    <rect x="1310" y="110" width="254" height="44" rx="12" fill="#475569"/>
+    <rect x="1310" y="138" width="254" height="16" fill="#475569"/>
+    <text x="1437" y="138" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">3.5&quot; ST7796S SPI 彩屏</text>
+    <text x="1437" y="152" text-anchor="middle" font-size="11" fill="#E2E8F0">480×320 · SPI3 · 40 MHz</text>
+    <g font-size="12" fill="#1E293B" text-anchor="start">
+      <text x="1324" y="186">SCK / MOSI / MISO</text>
+      <text x="1324" y="218">LCD_CS / RS(DC) / RST</text>
+      <text x="1324" y="256" fill="#DC2626">VCC + LED (中区第 5 列 3.3V)</text>
+      <text x="1324" y="284" fill="#0F172A">GND (蓝轨共地)</text>
+    </g>
+    <circle cx="1310" cy="182" r="4.5" fill="#475569"/>
+    <circle cx="1310" cy="204" r="4.5" fill="#475569"/>
+    <circle cx="1310" cy="226" r="4.5" fill="#475569"/>
+    <circle cx="1310" cy="248" r="4.5" fill="#475569"/>
+    <circle cx="1310" cy="270" r="4.5" fill="#475569"/>
+    <circle cx="1310" cy="292" r="4.5" fill="#475569"/>
+  </g>
+
+  <!-- GD60914F IR -->
+  <g id="ir-box">
+    <rect x="1310" y="330" width="254" height="118" rx="12" fill="#F0FDFA" stroke="#0F766E" stroke-width="2.2"/>
+    <rect x="1310" y="330" width="254" height="40" rx="12" fill="#0F766E"/>
+    <rect x="1310" y="356" width="254" height="14" fill="#0F766E"/>
+    <text x="1437" y="355" text-anchor="middle" font-size="14.5" font-weight="700" fill="#FFFFFF">GD60914F 红外测温 (I²C)</text>
+    <text x="1437" y="368" text-anchor="middle" font-size="10.5" fill="#CCFBF1">地址 0x18 · 20 kHz · 3.3V</text>
+    <g font-size="12.5" fill="#1E293B" text-anchor="start">
+      <text x="1324" y="394" fill="#0F766E">SDA → D21 · SCL → D22</text>
+      <text x="1324" y="420" fill="#DC2626">VCC (第 5 列 3.3V) · GND (蓝轨)</text>
+    </g>
+    <circle cx="1310" cy="362" r="5" fill="#0F766E"/>
+    <circle cx="1310" cy="390" r="5" fill="#0F766E"/>
+  </g>
+
+  <!-- Dual SG90 Gimbal -->
+  <g id="gimbal-box">
+    <rect x="1310" y="463" width="254" height="156" rx="12" fill="#FFF7ED" stroke="#EA580C" stroke-width="2.2"/>
+    <rect x="1310" y="463" width="254" height="42" rx="12" fill="#EA580C"/>
+    <rect x="1310" y="490" width="254" height="15" fill="#EA580C"/>
+    <text x="1437" y="489" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">双轴 SG90 云台 (50Hz PWM)</text>
+    <g font-size="12.5" fill="#1E293B" text-anchor="start">
+      <text x="1324" y="528" fill="#EA580C">Pan 信号 (橙/黄) → D13</text>
+      <text x="1324" y="554" fill="#D97706">Tilt 信号 (橙/黄) → D14</text>
+      <text x="1324" y="582" fill="#DC2626">红线 (VCC) → 下红轨 +5V</text>
+      <text x="1324" y="606" fill="#0F172A">棕线 (GND) → 下蓝轨共地</text>
+    </g>
+    <circle cx="1310" cy="488" r="5" fill="#EA580C"/>
+    <circle cx="1310" cy="524" r="5" fill="#D97706"/>
+  </g>
+
+  <!-- ESP32 <-> Peripherals wires -->
+  <g stroke-width="2.3" fill="none">
+    <line x1="1235" y1="182" x2="1305" y2="182" stroke="#475569"/>
+    <line x1="1235" y1="204" x2="1305" y2="204" stroke="#475569"/>
+    <line x1="1235" y1="226" x2="1305" y2="226" stroke="#475569"/>
+    <line x1="1235" y1="248" x2="1305" y2="248" stroke="#475569"/>
+    <line x1="1235" y1="270" x2="1305" y2="270" stroke="#475569"/>
+    <line x1="1235" y1="292" x2="1305" y2="292" stroke="#475569"/>
+    <line x1="1235" y1="362" x2="1305" y2="362" stroke="#0F766E"/>
+    <line x1="1235" y1="390" x2="1305" y2="390" stroke="#0F766E"/>
+    <line x1="1235" y1="488" x2="1305" y2="488" stroke="#EA580C"/>
+    <line x1="1235" y1="524" x2="1305" y2="524" stroke="#D97706"/>
+  </g>
+
+  <!-- ==================== 6. BOTTOM: 830 Breadboard Power & Safety ==================== -->
+  <g id="power-board">
+    <rect x="36" y="656" width="1528" height="292" rx="14" fill="#F8FAFC" stroke="#334155" stroke-width="2.5"/>
+    <rect x="36" y="656" width="1528" height="44" rx="14" fill="#334155"/>
+    <rect x="36" y="684" width="1528" height="16" fill="#334155"/>
+    <text x="800" y="684" text-anchor="middle" font-size="17" font-weight="700" fill="#FFFFFF">830 孔面包板配电分区与 4 条安全红线</text>
+
+    <!-- Upper Red Rail -->
+    <rect x="64" y="718" width="460" height="58" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>
+    <text x="80" y="741" font-size="13.5" font-weight="700" fill="#991B1B">1. 上排红轨（3.3V_BearPi 专用）</text>
+    <text x="80" y="762" font-size="12" fill="#1E293B">小熊派 V3.3 → OLED VCC + BH1750 VCC + DHT11 VCC</text>
+
+    <!-- Middle Col 5 -->
+    <rect x="550" y="718" width="480" height="58" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
+    <text x="566" y="741" font-size="13.5" font-weight="700" fill="#92400E">2. 中区第 5 列（3.3V_ESP32 专用）</text>
+    <text x="566" y="762" font-size="12" fill="#1E293B">ESP32 3V3 → 彩屏 VCC/LED + GD60914F VCC（严禁与上红轨并联）</text>
+
+    <!-- Lower Red Rail -->
+    <rect x="1056" y="718" width="480" height="58" rx="8" fill="#FEF2F2" stroke="#B91C1C" stroke-width="2.5"/>
+    <text x="1072" y="741" font-size="13.5" font-weight="700" fill="#7F1D1D">3. 下排红轨（HW-131 独立 +5V 舵机专用）</text>
+    <text x="1072" y="762" font-size="12" fill="#1E293B">HW-131 +5V → Pan/Tilt 红线（严禁接任一开发板 3V3 / VIN）</text>
+
+    <!-- Common GND Rail -->
+    <rect x="64" y="794" width="1472" height="52" rx="8" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="2.2"/>
+    <text x="80" y="817" font-size="13.5" font-weight="700" fill="#1E3A8A">4. 上下蓝轨连通（全系统公共地 GND）</text>
+    <text x="80" y="836" font-size="12" fill="#1E293B">小熊派 GND ↔ ESP32 GND ↔ HW-131 GND ↔ OLED / BH1750 / DHT11 / 彩屏 / GD60914F / 双 SG90 棕线 全部共地（蓝轨跨中段务必用短线连通）</text>
+
+    <!-- Critical Split-rail & JTAG warning bar -->
+    <rect x="64" y="862" width="1472" height="66" rx="8" fill="#FFF1F2" stroke="#E11D48" stroke-width="1.8"/>
+    <text x="80" y="886" font-size="13" font-weight="700" fill="#9F1239">实测踩坑提示（接线/调试必看）：</text>
+    <text x="80" y="906" font-size="12" fill="#881337">• 830 孔面包板电源轨左右两半（第 30 列附近）可能断开：HW-131 5V/GND 必须与舵机供电插在同半区，或用跳线跨过隔断连通。</text>
+    <text x="80" y="922" font-size="12" fill="#881337">• Hi3861 IO06 为 JTAG_MODE 启动采样脚：ESP32 UART2 初始化后必须调用 gpio_set_pull_mode(GPIO_NUM_26, GPIO_FLOATING)，防止小熊派复位误入 JTAG。</text>
+  </g>
+</svg>
