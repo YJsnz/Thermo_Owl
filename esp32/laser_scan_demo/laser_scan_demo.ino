@@ -1,12 +1,16 @@
 #include <Arduino.h>
 #include <ESP32Servo.h>
 #include <LovyanGFX.hpp>
+#include <Wire.h>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "bh1750.h"
 #include "demo_guard.h"
+#include "dht11.h"
+#include "env_hal_config.h"
 #include "gimbal_config.h"
 #include "gimbal_controller.h"
 #include "ground_scan.h"
@@ -80,10 +84,54 @@ static constexpr uint16_t COL_MUTED = 0xAD55;
 static OwlTft tft;
 static Servo pan_servo;
 static Servo tilt_servo;
+static int16_t ir_obj_deci_c = 0;
+static int16_t ir_amb_deci_c = 0;
+static bool ir_valid = false;
+static int32_t ir_offset_pan_cdeg = -100;  /* default -1.00 deg from ruler measurement */
+static int32_t ir_offset_tilt_cdeg = 30;   /* default +0.30 deg from ruler measurement */
+
+static const int OWL_IR_SDA_PIN = 33;
+static const int OWL_IR_SCL_PIN = 32;
+static const uint8_t OWL_IR_ADDR = 0x18;
+
+static bool irReadReg16LE(uint8_t reg, uint16_t *out) {
+  Wire.beginTransmission(OWL_IR_ADDR);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) {
+    return false;
+  }
+  size_t got = Wire.requestFrom((int)OWL_IR_ADDR, 2, (int)true);
+  if (got != 2 || Wire.available() < 2) {
+    return false;
+  }
+  uint8_t lo = (uint8_t)Wire.read();
+  uint8_t hi = (uint8_t)Wire.read();
+  *out = (uint16_t)lo | ((uint16_t)hi << 8);
+  return true;
+}
+
 static OwlGimbalController ctrl;
 static OwlGroundGeom geom;
 static OwlGroundScan scan;
 static OwlSquareDemo sq;
+
+typedef struct {
+  int32_t temp_centi_c;
+  int32_t rh_percent;
+  int32_t lux;
+  bool dht_valid;
+  bool bh_valid;
+  int last_dht_status;
+  uint32_t revision;
+} EnvHudState;
+
+static EnvHudState env_state = { 0, 0, 0, false, false, 0, 0 };
+static OwlDht11 dht_dev;
+static OwlBh1750 bh_dev;
+static char header_mode_label[12] = "READY";
+#ifdef ARDUINO_ARCH_ESP32
+static portMUX_TYPE env_mux = portMUX_INITIALIZER_UNLOCKED;
+#endif
 
 static bool tft_ready = false;
 static bool servos_attached = false;
@@ -193,13 +241,91 @@ static void drawCellUnlocked(uint8_t r, uint8_t c, uint16_t color) {
 
 static void drawCell(uint8_t r, uint8_t c, uint16_t color) {
 #ifdef ARDUINO_ARCH_ESP32
-  if (tftLock(pdMS_TO_TICKS(100))) {
+  if (tftLock(pdMS_TO_TICKS(5))) {
     drawCellUnlocked(r, c, color);
     tftUnlock();
   }
 #else
   drawCellUnlocked(r, c, color);
 #endif
+}
+
+static void drawEnvHeaderBarUnlocked() {
+  if (!tft_ready) return;
+  EnvHudState snap = {};
+#ifdef ARDUINO_ARCH_ESP32
+  portENTER_CRITICAL(&env_mux);
+  snap = env_state;
+  portEXIT_CRITICAL(&env_mux);
+#else
+  snap = env_state;
+#endif
+  tft.fillRect(0, 0, 480, 44, COL_BG);
+  tft.setTextSize(2);
+  tft.setTextColor(COL_TEXT, COL_BG);
+  tft.setCursor(18, 12);
+  tft.print("THERMO_OWL");
+  tft.setTextSize(1);
+  tft.setTextColor(COL_MUTED, COL_BG);
+  tft.setCursor(18, 30);
+  tft.printf("%s", header_mode_label);
+
+  /* Top right compact telemetry cards: Temp, RH, Lux */
+  const int card_y = 8;
+  const int card_h = 30;
+  const int card_w = 92;
+  const int gap = 6;
+  const int start_x = 174;
+
+  /* Temp card */
+  tft.fillRoundRect(start_x, card_y, card_w, card_h, 4, COL_PANEL);
+  tft.drawRoundRect(start_x, card_y, card_w, card_h, 4, COL_BORDER);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_MUTED, COL_PANEL);
+  tft.setCursor(start_x + 6, card_y + 4);
+  tft.print("T");
+  tft.setTextSize(2);
+  tft.setTextColor(snap.dht_valid ? 0xFFE0 : COL_MUTED, COL_PANEL);
+  tft.setCursor(start_x + 18, card_y + 8);
+  if (snap.dht_valid) {
+    tft.printf("%+.1fC", snap.temp_centi_c / 100.0f);
+  } else {
+    tft.print("--.-C");
+  }
+
+  /* RH card */
+  int rh_x = start_x + card_w + gap;
+  tft.fillRoundRect(rh_x, card_y, card_w, card_h, 4, COL_PANEL);
+  tft.drawRoundRect(rh_x, card_y, card_w, card_h, 4, COL_BORDER);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_MUTED, COL_PANEL);
+  tft.setCursor(rh_x + 6, card_y + 4);
+  tft.print("RH");
+  tft.setTextSize(2);
+  tft.setTextColor(snap.dht_valid ? 0x07FF : COL_MUTED, COL_PANEL);
+  tft.setCursor(rh_x + 24, card_y + 8);
+  if (snap.dht_valid) {
+    tft.printf("%ld%%", (long)snap.rh_percent);
+  } else {
+    tft.print("--%");
+  }
+
+  /* Lux card */
+  int lx_x = rh_x + card_w + gap;
+  tft.fillRoundRect(lx_x, card_y, card_w, card_h, 4, COL_PANEL);
+  tft.drawRoundRect(lx_x, card_y, card_w, card_h, 4, COL_BORDER);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_MUTED, COL_PANEL);
+  tft.setCursor(lx_x + 6, card_y + 4);
+  tft.print("LX");
+  tft.setTextSize(2);
+  tft.setTextColor(snap.bh_valid ? COL_DONE : COL_MUTED, COL_PANEL);
+  tft.setCursor(lx_x + 20, card_y + 8);
+  if (snap.bh_valid) {
+    tft.printf("%ldlx", (long)snap.lux);
+  } else {
+    tft.print("---lx");
+  }
 }
 
 static void drawProgressBarUnlocked() {
@@ -216,7 +342,7 @@ static void drawProgressBarUnlocked() {
 
 static void drawProgressBar() {
 #ifdef ARDUINO_ARCH_ESP32
-  if (tftLock(pdMS_TO_TICKS(100))) {
+  if (tftLock(pdMS_TO_TICKS(5))) {
     drawProgressBarUnlocked();
     tftUnlock();
   }
@@ -277,7 +403,7 @@ static void drawInfoPanelUnlocked(const OwlScanPoint *active_pt) {
 
 static void drawInfoPanel(const OwlScanPoint *active_pt) {
 #ifdef ARDUINO_ARCH_ESP32
-  if (tftLock(pdMS_TO_TICKS(100))) {
+  if (tftLock(pdMS_TO_TICKS(5))) {
     drawInfoPanelUnlocked(active_pt);
     tftUnlock();
   }
@@ -292,10 +418,9 @@ static void drawFullUI() {
   if (!tftLock(pdMS_TO_TICKS(100))) return;
 #endif
   tft.fillScreen(COL_BG);
-  tft.setTextSize(2);
-  tft.setTextColor(COL_TEXT, COL_BG);
-  tft.setCursor(GRID_X, 14);
-  tft.print("THERMO_OWL 1m x 1m LASER SCAN");
+  strncpy(header_mode_label, "GRID SCAN", sizeof(header_mode_label) - 1);
+  header_mode_label[sizeof(header_mode_label) - 1] = '\0';
+  drawEnvHeaderBarUnlocked();
 
   tft.drawRect(GRID_X - 1, GRID_Y - 1, GRID_W + 2, GRID_H + 2, COL_BORDER);
   for (uint8_t r = 0; r < geom.rows; ++r) {
@@ -332,10 +457,9 @@ static void sqMapXYWithBounds(int32_t x_mm, int32_t y_mm,
 static void drawSquareFullUISnap(int32_t x_half_mm, int32_t y_near_mm, int32_t y_far_mm) {
   if (!tft_ready) return;
   tft.fillScreen(COL_BG);
-  tft.setTextSize(2);
-  tft.setTextColor(COL_TEXT, COL_BG);
-  tft.setCursor(GRID_X, 14);
-  tft.print("THERMO_OWL SMOOTH SQUARE");
+  strncpy(header_mode_label, "SMOOTH SQ", sizeof(header_mode_label) - 1);
+  header_mode_label[sizeof(header_mode_label) - 1] = '\0';
+  drawEnvHeaderBarUnlocked();
 
   tft.fillRect(GRID_X, GRID_Y, GRID_W, GRID_H, COL_PANEL);
   tft.drawRect(GRID_X - 1, GRID_Y - 1, GRID_W + 2, GRID_H + 2, COL_BORDER);
@@ -762,6 +886,41 @@ static void handleCommand(char *line) {
     Serial.println("OK PONG");
     return;
   }
+  if (strcmp(argv[0], "IR") == 0 && argc == 1) {
+    int16_t obj_d = 0, amb_d = 0;
+    bool v = false;
+#ifdef ARDUINO_ARCH_ESP32
+    portENTER_CRITICAL(&env_mux);
+    obj_d = ir_obj_deci_c;
+    amb_d = ir_amb_deci_c;
+    v = ir_valid;
+    portEXIT_CRITICAL(&env_mux);
+#else
+    obj_d = ir_obj_deci_c;
+    amb_d = ir_amb_deci_c;
+    v = ir_valid;
+#endif
+    Serial.printf("OK IR t_obj=%.1f t_amb=%.1f valid=%u offset_pan=%+.2f offset_tilt=%+.2f\n",
+                  obj_d / 10.0f, amb_d / 10.0f, (unsigned)(v ? 1u : 0u),
+                  ir_offset_pan_cdeg / 100.0f, ir_offset_tilt_cdeg / 100.0f);
+    return;
+  }
+  if (strcmp(argv[0], "IROFFSET") == 0 && argc == 3) {
+    char *ep1 = nullptr;
+    char *ep2 = nullptr;
+    double dp = strtod(argv[1], &ep1);
+    double dt = strtod(argv[2], &ep2);
+    if (ep1 == argv[1] || *ep1 != '\0' || ep2 == argv[2] || *ep2 != '\0' ||
+        !isfinite(dp) || !isfinite(dt) || dp < -20.0 || dp > 20.0 || dt < -20.0 || dt > 20.0) {
+      Serial.println("ERR IROFFSET range [-20, 20]");
+      return;
+    }
+    ir_offset_pan_cdeg = (int32_t)llround(dp * 100.0);
+    ir_offset_tilt_cdeg = (int32_t)llround(dt * 100.0);
+    Serial.printf("OK IROFFSET pan=%+.2f tilt=%+.2f\n",
+                  ir_offset_pan_cdeg / 100.0f, ir_offset_tilt_cdeg / 100.0f);
+    return;
+  }
   if (strcmp(argv[0], "STATUS") == 0) {
     const char *mname = (demo_mode == OWL_DEMO_GRID_SCAN) ? "SCAN" :
                         (demo_mode == OWL_DEMO_SQUARE) ? "SQUARE" : "IDLE";
@@ -787,8 +946,8 @@ static void handleCommand(char *line) {
     cal.pan.min_cdeg = -7500; cal.pan.max_cdeg = 7000;
     cal.pan.center_us = 1350; cal.pan.min_us = 600; cal.pan.max_us = 2350;
     cal.pan.us_per_100deg = 1000; cal.pan.direction = pan_dir;
-    cal.tilt.min_cdeg = -13000; cal.tilt.max_cdeg = 3000;
-    cal.tilt.center_us = 800; cal.tilt.min_us = 500; cal.tilt.max_us = 2450;
+    cal.tilt.min_cdeg = -7000; cal.tilt.max_cdeg = 12500;
+    cal.tilt.center_us = 1750; cal.tilt.min_us = 500; cal.tilt.max_us = 2450;
     cal.tilt.us_per_100deg = 1000; cal.tilt.direction = tilt_dir;
     cal.max_speed_cdeg_s = 7000;
     cal.max_accel_cdeg_s2 = 14000;
@@ -1158,6 +1317,103 @@ static void handleCommand(char *line) {
   Serial.println("ERR UNKNOWN");
 }
 
+static void esp_dht_drive_low(void *ctx) {
+  (void)ctx;
+  pinMode(OWL_DHT11_PIN, OUTPUT);
+  digitalWrite(OWL_DHT11_PIN, LOW);
+}
+
+static void esp_dht_release(void *ctx) {
+  (void)ctx;
+  pinMode(OWL_DHT11_PIN, INPUT_PULLUP);
+}
+
+static int esp_dht_read_pin(void *ctx) {
+  (void)ctx;
+  return gpio_get_level((gpio_num_t)OWL_DHT11_PIN);
+}
+
+static uint32_t esp_dht_now_us(void *ctx) {
+  (void)ctx;
+  return (uint32_t)micros();
+}
+
+static void esp_dht_delay_ms(void *ctx, uint32_t ms) {
+  (void)ctx;
+#ifdef ARDUINO_ARCH_ESP32
+  delay(ms);
+#else
+  delay(ms);
+#endif
+}
+
+static int esp_bh_write(void *ctx, uint8_t addr, const uint8_t *data, size_t len) {
+  (void)ctx;
+  Wire.beginTransmission(addr);
+  size_t n = Wire.write(data, len);
+  if (n != len) return -1;
+  return (Wire.endTransmission(true) == 0) ? 0 : -1;
+}
+
+static int esp_bh_read(void *ctx, uint8_t addr, uint8_t *data, size_t len) {
+  (void)ctx;
+  size_t got = Wire.requestFrom((int)addr, (int)len, 1);
+  if (got != len) {
+    return -1;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    int v = Wire.read();
+    if (v < 0) return -1;
+    data[i] = (uint8_t)v;
+  }
+  return 0;
+}
+
+#ifdef ARDUINO_ARCH_ESP32
+static void envSensorTask(void *arg) {
+  (void)arg;
+  /* GD60914F I2C on hardware 3V3/GND: SDA=GPIO33 (black), SCL=GPIO32 (yellow), 20 kHz. */
+  pinMode(OWL_IR_SDA_PIN, INPUT_PULLUP);
+  pinMode(OWL_IR_SCL_PIN, INPUT_PULLUP);
+  Wire.begin(OWL_IR_SDA_PIN, OWL_IR_SCL_PIN);
+  Wire.setClock(20000u);
+  vTaskDelay(pdMS_TO_TICKS(500));
+  Serial.println("[ENV] GD60914F I2C task ready (addr=0x18, SDA=33, SCL=32, 20kHz)");
+
+  uint32_t cycle = 0u;
+  for (;;) {
+    uint16_t ack = 0u;
+    uint16_t raw = 0u;
+    bool ok = irReadReg16LE(0x1F, &ack);
+    if (ok && ack == 0x55AAu) {
+      vTaskDelay(pdMS_TO_TICKS(550));
+      if (irReadReg16LE(0x1C, &raw)) {
+        int16_t t_obj = (int16_t)raw;
+        portENTER_CRITICAL(&env_mux);
+        ir_obj_deci_c = t_obj;
+        ir_valid = true;
+        portEXIT_CRITICAL(&env_mux);
+      }
+    }
+
+    if ((cycle % 4u) == 0u) {
+      ack = 0u; raw = 0u;
+      if (irReadReg16LE(0x1E, &ack) && ack == 0x55AAu) {
+        vTaskDelay(pdMS_TO_TICKS(550));
+        if (irReadReg16LE(0x1C, &raw)) {
+          int16_t t_amb = (int16_t)raw;
+          portENTER_CRITICAL(&env_mux);
+          ir_amb_deci_c = t_amb;
+          portEXIT_CRITICAL(&env_mux);
+        }
+      }
+    }
+    cycle++;
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}
+#endif
+
 void setup() {
   Serial.begin(115200);
   pinMode(OWL_TFT_PIN_CS, OUTPUT);
@@ -1165,6 +1421,7 @@ void setup() {
   pinMode(OWL_LOCAL_STOP_PIN, INPUT_PULLUP);
 
   ESP32PWM::allocateTimer(0);
+  ESP32PWM::allocateTimer(1);
 
   OwlGimbalInit(&ctrl, millis());
   OwlGroundGeomDefault(&geom);
@@ -1184,6 +1441,7 @@ void setup() {
   tft_draw_mtx = xSemaphoreCreateMutex();
   if (tft_draw_mtx != nullptr) {
     ui_task_started = (xTaskCreatePinnedToCore(tftSquareTask, "tft_sq_ui", 4096, nullptr, 1, nullptr, 0) == pdPASS);
+    xTaskCreatePinnedToCore(envSensorTask, "env_hud", 4096, nullptr, 2, nullptr, 0);
   }
   if (!ui_task_started) {
     Serial.println("[Thermo_Owl] WARN tftSquareTask not started; falling back to sync UI draw");
@@ -1230,7 +1488,7 @@ void loop() {
   if (stopIfUnsafe()) return;
   uint32_t now = millis();
   if ((uint32_t)(now - last_loop_ms) >= 20u) {
-    last_loop_ms = now;
+    last_loop_ms = ((uint32_t)(now - last_loop_ms) > 100u) ? now : (last_loop_ms + 20u);
     if (demo_mode == OWL_DEMO_SQUARE) {
 #ifdef ARDUINO_ARCH_ESP32
       uint32_t tick_us = micros();
