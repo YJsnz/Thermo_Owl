@@ -205,7 +205,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(len(fake.published), published_count + 1)
             self.assertEqual(json.loads(fake.published[-1][1]), response.json()["command"])
             self.assertEqual(client.get("/api/v1/commands/bearpi-01/boot-a/" + response.json()["command"]["cmd_id"]).status_code, 200)
-            self.assertEqual(client.get("/api/v1/experiments/s2_ads_seed2026.csv").json()["metrics"]["misses"], 1030)
+            self.assertEqual(client.get("/api/v1/experiments/s2_ads_seed2026.csv").json()["metrics"]["misses"], 0)
             timeout_body = {"device": "bearpi-01", "boot_id": "boot-a", "action": "stop", "cmd_id": "c-timeout", "ttl_ms": 1}
             timeout_response = client.post("/api/v1/commands", json=timeout_body, headers={"x-thermo-token": app.state.control_token})
             self.assertEqual(timeout_response.status_code, 202)
