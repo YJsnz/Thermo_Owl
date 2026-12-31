@@ -386,11 +386,11 @@ static void test_common_event_sink(sched_policy_t policy)
         impl = sched_impl_from_public(s);
         ops->on_release(s, TASK_ID_SENSOR, 100u);
         CHECK(ops->pick_next(s, 100u) == (int)TASK_ID_SENSOR);
-        ops->on_slice_end(s, TASK_ID_SENSOR, 20u, 105u);
+        ops->on_slice_end(s, TASK_ID_SENSOR, 21u, 105u);
         CHECK(seq_count == 3u);
         CHECK(seq_expect(0u, 100u, TASK_ID_SENSOR, LOG_EVT_RELEASE, 0u, 200u, 20));
         CHECK(seq_expect(1u, 100u, TASK_ID_SENSOR, LOG_EVT_START, 0u, 200u, 20));
-        CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 20u, 200u, 0));
+        CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 21u, 200u, 0));
         CHECK(impl->jobs[0].state == JOB_STATE_OVERRUN);
         check_state(s, 105u, 1u, 0u, 1u, 1u, 0u, 1u, 1u, 2u, 50u, 0u);
         scheduler_destroy(s);
@@ -543,12 +543,12 @@ static void test_common_overwrite_overrun(sched_policy_t policy)
     /* C-07 OVERRUN path: sampling is also 1,0,1 -> acc 2 / samples 3 / avg 66. */
     ops->on_release(s, TASK_ID_SENSOR, 100u);
     CHECK(ops->pick_next(s, 100u) == (int)TASK_ID_SENSOR);
-    ops->on_slice_end(s, TASK_ID_SENSOR, 20u, 105u);
+    ops->on_slice_end(s, TASK_ID_SENSOR, 21u, 105u);
     ops->on_release(s, TASK_ID_SENSOR, 200u);
     CHECK(seq_count == 4u);
     CHECK(seq_expect(0u, 100u, TASK_ID_SENSOR, LOG_EVT_RELEASE, 0u, 200u, 20));
     CHECK(seq_expect(1u, 100u, TASK_ID_SENSOR, LOG_EVT_START, 0u, 200u, 20));
-    CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 20u, 200u, 0));
+    CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 21u, 200u, 0));
     CHECK(seq_expect(3u, 200u, TASK_ID_SENSOR, LOG_EVT_RELEASE, 0u, 300u, 20));
     CHECK(impl->jobs[0].state == JOB_STATE_READY);
     check_state(s, 200u, 2u, 0u, 1u, 1u, 0u, 1u, 2u, 3u, 66u, 1u);
@@ -699,11 +699,11 @@ static void test_common_overrun(sched_policy_t policy)
         impl = sched_impl_from_public(s);
         ops->on_release(s, TASK_ID_SENSOR, 100u);
         CHECK(ops->pick_next(s, 100u) == (int)TASK_ID_SENSOR);
-        ops->on_slice_end(s, TASK_ID_SENSOR, 20u, 105u);
+        ops->on_slice_end(s, TASK_ID_SENSOR, 21u, 105u);
         CHECK(seq_count == 3u);
         CHECK(seq_expect(0u, 100u, TASK_ID_SENSOR, LOG_EVT_RELEASE, 0u, 200u, 20));
         CHECK(seq_expect(1u, 100u, TASK_ID_SENSOR, LOG_EVT_START, 0u, 200u, 20));
-        CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 20u, 200u, 0));
+        CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 21u, 200u, 0));
         CHECK(impl->jobs[0].state == JOB_STATE_OVERRUN);
         CHECK(impl->heap_size == 0u && impl->last_running_task == -1);
         check_state(s, 105u, 1u, 0u, 1u, 1u, 0u, 1u, 1u, 2u, 50u, 0u);
@@ -1281,10 +1281,10 @@ static void test_common_ready_slice_boundary(sched_policy_t policy)
         ops = scheduler_get_ops(s);
         impl = sched_impl_from_public(s);
         ops->on_release(s, TASK_ID_SENSOR, 100u);
-        ops->on_slice_end(s, TASK_ID_SENSOR, 20u, 105u);
+        ops->on_slice_end(s, TASK_ID_SENSOR, 21u, 105u);
         CHECK(seq_count == 2u);
         CHECK(seq_expect(0u, 100u, TASK_ID_SENSOR, LOG_EVT_RELEASE, 0u, 200u, 20));
-        CHECK(seq_expect(1u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 20u, 200u, 0));
+        CHECK(seq_expect(1u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 21u, 200u, 0));
         CHECK(impl->jobs[0].state == JOB_STATE_OVERRUN);
         CHECK(impl->context_switches == 0u && impl->last_running_task == -1);
         check_state(s, 105u, 1u, 0u, 1u, 1u, 0u, 0u, 1u, 2u, 50u, 0u);
@@ -1626,7 +1626,7 @@ static void test_fifo_dedicated(void)
         ops->on_release(s, TASK_ID_SENSOR, 100u);
         CHECK(ops->pick_next(s, 100u) == (int)TASK_ID_SENSOR);
         ops->on_release(s, TASK_ID_ALGORITHM, 100u);
-        ops->on_slice_end(s, TASK_ID_SENSOR, 20u, 105u);
+        ops->on_slice_end(s, TASK_ID_SENSOR, 21u, 105u);
         CHECK(impl->jobs[0].state == JOB_STATE_OVERRUN);
         CHECK(impl->last_running_task == -1);
         CHECK(ops->pick_next(s, 105u) == (int)TASK_ID_ALGORITHM);
@@ -1634,7 +1634,7 @@ static void test_fifo_dedicated(void)
         CHECK(seq_expect(0u, 100u, TASK_ID_SENSOR, LOG_EVT_RELEASE, 0u, 200u, 20));
         CHECK(seq_expect(1u, 100u, TASK_ID_SENSOR, LOG_EVT_START, 0u, 200u, 20));
         CHECK(seq_expect(2u, 100u, TASK_ID_ALGORITHM, LOG_EVT_RELEASE, 0u, 200u, 15));
-        CHECK(seq_expect(3u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 20u, 200u, 0));
+        CHECK(seq_expect(3u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 21u, 200u, 0));
         CHECK(seq_expect(4u, 105u, TASK_ID_ALGORITHM, LOG_EVT_START, 0u, 200u, 15));
         check_state(s, 105u, 2u, 0u, 1u, 1u, 0u, 2u, 4u, 3u, 133u, 1u);
         CHECK(impl->last_running_task == (int)TASK_ID_ALGORITHM);
@@ -1919,11 +1919,11 @@ static void test_fp_dedicated(void)
         impl = sched_impl_from_public(s);
         ops->on_release(s, TASK_ID_SENSOR, 100u);
         CHECK(ops->pick_next(s, 100u) == (int)TASK_ID_SENSOR);
-        ops->on_slice_end(s, TASK_ID_SENSOR, 20u, 105u);
+        ops->on_slice_end(s, TASK_ID_SENSOR, 21u, 105u);
         CHECK(seq_count == 3u);
         CHECK(seq_expect(0u, 100u, TASK_ID_SENSOR, LOG_EVT_RELEASE, 0u, 200u, 20));
         CHECK(seq_expect(1u, 100u, TASK_ID_SENSOR, LOG_EVT_START, 0u, 200u, 20));
-        CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 20u, 200u, 0));
+        CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 21u, 200u, 0));
         CHECK(impl->jobs[0].state == JOB_STATE_OVERRUN);
         CHECK(impl->last_running_task == -1);
         check_state(s, 105u, 1u, 0u, 1u, 1u, 0u, 1u, 1u, 2u, 50u, 0u);
@@ -2280,11 +2280,11 @@ static void test_edf_dedicated(void)
         impl = sched_impl_from_public(s);
         ops->on_release(s, TASK_ID_SENSOR, 100u);
         CHECK(ops->pick_next(s, 100u) == (int)TASK_ID_SENSOR);
-        ops->on_slice_end(s, TASK_ID_SENSOR, 20u, 105u);
+        ops->on_slice_end(s, TASK_ID_SENSOR, 21u, 105u);
         CHECK(seq_count == 3u);
         CHECK(seq_expect(0u, 100u, TASK_ID_SENSOR, LOG_EVT_RELEASE, 0u, 200u, 20));
         CHECK(seq_expect(1u, 100u, TASK_ID_SENSOR, LOG_EVT_START, 0u, 200u, 20));
-        CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 20u, 200u, 0));
+        CHECK(seq_expect(2u, 105u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 21u, 200u, 0));
         CHECK(impl->jobs[0].state == JOB_STATE_OVERRUN);
         CHECK(impl->last_running_task == -1);
         check_state(s, 105u, 1u, 0u, 1u, 1u, 0u, 1u, 1u, 2u, 50u, 0u);
@@ -3472,11 +3472,11 @@ static void test_ads_q15_feedback_stats(void)
     CHECK(st.dropped_jobs == 1u && st.miss_rate_pm == 500u);
     CHECK(st.ready_q_len == 1u && st.avg_ready_q_x100 == 100u);
 
-    /* Feeding the rejected-release window back triggers overload by miss
-       rate, keeps U <= 1000 without compression, then clears the window. */
+    /* Feeding the rejected-release window back excludes self-suppressed LOW
+       drops from miss_rate, avoiding a positive-feedback suppression loop. */
     ops->on_feedback(s, &st);
     CHECK(impl->suppressed[2] == 1u);
-    CHECK(impl->ads_recover_count == 0u && impl->ads_in_recovery == 0u);
+    CHECK(impl->ads_recover_count == 1u && impl->ads_in_recovery == 0u);
     CHECK(scheduler_get_effective_param(s, TASK_ID_MONITOR, &eff) == OWL_OK);
     CHECK(eff.budget_ms == 10u && eff.period_ms == 1000u);
     CHECK(scheduler_collect_stats(s, 40u, &st) == OWL_OK);
@@ -3640,9 +3640,9 @@ static void test_ads_overrun_and_backlog(void)
     CHECK(ops->pick_next(s, 120u) == (int)TASK_ID_SENSOR);
     CHECK(seq_count == 3u);
     CHECK(seq_expect(2u, 120u, TASK_ID_SENSOR, LOG_EVT_START, 0u, 210u, 20));
-    ops->on_slice_end(s, TASK_ID_SENSOR, 20u, 130u);
+    ops->on_slice_end(s, TASK_ID_SENSOR, 21u, 130u);
     CHECK(seq_count == 4u);
-    CHECK(seq_expect(3u, 130u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 20u, 210u, 0));
+    CHECK(seq_expect(3u, 130u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 21u, 210u, 0));
     CHECK(impl->jobs[0].state == JOB_STATE_OVERRUN);
     CHECK(impl->heap_size == 0u);
     check_state(s, 130u, 2u, 0u, 2u, 1u, 1u, 1u, 2u, 3u, 66u, 0u);
@@ -3779,9 +3779,9 @@ static void test_ads_event_sequence_and_preempt(void)
     CHECK(impl->jobs[1].state == JOB_STATE_RUNNING);
     CHECK(impl->jobs[2].state == JOB_STATE_RUNNING);
 
-    ops->on_slice_end(s, TASK_ID_ALGORITHM, 15u, 260u);
+    ops->on_slice_end(s, TASK_ID_ALGORITHM, 16u, 260u);
     CHECK(seq_count == 4u);
-    CHECK(seq_expect(3u, 260u, TASK_ID_ALGORITHM, LOG_EVT_OVERRUN, 15u, 300u, 0));
+    CHECK(seq_expect(3u, 260u, TASK_ID_ALGORITHM, LOG_EVT_OVERRUN, 16u, 300u, 0));
     CHECK(impl->jobs[1].state == JOB_STATE_OVERRUN);
     CHECK(ops->pick_next(s, 270u) == (int)TASK_ID_MONITOR);
     ops->on_job_complete(s, TASK_ID_MONITOR, 280u);

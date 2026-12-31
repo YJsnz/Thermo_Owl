@@ -75,6 +75,7 @@ int sched_common_init(scheduler_t *s, const ads_task_param_t *tasks, int n,
     impl->window_miss_jobs = 0u;
     impl->window_overrun_jobs = 0u;
     impl->window_dropped_jobs = 0u;
+    impl->window_suppressed_jobs = 0u;
     impl->ready_q_len_acc = 0u;
     impl->ready_q_samples = 0u;
     impl->context_switches = 0u;
@@ -108,6 +109,7 @@ void sched_common_feedback(scheduler_t *s, const load_stats_t *stats)
     impl->window_miss_jobs = 0u;
     impl->window_overrun_jobs = 0u;
     impl->window_dropped_jobs = 0u;
+    impl->window_suppressed_jobs = 0u;
     impl->ready_q_len_acc = 0u;
     impl->ready_q_samples = 0u;
 }
@@ -214,6 +216,7 @@ void sched_common_on_release(scheduler_t *s, uint16_t task_id, uint32_t release_
         impl->jobs[index].state = JOB_STATE_DROPPED;
         impl->window_miss_jobs += 1u;
         impl->window_dropped_jobs += 1u;
+        impl->window_suppressed_jobs += 1u;
         sched_emit_event(impl, release_ms, task_id, LOG_EVT_RELEASE, 0u,
                          fresh.deadline_ms, fresh.budget_ms);
         if (had_prev_unfinished) {
@@ -346,7 +349,7 @@ void sched_common_on_slice_end(scheduler_t *s, uint16_t task_id,
     if (!job_in_heap(impl, (uint8_t)index)) return;
 
     new_exec = sat_add_u32(job->executed_ms, slice_ms);
-    if (new_exec >= job->budget_ms) {
+    if (new_exec > job->budget_ms) {
         if (!heap_remove_checked(impl, (uint8_t)index)) return;
         job->executed_ms = new_exec;
         job->state = JOB_STATE_OVERRUN;

@@ -144,14 +144,26 @@ static void ads_on_feedback(scheduler_t *s, const load_stats_t *stats)
 {
     sched_impl_t *impl = sched_impl_from_public(s);
     uint8_t i;
+    uint32_t suppressed_in_win;
+    uint32_t eff_miss_rate_pm;
     int overloaded;
     int low_load;
     if (impl == NULL || impl->initialized == 0u) return;
+    suppressed_in_win = impl->window_suppressed_jobs;
     sched_common_feedback(s, stats);
     if (stats == NULL) return;
 
+    eff_miss_rate_pm = stats->miss_rate_pm;
+    if (suppressed_in_win > 0u && stats->total_jobs > 0u) {
+        uint32_t real_miss = (stats->miss_jobs > suppressed_in_win)
+                                 ? (stats->miss_jobs - suppressed_in_win)
+                                 : 0u;
+        eff_miss_rate_pm = (uint32_t)(((uint64_t)real_miss * 1000u) /
+                                      stats->total_jobs);
+    }
+
     overloaded = (stats->utilization_pm > 1000u) ||
-                 (stats->miss_rate_pm > (uint32_t)impl->cfg.miss_th_pm) ||
+                 (eff_miss_rate_pm > (uint32_t)impl->cfg.miss_th_pm) ||
                  (stats->ready_q_len > (uint32_t)impl->cfg.queue_th);
     if (overloaded) {
         impl->ads_recover_count = 0u;
@@ -164,7 +176,7 @@ static void ads_on_feedback(scheduler_t *s, const load_stats_t *stats)
     }
 
     low_load = (stats->utilization_pm < (uint32_t)impl->cfg.recover_th_pm) &&
-               (stats->miss_rate_pm < (uint32_t)impl->cfg.recover_miss_th_pm);
+               (eff_miss_rate_pm < (uint32_t)impl->cfg.recover_miss_th_pm);
     if (!low_load) {
         impl->ads_recover_count = 0u;
         impl->ads_in_recovery = 0u;
