@@ -86,9 +86,63 @@ static Servo pan_servo;
 static Servo tilt_servo;
 static int16_t ir_obj_deci_c = 0;
 static int16_t ir_amb_deci_c = 0;
-static bool ir_valid = false;
+static bool ir_obj_valid = false;
+static bool ir_obj_err = false;
+static uint32_t ir_obj_seq = 0u;
+static uint32_t ir_obj_ts_ms = 0u;
+static bool ir_amb_valid = false;
+static uint32_t ir_amb_ts_ms = 0u;
+static constexpr uint32_t IR_OBJ_STALE_MS = 3000u;
+static constexpr uint32_t IR_AMB_STALE_MS = 12000u;
 static int32_t ir_offset_pan_cdeg = -100;  /* default -1.00 deg from ruler measurement */
 static int32_t ir_offset_tilt_cdeg = 30;   /* default +0.30 deg from ruler measurement */
+
+static void irRecordObjSample(int16_t deci_c, uint32_t now_ms) {
+#ifdef ARDUINO_ARCH_ESP32
+  portENTER_CRITICAL(&env_mux);
+#endif
+  ir_obj_deci_c = deci_c;
+  ir_obj_valid = true;
+  ir_obj_err = false;
+  ir_obj_seq++;
+  ir_obj_ts_ms = now_ms;
+#ifdef ARDUINO_ARCH_ESP32
+  portEXIT_CRITICAL(&env_mux);
+#endif
+}
+
+static void irRecordObjError() {
+#ifdef ARDUINO_ARCH_ESP32
+  portENTER_CRITICAL(&env_mux);
+#endif
+  ir_obj_valid = false;
+  ir_obj_err = true;
+#ifdef ARDUINO_ARCH_ESP32
+  portEXIT_CRITICAL(&env_mux);
+#endif
+}
+
+static void irRecordAmbSample(int16_t deci_c, uint32_t now_ms) {
+#ifdef ARDUINO_ARCH_ESP32
+  portENTER_CRITICAL(&env_mux);
+#endif
+  ir_amb_deci_c = deci_c;
+  ir_amb_valid = true;
+  ir_amb_ts_ms = now_ms;
+#ifdef ARDUINO_ARCH_ESP32
+  portEXIT_CRITICAL(&env_mux);
+#endif
+}
+
+static void irRecordAmbError() {
+#ifdef ARDUINO_ARCH_ESP32
+  portENTER_CRITICAL(&env_mux);
+#endif
+  ir_amb_valid = false;
+#ifdef ARDUINO_ARCH_ESP32
+  portEXIT_CRITICAL(&env_mux);
+#endif
+}
 
 static const int OWL_IR_SDA_PIN = 33;
 static const int OWL_IR_SCL_PIN = 32;
@@ -887,21 +941,45 @@ static void handleCommand(char *line) {
     return;
   }
   if (strcmp(argv[0], "IR") == 0 && argc == 1) {
-    int16_t obj_d = 0, amb_d = 0;
-    bool v = false;
+    int16_t obj_d = 0;
+    int16_t amb_d = 0;
+    bool ov = false;
+    bool oe = false;
+    uint32_t oseq = 0u;
+    uint32_t ots = 0u;
+    bool av = false;
+    uint32_t ats = 0u;
 #ifdef ARDUINO_ARCH_ESP32
     portENTER_CRITICAL(&env_mux);
-    obj_d = ir_obj_deci_c;
-    amb_d = ir_amb_deci_c;
-    v = ir_valid;
-    portEXIT_CRITICAL(&env_mux);
-#else
-    obj_d = ir_obj_deci_c;
-    amb_d = ir_amb_deci_c;
-    v = ir_valid;
 #endif
-    Serial.printf("OK IR t_obj=%.1f t_amb=%.1f valid=%u offset_pan=%+.2f offset_tilt=%+.2f\n",
-                  obj_d / 10.0f, amb_d / 10.0f, (unsigned)(v ? 1u : 0u),
+    obj_d = ir_obj_deci_c;
+    amb_d = ir_amb_deci_c;
+    ov = ir_obj_valid;
+    oe = ir_obj_err;
+    oseq = ir_obj_seq;
+    ots = ir_obj_ts_ms;
+    av = ir_amb_valid;
+    ats = ir_amb_ts_ms;
+#ifdef ARDUINO_ARCH_ESP32
+    portEXIT_CRITICAL(&env_mux);
+#endif
+    uint32_t age_ms = (oseq > 0u) ? (uint32_t)(now - ots) : 0u;
+    const char *status = "ok";
+    uint8_t valid_flag = 0u;
+    if (oe) {
+      status = "error";
+    } else if (oseq == 0u || !ov) {
+      status = "unmeasured";
+    } else if (age_ms > IR_OBJ_STALE_MS) {
+      status = "stale";
+    } else {
+      status = "ok";
+      valid_flag = 1u;
+    }
+    uint8_t amb_valid_flag = (av && (uint32_t)(now - ats) <= IR_AMB_STALE_MS) ? 1u : 0u;
+    Serial.printf("OK IR t_obj=%.1f t_amb=%.1f valid=%u amb_valid=%u seq=%lu age_ms=%lu status=%s offset_pan=%+.2f offset_tilt=%+.2f\n",
+                  obj_d / 10.0f, amb_d / 10.0f, (unsigned)valid_flag, (unsigned)amb_valid_flag,
+                  (unsigned long)oseq, (unsigned long)age_ms, status,
                   ir_offset_pan_cdeg / 100.0f, ir_offset_tilt_cdeg / 100.0f);
     return;
   }
@@ -1388,12 +1466,12 @@ static void envSensorTask(void *arg) {
     if (ok && ack == 0x55AAu) {
       vTaskDelay(pdMS_TO_TICKS(550));
       if (irReadReg16LE(0x1C, &raw)) {
-        int16_t t_obj = (int16_t)raw;
-        portENTER_CRITICAL(&env_mux);
-        ir_obj_deci_c = t_obj;
-        ir_valid = true;
-        portEXIT_CRITICAL(&env_mux);
+        irRecordObjSample((int16_t)raw, millis());
+      } else {
+        irRecordObjError();
       }
+    } else {
+      irRecordObjError();
     }
 
     if ((cycle % 4u) == 0u) {
@@ -1401,11 +1479,12 @@ static void envSensorTask(void *arg) {
       if (irReadReg16LE(0x1E, &ack) && ack == 0x55AAu) {
         vTaskDelay(pdMS_TO_TICKS(550));
         if (irReadReg16LE(0x1C, &raw)) {
-          int16_t t_amb = (int16_t)raw;
-          portENTER_CRITICAL(&env_mux);
-          ir_amb_deci_c = t_amb;
-          portEXIT_CRITICAL(&env_mux);
+          irRecordAmbSample((int16_t)raw, millis());
+        } else {
+          irRecordAmbError();
         }
+      } else {
+        irRecordAmbError();
       }
     }
     cycle++;

@@ -102,7 +102,10 @@ class IrOffsetReq(BaseModel):
 
 
 class ThermalScanStartReq(BaseModel):
-    homography: dict[str, Any]
+    homography: dict[str, Any] | None = None
+    cal_id: int | None = None
+    clearance_verified: bool = False
+    allow_unverified_preview: bool = False
     rows: int = Field(default=7, ge=2, le=10)
     cols: int = Field(default=7, ge=2, le=10)
     use_ir_offset: bool = True
@@ -202,6 +205,7 @@ def connect_gimbal(req: ConnectReq) -> dict[str, Any]:
 
 @router.post("/gimbal/disconnect")
 def disconnect_gimbal() -> dict[str, Any]:
+    thermal_runner.stop_scan()
     return bridge.disconnect()
 
 
@@ -223,6 +227,7 @@ def arm_gimbal() -> dict[str, Any]:
 
 @router.post("/gimbal/stop")
 def stop_gimbal() -> dict[str, Any]:
+    thermal_runner.stop_scan()
     return bridge.stop(reason="http_stop")
 
 
@@ -281,16 +286,47 @@ def read_ir() -> dict[str, Any]:
 def set_ir_offset(req: IrOffsetReq) -> dict[str, Any]:
     try:
         res = bridge.set_ir_offset(req.dpan_deg, req.dtilt_deg)
-        store.save_ir_offset(req.dpan_deg, req.dtilt_deg)
-        return res
     except Exception as exc:
         _raise_bridge_error(exc)
+    if not res.get("confirmed"):
+        raise HTTPException(
+            status_code=502,
+            detail=f"设备未确认 IROFFSET（{res.get('delivery')}）：{res.get('reply')}",
+        )
+    store.save_ir_offset(req.dpan_deg, req.dtilt_deg)
+    return res
+
+
+def _resolve_scan_homography(req: ThermalScanStartReq) -> tuple[dict[str, Any], int | None]:
+    _cal_state, stored_item = _check_apply_authorization(
+        True if req.cal_id is not None else req.clearance_verified,
+        req.cal_id,
+        req.allow_unverified_preview,
+    )
+    if stored_item is not None:
+        stored_hom = stored_item.get("homography")
+        if stored_hom is None:
+            raise HTTPException(status_code=422, detail=f"cal_id={req.cal_id} 未绑定单应矩阵，无法启动测温扫描。")
+        if req.homography is not None and not homographies_equal(req.homography, stored_hom):
+            raise HTTPException(status_code=422, detail="请求单应矩阵与 cal_id 已验收版本不一致，拒绝执行。")
+        target_hom = stored_hom
+        cal_id = int(stored_item["cal_id"])
+    else:
+        if req.homography is None:
+            raise HTTPException(status_code=422, detail="预览扫描必须提供 homography 参数。")
+        target_hom = req.homography
+        cal_id = None
+    errs = validate_homography_payload(target_hom)
+    if errs:
+        raise HTTPException(status_code=422, detail="；".join(errs[:5]))
+    return target_hom, cal_id
 
 
 @router.post("/thermal-scan/plan")
 def preview_thermal_scan_plan(req: ThermalScanStartReq) -> dict[str, Any]:
     from .mpc_planner import default_mpc_config, eval_homography_deg, plan_scan_trajectory
 
+    target_hom, _cal_id = _resolve_scan_homography(req)
     try:
         off_pan = float(bridge.state.get("ir_offset_pan_deg", -1.0)) if req.use_ir_offset else 0.0
         off_tilt = float(bridge.state.get("ir_offset_tilt_deg", 0.3)) if req.use_ir_offset else 0.0
@@ -298,7 +334,7 @@ def preview_thermal_scan_plan(req: ThermalScanStartReq) -> dict[str, Any]:
         if req.corners_only:
             specs = [("TL", 0.0, 1.0), ("TR", 1.0, 1.0), ("BR", 1.0, 0.0), ("BL", 0.0, 0.0), ("CTR", 0.5, 0.5)]
             for idx, (label, u, v) in enumerate(specs):
-                p, t = eval_homography_deg(req.homography, u, v)
+                p, t = eval_homography_deg(target_hom, u, v)
                 plan.append({
                     "point_id": idx + 1,
                     "label": label,
@@ -316,7 +352,7 @@ def preview_thermal_scan_plan(req: ThermalScanStartReq) -> dict[str, Any]:
                 c_range = range(cols) if (r % 2 == 0) else range(cols - 1, -1, -1)
                 for c in c_range:
                     u = c / max(1, cols - 1)
-                    p, t = eval_homography_deg(req.homography, u, v)
+                    p, t = eval_homography_deg(target_hom, u, v)
                     plan.append({
                         "point_id": idx + 1,
                         "row": r,
@@ -332,7 +368,7 @@ def preview_thermal_scan_plan(req: ThermalScanStartReq) -> dict[str, Any]:
             backlash_tilt_deg=req.backlash_tilt_deg,
         )
         res = plan_scan_trajectory(
-            homography=req.homography,
+            homography=target_hom,
             waypoints=plan,
             off_pan=off_pan,
             off_tilt=off_tilt,
@@ -349,9 +385,10 @@ def preview_thermal_scan_plan(req: ThermalScanStartReq) -> dict[str, Any]:
 
 @router.post("/thermal-scan/start")
 def start_thermal_scan(req: ThermalScanStartReq) -> dict[str, Any]:
+    target_hom, cal_id = _resolve_scan_homography(req)
     try:
         return thermal_runner.start_scan(
-            homography=req.homography,
+            homography=target_hom,
             rows=req.rows,
             cols=req.cols,
             use_ir_offset=req.use_ir_offset,
@@ -361,6 +398,7 @@ def start_thermal_scan(req: ThermalScanStartReq) -> dict[str, Any]:
             use_mpc=req.use_mpc,
             backlash_pan_deg=req.backlash_pan_deg,
             backlash_tilt_deg=req.backlash_tilt_deg,
+            cal_id=cal_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -1,4 +1,4 @@
-"""Thread-safe 6x6 / 5-point calibrated infrared thermal scan runner and IDW field builder."""
+"""Thread-safe calibrated infrared thermal scan runner and honest IDW field builder."""
 from __future__ import annotations
 
 import math
@@ -6,7 +6,14 @@ import threading
 import time
 from typing import Any
 
-from .mpc_planner import default_mpc_config, plan_scan_trajectory
+from .mpc_planner import (
+    PAN_MAX_DEG,
+    PAN_MIN_DEG,
+    TILT_MAX_DEG,
+    TILT_MIN_DEG,
+    default_mpc_config,
+    plan_scan_trajectory,
+)
 from .serial_bridge import DeviceCommandError, GimbalSerialBridge
 
 
@@ -31,15 +38,34 @@ def reconstruct_idw_grid(
     grid_w: int = 31,
     grid_h: int = 21,
     eps_u: float = 0.06,
-    support_r: float = 0.45,
+    support_r: float = 0.28,
+    min_neighbors: int = 3,
 ) -> dict[str, Any]:
-    """Regularized IDW over normalized [0,1]x[0,1] workspace. Uncovered cells remain None."""
+    """Regularized IDW over [0,1]x[0,1] workspace with honest coverage gating.
+
+    Cells matching a valid sample are classified as 'measured'.
+    Cells with >= min_neighbors valid samples inside support_r are 'interpolated'.
+    Cells with 1..(min_neighbors-1) neighbors remain None ('undersampled').
+    Cells with 0 neighbors remain None ('uncovered').
+    """
+    total_cells = grid_w * grid_h
     valid_pts = [p for p in points if p.get("valid") and p.get("t_obj_c") is not None]
     if not valid_pts:
         return {
             "width": grid_w,
             "height": grid_h,
             "grid": [[None for _ in range(grid_w)] for _ in range(grid_h)],
+            "support_count": [[0 for _ in range(grid_w)] for _ in range(grid_h)],
+            "cell_class": [["uncovered" for _ in range(grid_w)] for _ in range(grid_h)],
+            "min_neighbors": int(min_neighbors),
+            "support_r": float(support_r),
+            "coverage": {
+                "measured_cells": 0,
+                "interpolated_cells": 0,
+                "undersampled_cells": 0,
+                "uncovered_cells": total_cells,
+                "total_cells": total_cells,
+            },
             "t_min_c": None,
             "t_max_c": None,
             "t_amb_c": None,
@@ -55,38 +81,73 @@ def reconstruct_idw_grid(
 
     eps2 = eps_u * eps_u
     sr2 = support_r * support_r
+    min_n = max(1, int(min_neighbors))
     grid: list[list[float | None]] = []
+    support_count: list[list[int]] = []
+    cell_class: list[list[str]] = []
+    measured_cells = 0
+    interpolated_cells = 0
+    undersampled_cells = 0
+    uncovered_cells = 0
+
     for gy in range(grid_h):
         v = gy / max(1, grid_h - 1)
         row: list[float | None] = []
+        s_row: list[int] = []
+        c_row: list[str] = []
         for gx in range(grid_w):
             u = gx / max(1, grid_w - 1)
             w_sum = 0.0
             wt_sum = 0.0
+            neighbors = 0
             exact_val: float | None = None
             for p in valid_pts:
                 du = u - float(p["u"])
                 dv = v - float(p["v"])
                 d2 = du * du + dv * dv
-                if d2 < 1e-6:
+                if d2 < 1e-4:
                     exact_val = float(p["t_obj_c"])
-                    break
                 if d2 <= sr2:
+                    neighbors += 1
                     w = 1.0 / (d2 + eps2)
                     w_sum += w
                     wt_sum += w * float(p["t_obj_c"])
+            s_row.append(neighbors)
             if exact_val is not None:
                 row.append(round(exact_val, 2))
-            elif w_sum > 1e-9:
+                c_row.append("measured")
+                measured_cells += 1
+            elif neighbors >= min_n and w_sum > 1e-9:
                 row.append(round(wt_sum / w_sum, 2))
+                c_row.append("interpolated")
+                interpolated_cells += 1
+            elif neighbors > 0:
+                row.append(None)
+                c_row.append("undersampled")
+                undersampled_cells += 1
             else:
                 row.append(None)
+                c_row.append("uncovered")
+                uncovered_cells += 1
         grid.append(row)
+        support_count.append(s_row)
+        cell_class.append(c_row)
 
     return {
         "width": grid_w,
         "height": grid_h,
         "grid": grid,
+        "support_count": support_count,
+        "cell_class": cell_class,
+        "min_neighbors": min_n,
+        "support_r": float(support_r),
+        "coverage": {
+            "measured_cells": measured_cells,
+            "interpolated_cells": interpolated_cells,
+            "undersampled_cells": undersampled_cells,
+            "uncovered_cells": uncovered_cells,
+            "total_cells": total_cells,
+        },
         "t_min_c": round(t_min, 2),
         "t_max_c": round(t_max, 2),
         "t_amb_c": round(t_amb, 2) if t_amb is not None else None,
@@ -100,23 +161,33 @@ def reconstruct_idw_grid(
     }
 
 
+def _check_joint_limits(pan_deg: float, tilt_deg: float) -> bool:
+    return (PAN_MIN_DEG <= pan_deg <= PAN_MAX_DEG) and (TILT_MIN_DEG <= tilt_deg <= TILT_MAX_DEG)
+
+
 class ThermalScanRunner:
-    """Runs calibrated serpentine thermal scans on a background thread."""
+    """Runs calibrated serpentine thermal scans on a background thread with isolated job lifecycle."""
 
     def __init__(self, bridge: GimbalSerialBridge, store: Any = None) -> None:
         self._bridge = bridge
         self._store = store
         self._active_cal_id: int | None = None
         self._lock = threading.RLock()
-        self._cancel_evt = threading.Event()
+        self._job_seq = 0
+        self._active_job_id = 0
+        self._active_cancel_evt: threading.Event | None = None
+        self._stopping = False
         self._thread: threading.Thread | None = None
         self._state: dict[str, Any] = {
             "running": False,
+            "status": "idle",
             "mode": "IDLE",
+            "cal_id": None,
             "total": 0,
             "done": 0,
             "current_index": -1,
             "use_ir_offset": True,
+            "use_mpc": False,
             "offset_pan_deg": -1.0,
             "offset_tilt_deg": 0.3,
             "elapsed_s": 0.0,
@@ -137,10 +208,11 @@ class ThermalScanRunner:
         use_mpc: bool = False,
         backlash_pan_deg: float = 0.8,
         backlash_tilt_deg: float = 0.6,
+        cal_id: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
-            if self._state["running"]:
-                raise RuntimeError("红外扫描正在进行中，请先停止当前扫描。")
+            if self._state["running"] or self._stopping or (self._thread is not None and self._thread.is_alive()):
+                raise RuntimeError("上一轮红外扫描仍在运行、停止或落盘中，请稍候再启动。")
             if not self._bridge.state.get("connected"):
                 raise RuntimeError("请先连接云台串口。")
             if not self._bridge.state.get("armed"):
@@ -160,13 +232,18 @@ class ThermalScanRunner:
                 ]
                 for idx, (label, u, v) in enumerate(specs):
                     p, t = eval_homography_deg(homography, u, v)
+                    pp = round(p + off_pan, 2)
+                    pt_deg = round(t + off_tilt, 2)
+                    oob = not _check_joint_limits(pp, pt_deg)
                     plan.append({
                         "point_id": idx + 1,
                         "label": label,
                         "u": u,
                         "v": v,
-                        "pan_deg": round(p + off_pan, 2),
-                        "tilt_deg": round(t + off_tilt, 2),
+                        "pan_deg": pp,
+                        "tilt_deg": pt_deg,
+                        "oob": oob,
+                        "status": "out_of_limits" if oob else "pending",
                         "t_obj_c": None,
                         "t_amb_c": None,
                         "valid": False,
@@ -182,14 +259,19 @@ class ThermalScanRunner:
                     for c in c_range:
                         u = c / max(1, cols - 1)
                         p, t = eval_homography_deg(homography, u, v)
+                        pp = round(p + off_pan, 2)
+                        pt_deg = round(t + off_tilt, 2)
+                        oob = not _check_joint_limits(pp, pt_deg)
                         plan.append({
                             "point_id": idx + 1,
                             "row": r,
                             "col": c,
                             "u": round(u, 4),
                             "v": round(v, 4),
-                            "pan_deg": round(p + off_pan, 2),
-                            "tilt_deg": round(t + off_tilt, 2),
+                            "pan_deg": pp,
+                            "tilt_deg": pt_deg,
+                            "oob": oob,
+                            "status": "out_of_limits" if oob else "pending",
                             "t_obj_c": None,
                             "t_amb_c": None,
                             "valid": False,
@@ -219,10 +301,19 @@ class ThermalScanRunner:
                 segments = mpc_plan["segments"]
                 mpc_summary = mpc_plan["summary"]
 
-            self._cancel_evt.clear()
+            self._job_seq += 1
+            job_id = self._job_seq
+            cancel_evt = threading.Event()
+            self._active_job_id = job_id
+            self._active_cancel_evt = cancel_evt
+            self._active_cal_id = cal_id
+            self._stopping = False
+
             self._state = {
                 "running": True,
+                "status": "running",
                 "mode": mode,
+                "cal_id": cal_id,
                 "total": len(plan),
                 "done": 0,
                 "current_index": 0,
@@ -238,17 +329,24 @@ class ThermalScanRunner:
             }
             self._thread = threading.Thread(
                 target=self._run_loop,
-                args=(plan, max(100, settle_ms), max(100, ir_wait_ms), segments),
+                args=(job_id, cancel_evt, cal_id, plan, max(100, settle_ms), max(100, ir_wait_ms), segments),
                 daemon=True,
-                name="thermal-scan-worker",
+                name=f"thermal-scan-{job_id}",
             )
             self._thread.start()
             return self.get_state()
 
-    def stop_scan(self) -> None:
-        self._cancel_evt.set()
+    def stop_scan(self, wait_timeout_s: float = 0.0) -> None:
         with self._lock:
-            self._state["running"] = False
+            cancel_evt = self._active_cancel_evt
+            th = self._thread
+            if cancel_evt is not None:
+                cancel_evt.set()
+            if th is not None and th.is_alive():
+                self._stopping = True
+                self._state["status"] = "stopping"
+        if wait_timeout_s > 0.0 and th is not None and th.is_alive():
+            th.join(timeout=wait_timeout_s)
 
     def get_state(self) -> dict[str, Any]:
         with self._lock:
@@ -257,17 +355,26 @@ class ThermalScanRunner:
                 "points": [dict(p) for p in self._state["points"]],
             }
 
-    def _sleep_interruptible(self, ms: int) -> bool:
+    def _is_cancelled(self, job_id: int, cancel_evt: threading.Event) -> bool:
+        if cancel_evt.is_set() or not self._bridge.state.get("armed"):
+            return True
+        with self._lock:
+            return self._active_job_id != job_id
+
+    def _sleep_interruptible(self, ms: int, job_id: int, cancel_evt: threading.Event) -> bool:
         """Returns False if cancelled during wait."""
         deadline = time.monotonic() + ms / 1000.0
         while time.monotonic() < deadline:
-            if self._cancel_evt.is_set() or not self._bridge.state.get("armed"):
+            if self._is_cancelled(job_id, cancel_evt):
                 return False
             time.sleep(0.05)
-        return True
+        return not self._is_cancelled(job_id, cancel_evt)
 
     def _run_loop(
         self,
+        job_id: int,
+        cancel_evt: threading.Event,
+        cal_id: int | None,
         plan: list[dict[str, Any]],
         settle_ms: int,
         ir_wait_ms: int,
@@ -276,36 +383,46 @@ class ThermalScanRunner:
         t0 = time.monotonic()
         prev_pan = float(self._bridge.state.get("pan_deg", 0.0))
         prev_tilt = float(self._bridge.state.get("tilt_deg", 0.0))
+        last_ir_seq: int | None = None
         try:
             for i, pt in enumerate(plan):
-                if self._cancel_evt.is_set() or not self._bridge.state.get("armed"):
+                if self._is_cancelled(job_id, cancel_evt):
                     break
                 with self._lock:
+                    if self._active_job_id != job_id:
+                        break
                     self._state["current_index"] = i
                     self._state["elapsed_s"] = round(time.monotonic() - t0, 1)
+
+                if pt.get("oob"):
+                    with self._lock:
+                        if self._active_job_id == job_id:
+                            self._state["points"][i]["status"] = "out_of_limits"
+                            self._state["points"][i]["valid"] = False
+                            self._state["done"] = i + 1
+                            self._state["elapsed_s"] = round(time.monotonic() - t0, 1)
+                    continue
 
                 used_mpc_seg = False
                 if segments is not None and i < len(segments) and segments[i].get("steps"):
                     used_mpc_seg = True
                     steps = segments[i]["steps"]
                     for s in steps[:-1]:
-                        if self._cancel_evt.is_set() or not self._bridge.state.get("armed"):
+                        if self._is_cancelled(job_id, cancel_evt):
                             break
                         try:
                             self._bridge.aim(float(s["pan_deg"]), float(s["tilt_deg"]))
                         except DeviceCommandError as exc:
-                            if "BUSY" in str(exc) or "BUSY" in exc.reply:
-                                pass
-                            else:
+                            if "BUSY" not in str(exc) and "BUSY" not in exc.reply:
                                 raise
-                        if not self._sleep_interruptible(int(s.get("dt_ms", 40))):
+                        if not self._sleep_interruptible(int(s.get("dt_ms", 40)), job_id, cancel_evt):
                             break
-                    if self._cancel_evt.is_set() or not self._bridge.state.get("armed"):
+                    if self._is_cancelled(job_id, cancel_evt):
                         break
 
                 moved = False
                 for _attempt in range(15):
-                    if self._cancel_evt.is_set() or not self._bridge.state.get("armed"):
+                    if self._is_cancelled(job_id, cancel_evt):
                         break
                     try:
                         self._bridge.goto(pt["pan_deg"], pt["tilt_deg"])
@@ -313,11 +430,11 @@ class ThermalScanRunner:
                         break
                     except DeviceCommandError as exc:
                         if "BUSY" in str(exc) or "BUSY" in exc.reply:
-                            if not self._sleep_interruptible(200):
+                            if not self._sleep_interruptible(200, job_id, cancel_evt):
                                 break
                             continue
                         raise
-                if not moved:
+                if not moved or self._is_cancelled(job_id, cancel_evt):
                     break
 
                 if used_mpc_seg:
@@ -329,37 +446,80 @@ class ThermalScanRunner:
                 prev_pan = pt["pan_deg"]
                 prev_tilt = pt["tilt_deg"]
 
-                if not self._sleep_interruptible(wait_ms):
+                if not self._sleep_interruptible(wait_ms, job_id, cancel_evt):
                     break
 
                 ir = self._bridge.read_ir()
-                valid = bool(ir.get("ir_valid")) and ir.get("t_obj_c") is not None
+                if self._is_cancelled(job_id, cancel_evt):
+                    break
+
+                # If device reports a measurement sequence number identical to the previous sample,
+                # wait once for a fresh conversion before accepting or marking stale.
+                seq = ir.get("ir_seq")
+                if ir.get("confirmed", True) and ir.get("ir_valid") and seq is not None and seq == last_ir_seq:
+                    if not self._sleep_interruptible(600, job_id, cancel_evt):
+                        break
+                    ir = self._bridge.read_ir()
+                    if self._is_cancelled(job_id, cancel_evt):
+                        break
+                    seq = ir.get("ir_seq")
+
+                confirmed = bool(ir.get("confirmed", False))
+                valid = confirmed and bool(ir.get("ir_valid")) and ir.get("t_obj_c") is not None
+                if valid and seq is not None and seq == last_ir_seq:
+                    valid = False
+                    pt_status = "stale"
+                elif valid:
+                    pt_status = "ok"
+                    if seq is not None:
+                        last_ir_seq = int(seq)
+                else:
+                    pt_status = str(ir.get("ir_status") or ("unconfirmed" if not confirmed else "error"))
+
                 with self._lock:
-                    self._state["points"][i]["t_obj_c"] = ir.get("t_obj_c") if valid else None
-                    self._state["points"][i]["t_amb_c"] = ir.get("t_amb_c")
-                    self._state["points"][i]["valid"] = valid
+                    if self._active_job_id != job_id:
+                        break
+                    target_pt = self._state["points"][i]
+                    target_pt["t_obj_c"] = ir.get("t_obj_c") if valid else None
+                    target_pt["t_amb_c"] = ir.get("t_amb_c")
+                    target_pt["valid"] = valid
+                    target_pt["status"] = pt_status
+                    target_pt["ir_seq"] = seq
+                    target_pt["actual_pan_deg"] = ir.get("pan_deg")
+                    target_pt["actual_tilt_deg"] = ir.get("tilt_deg")
                     self._state["done"] = i + 1
                     self._state["elapsed_s"] = round(time.monotonic() - t0, 1)
                     self._state["field"] = reconstruct_idw_grid(self._state["points"])
 
-            if not self._cancel_evt.is_set() and self._bridge.state.get("armed"):
+            if not self._is_cancelled(job_id, cancel_evt):
                 try:
                     self._bridge.home()
                 except Exception:
                     pass
         except Exception as exc:
             with self._lock:
-                self._state["error"] = str(exc)
+                if self._active_job_id == job_id:
+                    self._state["error"] = str(exc)
         finally:
+            snapshot: dict[str, Any] | None = None
             with self._lock:
-                self._state["running"] = False
-                self._state["current_index"] = -1
-                self._state["elapsed_s"] = round(time.monotonic() - t0, 1)
-                snapshot = dict(self._state) if self._store is not None and self._state["done"] > 0 else None
+                if self._active_job_id == job_id and self._state["done"] > 0 and self._store is not None:
+                    snapshot = {
+                        **self._state,
+                        "points": [dict(p) for p in self._state["points"]],
+                    }
+            saved_id: int | None = None
             if snapshot is not None:
                 try:
-                    saved_id = self._store.save_thermal_scan(snapshot, cal_id=self._active_cal_id)
-                    with self._lock:
-                        self._state["scan_id"] = saved_id
+                    saved_id = self._store.save_thermal_scan(snapshot, cal_id=cal_id)
                 except Exception:
                     pass
+            with self._lock:
+                if self._active_job_id == job_id:
+                    if saved_id is not None:
+                        self._state["scan_id"] = saved_id
+                    self._state["running"] = False
+                    self._state["status"] = "cancelled" if cancel_evt.is_set() else ("error" if self._state["error"] else "completed")
+                    self._state["current_index"] = -1
+                    self._state["elapsed_s"] = round(time.monotonic() - t0, 1)
+                    self._stopping = False

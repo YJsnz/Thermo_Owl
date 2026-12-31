@@ -457,19 +457,17 @@ class GimbalSerialBridge:
                 self.state["sq_speed"] = int(m.group(1))
             return
         if line.startswith("OK IR "):
-            m_ir = re.search(
-                r"t_obj=([+-]?\d+(?:\.\d+)?)\s+t_amb=([+-]?\d+(?:\.\d+)?)\s+valid=(\d+)"
-                r"(?:\s+offset_pan=([+-]?\d+(?:\.\d+)?)\s+offset_tilt=([+-]?\d+(?:\.\d+)?))?",
-                line,
-            )
-            if m_ir:
-                valid = m_ir.group(3) == "1"
-                self.state["ir_valid"] = valid
-                self.state["t_obj_c"] = float(m_ir.group(1)) if valid else None
-                self.state["t_amb_c"] = float(m_ir.group(2)) if valid else None
-                if m_ir.group(4) is not None and m_ir.group(5) is not None:
-                    self.state["ir_offset_pan_deg"] = float(m_ir.group(4))
-                    self.state["ir_offset_tilt_deg"] = float(m_ir.group(5))
+            parsed = self._parse_ir_reply(line)
+            if parsed is not None:
+                self.state["ir_valid"] = parsed["ir_valid"]
+                self.state["t_obj_c"] = parsed["t_obj_c"]
+                self.state["t_amb_c"] = parsed["t_amb_c"]
+                self.state["ir_status"] = parsed["ir_status"]
+                self.state["ir_seq"] = parsed["ir_seq"]
+                if parsed["ir_offset_pan_deg"] is not None:
+                    self.state["ir_offset_pan_deg"] = parsed["ir_offset_pan_deg"]
+                if parsed["ir_offset_tilt_deg"] is not None:
+                    self.state["ir_offset_tilt_deg"] = parsed["ir_offset_tilt_deg"]
             return
         if line.startswith("OK IROFFSET "):
             m_off = re.search(r"pan=([+-]?\d+(?:\.\d+)?)\s+tilt=([+-]?\d+(?:\.\d+)?)", line)
@@ -857,14 +855,93 @@ class GimbalSerialBridge:
         self._raise_if_unconfirmed(cal_res, "CAL_DEFAULT VERIFIED")
         return self.arm(expected_epoch=tx_epoch)
 
+    @staticmethod
+    def _parse_ir_reply(line: str) -> dict[str, Any] | None:
+        m_obj = re.search(r"\bt_obj=([+-]?\d+(?:\.\d+)?)", line)
+        m_amb = re.search(r"\bt_amb=([+-]?\d+(?:\.\d+)?)", line)
+        m_val = re.search(r"\bvalid=(\d+)", line)
+        if not (m_obj and m_amb and m_val):
+            return None
+        m_amb_val = re.search(r"\bamb_valid=(\d+)", line)
+        m_seq = re.search(r"\bseq=(\d+)", line)
+        m_status = re.search(r"\bstatus=([a-zA-Z0-9_]+)", line)
+        m_opan = re.search(r"\boffset_pan=([+-]?\d+(?:\.\d+)?)", line)
+        m_otilt = re.search(r"\boffset_tilt=([+-]?\d+(?:\.\d+)?)", line)
+
+        status_str = m_status.group(1).lower() if m_status else ("ok" if m_val.group(1) == "1" else "error")
+        ir_valid = (m_val.group(1) == "1") and (status_str not in ("error", "stale", "unmeasured"))
+        amb_valid = (m_amb_val.group(1) == "1") if m_amb_val is not None else ir_valid
+        return {
+            "t_obj_c": float(m_obj.group(1)) if ir_valid else None,
+            "t_amb_c": float(m_amb.group(1)) if amb_valid else None,
+            "ir_valid": ir_valid,
+            "ir_status": "ok" if ir_valid else status_str,
+            "ir_seq": int(m_seq.group(1)) if m_seq is not None else None,
+            "ir_offset_pan_deg": float(m_opan.group(1)) if m_opan is not None else None,
+            "ir_offset_tilt_deg": float(m_otilt.group(1)) if m_otilt is not None else None,
+        }
+
     def read_ir(self) -> dict[str, Any]:
         with self._cmd_lock:
-            self._send_command_checked_locked("IR", ("OK IR",), timeout_s=0.8)
+            res = self._send_command_checked_locked("IR", ("OK IR",), timeout_s=0.8)
         with self._lock:
+            if not res.get("confirmed"):
+                status = str(res.get("delivery") or "error")
+                self.state["ir_valid"] = False
+                self.state["t_obj_c"] = None
+                self.state["t_amb_c"] = None
+                self.state["ir_status"] = status
+                self.state["ir_seq"] = None
+                return {
+                    "confirmed": False,
+                    "t_obj_c": None,
+                    "t_amb_c": None,
+                    "ir_valid": False,
+                    "ir_status": status,
+                    "ir_seq": None,
+                    "reply": res.get("reply", ""),
+                    "ir_offset_pan_deg": float(self.state.get("ir_offset_pan_deg", -1.0)),
+                    "ir_offset_tilt_deg": float(self.state.get("ir_offset_tilt_deg", 0.3)),
+                    "pan_deg": float(self.state.get("pan_deg", 0.0)),
+                    "tilt_deg": float(self.state.get("tilt_deg", 0.0)),
+                }
+            parsed = self._parse_ir_reply(res.get("reply", ""))
+            if parsed is None:
+                self.state["ir_valid"] = False
+                self.state["t_obj_c"] = None
+                self.state["t_amb_c"] = None
+                self.state["ir_status"] = "parse_error"
+                self.state["ir_seq"] = None
+                return {
+                    "confirmed": True,
+                    "t_obj_c": None,
+                    "t_amb_c": None,
+                    "ir_valid": False,
+                    "ir_status": "parse_error",
+                    "ir_seq": None,
+                    "reply": res.get("reply", ""),
+                    "ir_offset_pan_deg": float(self.state.get("ir_offset_pan_deg", -1.0)),
+                    "ir_offset_tilt_deg": float(self.state.get("ir_offset_tilt_deg", 0.3)),
+                    "pan_deg": float(self.state.get("pan_deg", 0.0)),
+                    "tilt_deg": float(self.state.get("tilt_deg", 0.0)),
+                }
+            self.state["ir_valid"] = parsed["ir_valid"]
+            self.state["t_obj_c"] = parsed["t_obj_c"]
+            self.state["t_amb_c"] = parsed["t_amb_c"]
+            self.state["ir_status"] = parsed["ir_status"]
+            self.state["ir_seq"] = parsed["ir_seq"]
+            if parsed["ir_offset_pan_deg"] is not None:
+                self.state["ir_offset_pan_deg"] = parsed["ir_offset_pan_deg"]
+            if parsed["ir_offset_tilt_deg"] is not None:
+                self.state["ir_offset_tilt_deg"] = parsed["ir_offset_tilt_deg"]
             return {
-                "t_obj_c": self.state.get("t_obj_c"),
-                "t_amb_c": self.state.get("t_amb_c"),
-                "ir_valid": bool(self.state.get("ir_valid", False)),
+                "confirmed": True,
+                "t_obj_c": parsed["t_obj_c"],
+                "t_amb_c": parsed["t_amb_c"],
+                "ir_valid": parsed["ir_valid"],
+                "ir_status": parsed["ir_status"],
+                "ir_seq": parsed["ir_seq"],
+                "reply": res.get("reply", ""),
                 "ir_offset_pan_deg": float(self.state.get("ir_offset_pan_deg", -1.0)),
                 "ir_offset_tilt_deg": float(self.state.get("ir_offset_tilt_deg", 0.3)),
                 "pan_deg": float(self.state.get("pan_deg", 0.0)),
@@ -877,11 +954,16 @@ class GimbalSerialBridge:
         if not (-20.0 <= dp <= 20.0 and -20.0 <= dt <= 20.0):
             raise ValueError("红外偏角补偿须在 [-20, 20] 度内")
         with self._cmd_lock:
-            return self._send_command_checked_locked(
+            res = self._send_command_checked_locked(
                 f"IROFFSET {dp:.2f} {dt:.2f}",
                 ("OK IROFFSET",),
                 timeout_s=0.8,
             )
+        if res.get("confirmed"):
+            with self._lock:
+                self.state["ir_offset_pan_deg"] = dp
+                self.state["ir_offset_tilt_deg"] = dt
+        return res
 
     def aim(self, pan_deg: float, tilt_deg: float) -> dict[str, Any]:
         """Low-latency interruptible aim; never auto-arms after STOP."""

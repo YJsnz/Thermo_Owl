@@ -1000,7 +1000,10 @@
       const mpcTxt = ts.use_mpc
         ? ` · MPC${ts.mpc_summary && ts.mpc_summary.total_mpc_steps ? "(" + ts.mpc_summary.total_mpc_steps + "步)" : ""}`
         : "";
-      $("thermalStats").textContent = `${st} ${ts.done}/${ts.total} · 耗时 ${ts.elapsed_s}s${off}${mpcTxt}${hs}${amb}${err}`;
+      const cov = f.coverage
+        ? ` · 实测${f.coverage.measured_cells}/插值${f.coverage.interpolated_cells}/欠采${f.coverage.undersampled_cells}`
+        : "";
+      $("thermalStats").textContent = `${st} ${ts.done}/${ts.total} · 耗时 ${ts.elapsed_s}s${off}${mpcTxt}${cov}${hs}${amb}${err}`;
     }
 
     const gw = f.width;
@@ -1141,6 +1144,9 @@
         method: "POST",
         body: JSON.stringify({
           homography: state.homography,
+          cal_id: state.activeCalId || null,
+          clearance_verified: $("clearanceChk") ? $("clearanceChk").checked : false,
+          allow_unverified_preview: !state.activeCalId,
           rows: 7,
           cols: 7,
           use_ir_offset: $("chkIrOffset") ? $("chkIrOffset").checked : true,
