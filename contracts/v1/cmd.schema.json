@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Thermo_Owl 控制命令 cmd v1",
+  "description": "服务端下发给目标设备的一条控制命令。命令使用命令信封，不带 t_mono_ms；boot_id 是目标启动会话，seq 是服务端命令序号。ttl_ms 是命令有效期；start 专用字段在 stop 中一律忽略，不作为停止条件。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "device",
+    "boot_id",
+    "seq",
+    "kind",
+    "cmd_id",
+    "ttl_ms",
+    "action"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ts/v1/cmd",
+      "description": "消息契约标识和版本。"
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "目标设备编号，必须与 MQTT 主题中的 {device} 相同。"
+    },
+    "boot_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "目标设备的启动会话；命令只对同一 boot_id 的设备会话有效。"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "description": "服务端向该目标启动会话发送命令时使用的无符号 32 位命令序号。"
+    },
+    "kind": {
+      "const": "scan",
+      "description": "当前命令族为扫描控制。"
+    },
+    "cmd_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9]",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      },
+      "description": "命令标识；同一条命令重发时保持不变，用于去重和回执关联。"
+    },
+    "ttl_ms": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600000,
+      "description": "这条命令的有效期，单位 ms；不是扫描时长上限。"
+    },
+    "action": {
+      "enum": [
+        "start",
+        "stop"
+      ],
+      "description": "命令动作：start 启动扫描，stop 请求停止当前扫描。"
+    },
+    "cal_id": {
+      "description": "start 时要求 1..4294967295 的标定版本编号；stop 中若携带则忽略其值和类型，不参与停止判断。"
+    },
+    "roi_id": {
+      "description": "start 时要求 1..64 个标识符字符的区域标识；stop 中若携带则忽略其值和类型，不参与停止判断。"
+    },
+    "limit_ms": {
+      "description": "start 时要求 1..3600000 的扫描时间上限；stop 中若携带则忽略其值和类型，不参与停止判断。"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "start"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "cal_id",
+          "roi_id",
+          "limit_ms"
+        ],
+        "properties": {
+          "cal_id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "roi_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9]",
+            "not": {
+              "pattern": "[^A-Za-z0-9_.-]"
+            }
+          },
+          "limit_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600000
+          }
+        }
+      }
+    }
+  ]
+}

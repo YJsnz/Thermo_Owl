@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import collections
+import copy
+import json
 import math
 from pathlib import Path
 import threading
@@ -79,6 +81,21 @@ def _valid_control_points() -> list[dict]:
         {"label": "TR", "x_mm": 500, "y_mm": 1500, "pan_deg": 18.4, "tilt_deg": 9.5},
         {"label": "TL", "x_mm": -500, "y_mm": 1500, "pan_deg": -18.4, "tilt_deg": 9.5},
     ]
+
+
+def test_validator_rejects_cal_id_outside_uint32() -> None:
+    package = json.loads(
+        (Path(__file__).resolve().parents[2] / "contracts" / "v1" / "examples" / "calibration_bench_v1.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert validate_calibration_package(package) == []
+
+    for value in (0, 4294967296):
+        bad = copy.deepcopy(package)
+        bad["cal_id"] = value
+        errors = validate_calibration_package(bad)
+        assert any("cal_id" in error for error in errors), (value, errors)
 
 
 def test_homography_4_plus_1_eliminates_bulge_and_roll() -> None:

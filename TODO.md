@@ -37,6 +37,7 @@
 - [ ] 按线程职责表实现九个任务入口、队列、只读快照、总线互斥和跟踪缓冲。未启用的设备任务等待事件。
 - [ ] 实现任务释放、同级截止时间排序、分片许可、预算计量与每秒负载反馈。
 - [ ] 接入 BH1750、双侧 CUSUM 和温度估计。先登记预测再用新样本评估，保留原始值。
+  - 已完成平台无关纯 C BH1750 驱动 [firmware/drivers/bh1750.{h,c}](firmware/drivers/README.md)、[主机测试](tests/host/bh1750_test.c) 与 ESP32 彩屏实测（见[实测记录](traces/esp32-bh1750/README.md)）；待小熊派 Hi3861 I²C1 迁移与线程联调。
   - [x] 完成[双侧 CUSUM 主机回放](firmware/signal/README.md)，覆盖极端配置、数值故障和重新预热。
   - [x] [Sample → CUSUM → 卡尔曼主机联调](tests/host/air_handoff_test.c)覆盖整槽超时与迟到去重、跨启动、重复缺测、三次断线、恢复与真实零值。传感器、线程及真实连续采集待联调。
   - [x] [二维温度卡尔曼及预测评估](firmware/signal/README.md)主机软件验收通过；真实采样、预测精度和板端栈内存待验收。
@@ -48,7 +49,7 @@
 
 - [x] [V2.9 局部试印预检](tests/host/README.md)核对双屏量规、主板试片和四只压片的 STL 外接尺寸与边计数。实物试装待记录。
 
-- [x] [小熊派面板主机联调](firmware/app/panel_demo/README.md)覆盖双键分发、模拟采样、滤波、OLED 差异刷新和断线恢复。真实 SDK 构建及上板待验收。
+- [x] [小熊派面板主机联调](firmware/app/panel_demo/README.md)覆盖双键分发、DHT11 与 BH1750 模拟总线、独立采样时钟、滤波、OLED 差异刷新和断线恢复。真实 SDK 构建及上板待验收。
 - [x] [InputTask 主机模拟](firmware/app/tasks/README.md)覆盖单键、双键、页面、时间窗、启停请求和 F2 长按期间扫描与标定状态变化。独立停止通知、双屏及运动响应待上板。
   - [x] [按键分流主机回放](tests/host/input_dispatch_test.c)验证显示阻塞时优先重试 STOP、保留原代次、确认过期后恢复显示、拒绝过期启动和双屏首页请求。实际线程通知和停机时延待测。
 
@@ -69,6 +70,7 @@
 ## 05 · P1 标定与热场
 
 - [ ] 在 contracts/v1 定义标定包。分别验证照片平面映射和云台几何，记录原点、光心高度、限位、独立验证点与 cal_id。
+  - 标定包 schema、样例、服务端 validator 与契约校验已具备；`cal_id` 限制为 uint32 范围。照片平面映射、云台几何、独立验证点精度和实物机械间隙仍待实测。
 - [ ] 根据测量足迹和可达范围生成粗扫路径，在剩余时间内安排复测。
 - [ ] 实现 Point、Frame、有效掩码、质量加权插值、等温线与结露风险。空气温度和表面温度分开存储。
   - [x] ESP32 显示端完成 Marching Squares、固定色标和缺测遮罩的[主机验证](tests/host/tft_isotherms_test.c)。
@@ -78,7 +80,7 @@
 ## 06 · P1 局域网联调
 
 - [ ] 补齐 env、point、os、cmd、ack 契约及样例。配置设备级主题权限，禁用匿名控制和保留启动命令。
-  - env 环境消息契约、样例与校验已合入 main（[PR #12](https://github.com/YJsnz/Thermo_Owl/pull/12)）；point、os、cmd、ack、代理权限与启动命令保留待补。
+  - env 环境消息契约、样例与校验已合入 main（[PR #12](https://github.com/YJsnz/Thermo_Owl/pull/12)）；本次契约模块补齐 point、os、cmd、ack 的 schema、样例与校验，并按复审补充 STOP 幂等成功回执、坐标边界和共享语义校验；代理权限、启动命令保留和真实 MQTT 集成仍待完成。
 - [ ] 实现会话及有效期校验、命令去重、停止通知、回执、离线缓存与断线退避。
 - [ ] 建立 SQLite 迁移、单写队列、批事务和唯一键，保留复测次数和历次标定版本。
 - [ ] 实现 FastAPI 查询、WebSocket 推送、REST 游标回补和 Vue 环境、地图、诊断页面，接通照片标定与区域选择。

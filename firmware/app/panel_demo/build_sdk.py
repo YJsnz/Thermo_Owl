@@ -11,7 +11,7 @@ FW = HERE.parents[2]
 PRODUCT = "BearPi-HM_Nano"
 
 
-def build(sdk, hal=None):
+def build(sdk, hal=None, light_hal=None):
     sdk = sdk.resolve(strict=True)
     sample = sdk / "applications" / "BearPi" / PRODUCT / "sample"
     config = sample / "BUILD.gn"
@@ -34,11 +34,20 @@ def build(sdk, hal=None):
     "firmware/app/panel_demo/panel_dht11.c",
     "firmware/drivers/dht11.c",
     "firmware/board/panel_hal.c",""")
+        if light_hal is not None:
+            gn = gn.replace('"OWL_PANEL_DHT11" ]', '"OWL_PANEL_DHT11", "OWL_PANEL_LIGHT" ]')
+            gn = gn.replace("  sources = [", """  sources = [
+    "firmware/app/panel_demo/panel_light.c",
+    "firmware/drivers/bh1750.c",
+    "firmware/board/light_hal.c",""")
         (stage / "BUILD.gn").write_text(gn, encoding="utf-8")
         sources = re.findall(r'"([a-z0-9_/]+\.c)"', gn)
         for name in sources:
             dest = stage / name
             dest.parent.mkdir(parents=True, exist_ok=True)
+            if name == "firmware/board/light_hal.c":
+                shutil.copyfile(light_hal, dest)
+                continue
             if name == "firmware/board/panel_hal.c":
                 shutil.copyfile(hal, dest)
                 continue
@@ -73,5 +82,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("sdk", type=Path)
     parser.add_argument("--dht11-hal", type=Path, help="board implementation of OwlPanelDht11Platform")
+    parser.add_argument("--bh1750-hal", type=Path, help="board implementation of OwlPanelLightPlatform")
     args = parser.parse_args()
-    build(args.sdk, args.dht11_hal)
+    if args.bh1750_hal and not args.dht11_hal:
+        parser.error("--bh1750-hal requires sensor mode (--dht11-hal)")
+    build(args.sdk, args.dht11_hal, args.bh1750_hal)

@@ -10,6 +10,7 @@ PAN_MIN_DEG = -75.0
 PAN_MAX_DEG = 70.0
 TILT_MIN_DEG = -130.0
 TILT_MAX_DEG = 30.0
+UINT32_MAX = 2**32 - 1
 
 _TOP_KEYS = {
     "schema_version",
@@ -137,8 +138,8 @@ def validate_calibration_package(pkg: Any) -> list[str]:
 
     if pkg.get("schema_version") != "1.0":
         errors.append("schema_version: 必须为 '1.0'")
-    if not _is_int(pkg.get("cal_id")) or pkg["cal_id"] < 1:
-        errors.append("cal_id: 必须为 >= 1 的整数")
+    if not _is_int(pkg.get("cal_id")) or not (1 <= pkg["cal_id"] <= UINT32_MAX):
+        errors.append("cal_id: 必须为 1..4294967295 的整数")
     dev_id = pkg.get("device_id")
     if not isinstance(dev_id, str) or not (1 <= len(dev_id) <= 64):
         errors.append("device_id: 必须为长度 1..64 的字符串")

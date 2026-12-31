@@ -17,7 +17,7 @@ typedef struct {
 
 typedef struct {
     OwlBand channel[3][OWL_COLUMNS];
-    unsigned head, samples;
+    unsigned head, samples, light_head, light_samples;
 } OwlPlot;
 
 typedef struct {
@@ -25,7 +25,7 @@ typedef struct {
     OwlAirHandoff handoff;
     OwlKalmanTemp filter;
     bool simulated, valid[3], dirty;
-    OwlSignalResult air;
+    OwlSignalResult air, light;
     int values[3];
     OwlOledRequest view;
     OwlInputAction notice;
@@ -37,6 +37,7 @@ bool OwlPanelInit(OwlPanel *p);
 bool OwlPanelInitSensor(OwlPanel *p, uint32_t boot);
 bool OwlPanelFeed(OwlPanel *p, OwlSample temp, OwlSample rh, uint32_t now);
 bool OwlPanelMissing(OwlPanel *p, uint32_t slot, uint32_t now);
+void OwlPanelRecordLight(OwlPanel *p, OwlSignalResult result, uint32_t skipped);
 bool OwlPanelNeedsRefresh(OwlPanel *p, uint32_t now);
 void OwlPanelSample(OwlPanel *p, uint32_t now);
 void OwlPanelEvent(OwlPanel *p, OwlInputEvent event);

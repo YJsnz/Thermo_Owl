@@ -7,6 +7,21 @@ static const char *const window_name[] = {"5M", "30M", "2H", "24H"};
 static const int floor_value[] = {2000, 30, 0};
 static const int span[] = {1000, 60, 1000};
 
+static void AddBand(OwlPanel *p, OwlPlot *plot, unsigned k, unsigned col, bool first)
+{
+    OwlBand *b = &plot->channel[k][col];
+    if (first) *b = (OwlBand){0};
+    if (!p->valid[k]) {
+        b->gap = true;
+        return;
+    }
+    int v = (p->values[k] - floor_value[k]) * 30 / span[k] + 1;
+    if (v < 1) v = 1;
+    if (v > 31) v = 31;
+    if (!b->low || b->low > v) b->low = (uint8_t)v;
+    if (b->high < v) b->high = (uint8_t)v;
+}
+
 static void Record(OwlPanel *p)
 {
     for (unsigned w = 0; w < 4; ++w) {
@@ -16,21 +31,38 @@ static void Record(OwlPanel *p)
             plot->head = (plot->head + 1) % OWL_COLUMNS;
             plot->samples = 0;
         }
-        for (unsigned k = 0; k < 3; ++k) {
-            OwlBand *b = &plot->channel[k][plot->head];
-            if (!plot->samples) *b = (OwlBand){0};
-            if (!p->valid[k]) {
-                b->gap = true;
-                continue;
-            }
-            int v = (p->values[k] - floor_value[k]) * 30 / span[k] + 1;
-            if (v < 1) v = 1;
-            if (v > 31) v = 31;
-            if (!b->low || b->low > v) b->low = (uint8_t)v;
-            if (b->high < v) b->high = (uint8_t)v;
-        }
+        for (unsigned k = 0; k < (p->simulated ? 3u : 2u); ++k)
+            AddBand(p, plot, k, plot->head, !plot->samples);
         ++plot->samples;
     }
+}
+
+/* Light has its own 1 s slots. Advance over missed slots in at most 100
+ * column clears per window, regardless of the length of the pause. */
+void OwlPanelRecordLight(OwlPanel *p, OwlSignalResult result, uint32_t skipped)
+{
+    if (!p || p->simulated) return;
+    p->light = result;
+    p->valid[OWL_LUX_PAGE] = result.accepted && OwlSampleUsable(&result.sample) &&
+        result.sample.kind == OWL_LIGHT && result.sample.unit == OWL_LUX &&
+        result.sample.boot_id == p->handoff.detector.boot_id &&
+        result.sample.value >= 0 && result.sample.value <= 65535;
+    if (p->valid[OWL_LUX_PAGE]) p->values[OWL_LUX_PAGE] = result.sample.value;
+    for (unsigned w = 0; w < 4; ++w) {
+        OwlPlot *plot = &p->plots[w];
+        unsigned per = window_sec[w] / OWL_COLUMNS;
+        uint64_t total = (uint64_t)plot->light_samples + skipped;
+        uint32_t advance = (uint32_t)(total / per);
+        if (skipped && plot->light_samples < per)
+            plot->channel[OWL_LUX_PAGE][plot->light_head].gap = true;
+        for (unsigned i = 1; i <= advance && i <= OWL_COLUMNS; ++i)
+            plot->channel[OWL_LUX_PAGE][(plot->light_head+i)%OWL_COLUMNS] = (OwlBand){.gap=true};
+        plot->light_head = (plot->light_head + advance) % OWL_COLUMNS;
+        plot->light_samples = (unsigned)(total % per);
+        AddBand(p, plot, OWL_LUX_PAGE, plot->light_head, !plot->light_samples);
+        ++plot->light_samples;
+    }
+    if (p->view.page == OWL_LUX_PAGE) p->dirty = true;
 }
 
 static void Generate(OwlPanel *p, uint32_t slot)
@@ -212,9 +244,9 @@ void OwlPanelRender(const OwlPanel *p, uint32_t now, uint8_t *f)
     } else {
         snprintf(value, sizeof value, "%d %s", p->values[k], k == OWL_RH_PAGE ? "%" : "LX");
     }
-    Label(f, 0, 1, p->simulated ? "SIM" : "DHT");
+    Label(f, 0, 1, p->simulated ? "SIM" : (k == OWL_LUX_PAGE ? "LUX" : "DHT"));
     Label(f, 25, 1, pages[k]);
-    Label(f, 62, 1, value);
+    Label(f, k == OWL_LUX_PAGE ? 58 : 62, 1, value);
     Label(f, 108, 1, window_name[w]);
     for (unsigned x = 0; x < 128; ++x) Dot(f, x, 10);
     Label(f, 0, 14, upper[k]);
@@ -222,9 +254,10 @@ void OwlPanelRender(const OwlPanel *p, uint32_t now, uint8_t *f)
     for (unsigned y = 15; y <= 49; ++y) Dot(f, 25, y);
     for (unsigned x = 25; x <= 126; ++x) Dot(f, x, 49);
     const OwlPlot *plot = &p->plots[w];
+    unsigned head = k == OWL_LUX_PAGE && !p->simulated ? plot->light_head : plot->head;
     unsigned prev = 0;
     for (unsigned x = 0; x < OWL_COLUMNS; ++x) {
-        const OwlBand *b = &plot->channel[k][(plot->head + x + 1) % OWL_COLUMNS];
+        const OwlBand *b = &plot->channel[k][(head + x + 1) % OWL_COLUMNS];
         if (!b->low) { prev = 0; continue; }
         unsigned low = b->low, high = b->high;
         if (prev && !b->gap) {
@@ -247,6 +280,17 @@ void OwlPanelRender(const OwlPanel *p, uint32_t now, uint8_t *f)
     else if (p->air.change == OWL_RISE) status = k == OWL_TEMP_PAGE ? "CUSUM UP" : "TEMP UP";
     else if (p->air.change == OWL_FALL) status = k == OWL_TEMP_PAGE ? "CUSUM DOWN" : "TEMP DOWN";
     else if (p->handoff.detector.count < p->handoff.detector.config.warmup) status = "WARMUP";
+    if (k == OWL_LUX_PAGE && !p->simulated) {
+        uint32_t flags = p->light.sample.flags;
+        if (flags & OWL_STALE) status = "LUX STALE";
+        else if (flags & OWL_OCCLUDED) status = "OCCLUDED";
+        else if (flags & OWL_SATURATED) status = "SATURATED";
+        else if (flags & OWL_IO_ERROR) status = "LUX IO";
+        else if (!p->valid[k]) status = "NO DATA";
+        else if (p->light.change == OWL_RISE) status = "LUX UP";
+        else if (p->light.change == OWL_FALL) status = "LUX DOWN";
+        else status = "LUX OK";
+    }
     if (now - p->notice_ms < 2000) {
         if (p->notice == OWL_NEED_CALIBRATION) status = "NEED CAL";
         if (p->notice == OWL_HOME) status = "HOME";

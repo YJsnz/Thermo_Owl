@@ -28,6 +28,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-lm", "-o", exe], check=True)
     subprocess.run([exe, frames], check=True)
     data = frames.read_bytes()
+    if "--light" in sys.argv:
+        subprocess.run([*flags, *common, fw / "app/panel_demo/panel_light.c",
+                        fw / "drivers/bh1750.c", root / "tests/host/panel_light_test.c",
+                        "-lm", "-o", exe], check=True)
+        subprocess.run([exe], check=True)
     if "--dht11" in sys.argv:
         subprocess.run([*flags, *common, fw / "app/panel_demo/panel_dht11.c",
                         fw / "drivers/dht11.c", root / "tests/host/panel_dht11_test.c",

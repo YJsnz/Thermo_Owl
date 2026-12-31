@@ -1,0 +1,21 @@
+#ifndef OWL_ESP32_SCAN_PANEL_CONFIG_H
+#define OWL_ESP32_SCAN_PANEL_CONFIG_H
+
+/* Verified ESP32 + ST7796S (480x320) LovyanGFX configuration (Arduino-ESP32 4.0.0) */
+#define OWL_TFT_SPI_HOST SPI3_HOST
+#define OWL_TFT_SPI_FREQ_WRITE 40000000
+#define OWL_TFT_SPI_FREQ_READ 16000000
+#define OWL_TFT_PIN_SCLK 18
+#define OWL_TFT_PIN_MOSI 23
+#define OWL_TFT_PIN_MISO 19
+#define OWL_TFT_PIN_DC 16
+#define OWL_TFT_PIN_CS 5
+#define OWL_TFT_PIN_RST 17
+#define OWL_TFT_PIN_BUSY -1
+#define OWL_TFT_PANEL_WIDTH 320
+#define OWL_TFT_PANEL_HEIGHT 480
+#define OWL_TFT_ROTATION 1 /* Landscape 480x320 */
+#define OWL_TFT_INVERT false
+#define OWL_TFT_RGB_ORDER false
+
+#endif

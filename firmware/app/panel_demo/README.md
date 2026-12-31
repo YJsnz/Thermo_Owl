@@ -70,3 +70,22 @@ python3 firmware/app/panel_demo/build_sdk.py /path/to/bearpi --dht11-hal /path/t
 ~~~
 
 传感器模式从空图表开始，每 3 秒在采样时点读取一次。若上一轮被延迟导致当前到期仍受限频，驱动不产生事件，由面板单独结算一次缺测。驱动返回的超时、校验或 IO 故障已结算，不重复补缺。未接入光照时显示空值。初始化失败会终止演示，不会悄悄改用模拟值。两种构建路径已在替代头文件下通过语法检查，尚无真实 Hi3861 HAL、SDK 编译或实板时序证据。
+
+## BH1750 光照与温湿度并行回放
+
+在仓库根目录运行以下命令。电脑测试使用驱动原码和模拟总线，不访问串口。
+
+~~~powershell
+python3.12.exe tests/host/run_panel.py --light --dht11 --ubsan
+python3.12.exe tests/host/panel_sdk_test.py
+~~~
+
+光照每 1 秒启动一次单次高分辨率测量，180 ms 转换期间释放总线。显示任务每次轮询只发起命令或读取一次。光照、温湿度分别推进时间窗，同一任务串行访问 OLED 和光照总线。LIGHT 页显示 0 至 1000 lx 曲线，超过图轴范围的有效读数仍在标题栏显示原值。传感器模式下的温湿度缺测不会清空光照，光照错误不会向温度滤波器补零。
+
+光照默认接受 0 lx。只有显式打开驱动遮挡策略才显示 OCCLUDED。饱和、过期、总线错误依次显示 SATURATED、LUX STALE、LUX IO。光照变化使用独立 CUSUM，预热 8 点，噪声下限 5 lx，冷却和长间断阈值均为 3 秒。参数仅用于模拟验证，尚未用实测照度标定。
+
+在已有 DHT11 HAL 的传感器构建上可附加以下参数，默认构建仍为纯模拟。板级适配需实现 panel_light.h 中的 OwlPanelLightPlatform，提供共用 I²C 控制器的读写回调和七位地址，不能重复初始化 GPIO。初始化失败时温湿度仍工作。仅验证了模拟 SDK 源码清单和语法。
+
+~~~sh
+python3 firmware/app/panel_demo/build_sdk.py /path/to/bearpi --dht11-hal /path/to/panel_hal.c --bh1750-hal /path/to/light_hal.c
+~~~

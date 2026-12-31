@@ -1,0 +1,13 @@
+{
+  "schema": "ts/v1/cmd",
+  "device": "bearpi-01",
+  "boot_id": "boot-20261230-01",
+  "seq": 7,
+  "kind": "scan",
+  "cmd_id": "cmd-20261230-0001",
+  "ttl_ms": 5000,
+  "action": "start",
+  "cal_id": 3,
+  "roi_id": "desk-region",
+  "limit_ms": 60000
+}

@@ -12,6 +12,10 @@ static OwlDht11 device;
 #define SOURCE_NAME "SIM"
 #endif
 
+#ifdef OWL_PANEL_LIGHT
+#include "panel_light.h"
+static OwlPanelLight light;
+#endif
 static OwlPanel panel;
 static OwlSsd1309 oled;
 static uint8_t frame[OWL_SSD1309_BYTES];
@@ -95,6 +99,12 @@ static void Dashboard(void *arg)
                    (unsigned)e.action, (unsigned)panel.view.page,
                    (unsigned)panel.view.window_seconds, (unsigned)panel.layer);
         }
+#ifdef OWL_PANEL_LIGHT
+        /* This task owns both OLED and BH1750 transactions. No conversion wait. */
+        if (OwlPanelLightPoll(&light, &panel, now))
+            printf("[panel] lux=%d flags=%u change=%d\n", (int)panel.light.sample.value,
+                   (unsigned)panel.light.sample.flags, (int)panel.light.change);
+#endif
         if (now - sample_ms <= INT32_MAX) {
 #ifdef OWL_PANEL_DHT11
             /* One read per scheduled slot. A delayed previous transaction may
@@ -136,8 +146,18 @@ static bool InitSource(void)
 #ifdef OWL_PANEL_DHT11
     OwlDht11Hal hal = {0};
     uint32_t boot = 0;
-    return OwlPanelDht11Platform(&hal, &boot) && boot &&
-           !OwlDht11Init(&device, &hal, boot, 0) && OwlPanelInitSensor(&panel, boot);
+    if (!OwlPanelDht11Platform(&hal, &boot) || !boot ||
+        OwlDht11Init(&device, &hal, boot, 0) || !OwlPanelInitSensor(&panel, boot)) return false;
+#ifdef OWL_PANEL_LIGHT
+    OwlBh1750Hal bus = {0};
+    uint8_t address = OWL_BH1750_ADDR_LOW;
+    if (!OwlPanelLightPlatform(&bus, &address) ||
+        !OwlPanelLightInit(&light, &panel, &bus, address, 0)) {
+        light = (OwlPanelLight){0};
+        printf("[panel] light unavailable, continuing with DHT11\n");
+    }
+#endif
+    return true;
 #else
     return OwlPanelInit(&panel);
 #endif
