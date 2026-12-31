@@ -60,8 +60,12 @@ int main(void)
         CHECK(sim_run(SCHED_EDF,&c,a)==OWL_OK);
         CHECK(a->jobs==1 && a->censored==1 && a->misses==0 && a->completions==0);
         CHECK(a->job_records[0].status==SIM_JOB_CENSORED && a->job_records[0].started==1);
+        CHECK(a->job_records[0].exec_ms==2 && a->executed_ms==2);
         for(k=0;k<a->event_count;k++) if(a->events[k].event==LOG_EVT_COMPLETE || a->events[k].event==LOG_EVT_MISS || a->events[k].event==LOG_EVT_OVERRUN) terminal++;
         CHECK(terminal==0);
+        c.duration_ms=1;
+        CHECK(sim_run(SCHED_EDF,&c,a)==OWL_OK);
+        CHECK(a->censored==1 && a->job_records[0].exec_ms==1 && a->executed_ms==1);
     }
     {
         /* Virtual time zero is a valid first start; a later START cannot replace it. */

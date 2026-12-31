@@ -11,11 +11,15 @@ typedef struct {
     uint32_t first_start;
 } sim_job_t;
 
-static uint32_t rng_next(uint32_t *s)
+/* Stateless per-job hash bound to (seed, task_id, release_ms) so cross-policy
+   comparisons share identical demand samples for every common release. */
+static uint32_t job_rng(uint32_t seed, uint16_t task_id, uint32_t release_ms)
 {
-    uint32_t x = *s ? *s : 0x6d2b79f5u;
-    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-    *s = x;
+    uint32_t x = seed ^ ((uint32_t)task_id * 0x9e3779b1u) ^ (release_ms * 0x85ebca6bu);
+    if (x == 0u) x = 0x6d2b79f5u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
     return x;
 }
 
@@ -85,13 +89,13 @@ int sim_run(sched_policy_t policy, const sim_config_t *cfg, sim_result_t *out)
     scheduler_t *s;
     const scheduler_ops_t *ops;
     sim_job_t jobs[SIM_MAX_TASKS];
-    uint32_t next_release[SIM_MAX_TASKS], last_release[SIM_MAX_TASKS], rng, t = 0u, next_feedback;
+    uint32_t next_release[SIM_MAX_TASKS], last_release[SIM_MAX_TASKS], t = 0u, next_feedback;
     int i, current = -1;
     uint8_t release_order[SIM_MAX_TASKS];
     if (!cfg || !out || !cfg->tasks || cfg->task_count < 1 || cfg->task_count > (int)SIM_MAX_TASKS ||
         !cfg->duration_ms || !cfg->quantum_ms || !cfg->feedback_window_ms) return OWL_ERR_PARAM;
     memset(out, 0, sizeof(*out)); memset(jobs, 0, sizeof(jobs));
-    rng = cfg->seed; next_feedback = cfg->feedback_window_ms;
+    next_feedback = cfg->feedback_window_ms;
     s = scheduler_create(policy); if (!s) return OWL_ERR_FULL;
     ops = scheduler_get_ops(s);
     if (!ops || ops->init(s, cfg->tasks, cfg->task_count, cfg->params) != OWL_OK) { scheduler_destroy(s); return OWL_ERR_PARAM; }
@@ -121,7 +125,7 @@ int sim_run(sched_policy_t policy, const sim_config_t *cfg, sim_result_t *out)
             span=effective.budget_ms-lo+1u;
             ops->on_release(s, cfg->tasks[ix].task_id, t);
             j->active = 1u; j->finished = 0u; j->id = out->jobs + 1u; j->release = t; j->ran = 0u; j->first_start = UINT32_MAX;
-            j->demand = lo + (span ? rng_next(&rng) % span : 0u);
+            j->demand = lo + (span ? job_rng(cfg->seed, cfg->tasks[ix].task_id, t) % span : 0u);
             out->jobs++;
             last_release[ix]=t;
             next_release[ix] = t + effective.period_ms;
@@ -149,6 +153,9 @@ int sim_run(sched_policy_t policy, const sim_config_t *cfg, sim_result_t *out)
             int ix = -1;
             for (i = 0; i < cfg->task_count; ++i) if (cfg->tasks[i].task_id == (uint16_t)selected) { ix = i; break; }
             jobs[ix].ran += delta; out->executed_ms += delta;
+            if (jobs[ix].id > 0u && jobs[ix].id <= SIM_MAX_EVENTS) {
+                out->job_records[jobs[ix].id - 1u].exec_ms = jobs[ix].ran;
+            }
             if (jobs[ix].ran >= jobs[ix].demand) {
                 uint32_t done_t = t + delta;
                 ops->on_slice_end(s, (uint16_t)selected, delta, done_t);
