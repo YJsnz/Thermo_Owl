@@ -18,12 +18,12 @@ int main(void)
         CHECK(memcmp(a->events,b->events,a->event_count*sizeof(a->events[0]))==0);
     }
     {
-        const ads_task_param_t overload_edge[]={{1,10,10,1,1,CRIT_HIGH}};
-        c.tasks=overload_edge;c.task_count=1;c.duration_ms=5;c.seed=7;
-        CHECK(sim_run(SCHED_EDF,&c,a)==OWL_OK); CHECK(a->overruns>0);
+        const ads_task_param_t exact_budget[]={{1,10,10,1,1,CRIT_HIGH}};
+        c.tasks=exact_budget;c.task_count=1;c.duration_ms=5;c.seed=7;
+        CHECK(sim_run(SCHED_EDF,&c,a)==OWL_OK); CHECK(a->overruns==0);
         { size_t k; int saw_release=0,saw_start=0,saw_overrun=0,saw_complete=0;
           for(k=0;k<a->event_count;k++){ if(a->events[k].event==LOG_EVT_RELEASE)saw_release=1; if(a->events[k].event==LOG_EVT_START)saw_start=1; if(a->events[k].event==LOG_EVT_OVERRUN)saw_overrun=1; if(a->events[k].event==LOG_EVT_COMPLETE)saw_complete=1; }
-          CHECK(saw_release&&saw_start&&saw_overrun); CHECK(!saw_complete); }
+          CHECK(saw_release&&saw_start&&saw_complete); CHECK(!saw_overrun); }
     }
     {
         const ads_task_param_t dense[]={{1,1,1,1,1,CRIT_HIGH}};
@@ -60,8 +60,12 @@ int main(void)
         CHECK(sim_run(SCHED_EDF,&c,a)==OWL_OK);
         CHECK(a->jobs==1 && a->censored==1 && a->misses==0 && a->completions==0);
         CHECK(a->job_records[0].status==SIM_JOB_CENSORED && a->job_records[0].started==1);
+        CHECK(a->job_records[0].exec_ms==2 && a->executed_ms==2);
         for(k=0;k<a->event_count;k++) if(a->events[k].event==LOG_EVT_COMPLETE || a->events[k].event==LOG_EVT_MISS || a->events[k].event==LOG_EVT_OVERRUN) terminal++;
         CHECK(terminal==0);
+        c.duration_ms=1;
+        CHECK(sim_run(SCHED_EDF,&c,a)==OWL_OK);
+        CHECK(a->censored==1 && a->job_records[0].exec_ms==1 && a->executed_ms==1);
     }
     {
         /* Virtual time zero is a valid first start; a later START cannot replace it. */

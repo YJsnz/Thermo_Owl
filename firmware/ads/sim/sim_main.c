@@ -12,6 +12,27 @@ static int number(const char *s, const char *key, unsigned *v)
     if (!p || !(p = strchr(p, ':'))) return 0;
     *v = (unsigned)strtoul(p + 1, NULL, 10); return 1;
 }
+static int string_val(const char *s, const char *key, char *out, size_t out_sz)
+{
+    char pat[64];
+    const char *p;
+    size_t i = 0u;
+    if (!out || out_sz == 0u) return 0;
+    (void)snprintf(pat, sizeof(pat), "\"%s\"", key);
+    p = strstr(s, pat);
+    if (!p || !(p = strchr(p + strlen(pat), ':'))) return 0;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != '"') return 0;
+    p++;
+    while (*p != '\0' && *p != '"') {
+        if (i + 1u >= out_sz) return 0;
+        out[i++] = *p++;
+    }
+    if (*p != '"') return 0;
+    out[i] = '\0';
+    return 1;
+}
 static int load_config(const char *path, sim_config_t *cfg, ads_task_param_t *tasks)
 {
     FILE *f = fopen(path, "rb"); char *p; int n = 0;
@@ -22,15 +43,19 @@ static int load_config(const char *path, sim_config_t *cfg, ads_task_param_t *ta
     p = strstr(file_data,"\"tasks\""); if (!p) return 0;
     while ((p = strchr(p, '{')) != NULL) {
         char *end = strchr(p, '}'); unsigned id,period,deadline,budget,prio;
+        char crit_buf[16];
         if (!end) break;
         char save = end[1]; end[1] = 0;
         if (number(p,"task_id",&id)) {
             if (n >= (int)SCHED_MAX_TASKS || !number(p,"period_ms",&period) || !number(p,"deadline_ms",&deadline) ||
-                !number(p,"budget_ms",&budget) || !number(p,"prio",&prio)) { end[1]=save; return 0; }
+                !number(p,"budget_ms",&budget) || !number(p,"prio",&prio) ||
+                !string_val(p,"criticality",crit_buf,sizeof(crit_buf))) { end[1]=save; return 0; }
             tasks[n].task_id=(uint16_t)id; tasks[n].period_ms=period; tasks[n].deadline_ms=deadline;
             tasks[n].budget_ms=budget; tasks[n].priority=(int)prio;
-            tasks[n].criticality = strstr(p,"\"criticality\": \"high\"") ? CRIT_HIGH :
-                (strstr(p,"\"criticality\": \"low\"") ? CRIT_LOW : CRIT_MID);
+            if (strcmp(crit_buf,"high")==0) tasks[n].criticality = CRIT_HIGH;
+            else if (strcmp(crit_buf,"mid")==0) tasks[n].criticality = CRIT_MID;
+            else if (strcmp(crit_buf,"low")==0) tasks[n].criticality = CRIT_LOW;
+            else { end[1]=save; return 0; }
             n++;
         }
         end[1]=save; p=end+1;

@@ -75,6 +75,7 @@ int sched_common_init(scheduler_t *s, const ads_task_param_t *tasks, int n,
     impl->window_miss_jobs = 0u;
     impl->window_overrun_jobs = 0u;
     impl->window_dropped_jobs = 0u;
+    impl->window_suppressed_jobs = 0u;
     impl->ready_q_len_acc = 0u;
     impl->ready_q_samples = 0u;
     impl->context_switches = 0u;
@@ -108,6 +109,7 @@ void sched_common_feedback(scheduler_t *s, const load_stats_t *stats)
     impl->window_miss_jobs = 0u;
     impl->window_overrun_jobs = 0u;
     impl->window_dropped_jobs = 0u;
+    impl->window_suppressed_jobs = 0u;
     impl->ready_q_len_acc = 0u;
     impl->ready_q_samples = 0u;
 }
@@ -214,6 +216,7 @@ void sched_common_on_release(scheduler_t *s, uint16_t task_id, uint32_t release_
         impl->jobs[index].state = JOB_STATE_DROPPED;
         impl->window_miss_jobs += 1u;
         impl->window_dropped_jobs += 1u;
+        impl->window_suppressed_jobs += 1u;
         sched_emit_event(impl, release_ms, task_id, LOG_EVT_RELEASE, 0u,
                          fresh.deadline_ms, fresh.budget_ms);
         if (had_prev_unfinished) {
@@ -273,26 +276,42 @@ int sched_common_pick_next(scheduler_t *s, uint32_t now_ms)
 
     /*
      * Pass 2: expire jobs by ascending slot index (Q-13). Sample immediately
-     * after each successful removal (R-09 option B).
+     * after each successful removal (R-09 option B). Jobs that hit their
+     * deadline become DROPPED/MISS; jobs whose budget is already exhausted
+     * without an intervening on_job_complete become OVERRUN and must not be
+     * scheduled again.
      */
     for (i = 0u; i < impl->task_count; ++i) {
         uint8_t h0;
+        int expired;
+        int exhausted;
         if (impl->jobs[i].state != JOB_STATE_READY &&
             impl->jobs[i].state != JOB_STATE_RUNNING)
             continue;
-        if (now_ms < impl->jobs[i].deadline_ms) continue;
+        expired = (now_ms >= impl->jobs[i].deadline_ms);
+        exhausted = (!expired && impl->jobs[i].executed_ms >= impl->jobs[i].budget_ms);
+        if (!expired && !exhausted) continue;
         if (!job_in_heap(impl, i)) return -1;
         h0 = impl->heap_size;
         if (sched_heap_remove(impl, i) == 0 ||
             impl->heap_size != (uint8_t)(h0 - 1u))
             return -1;
         sched_common_sample_ready_q(impl);
-        impl->jobs[i].state = JOB_STATE_DROPPED;
-        impl->window_miss_jobs += 1u;
-        impl->window_dropped_jobs += 1u;
-        sched_emit_event(impl, now_ms, impl->jobs[i].task_id, LOG_EVT_MISS,
-                         impl->jobs[i].executed_ms, impl->jobs[i].deadline_ms,
-                         impl->jobs[i].budget_ms);
+        if (expired) {
+            impl->jobs[i].state = JOB_STATE_DROPPED;
+            impl->window_miss_jobs += 1u;
+            impl->window_dropped_jobs += 1u;
+            sched_emit_event(impl, now_ms, impl->jobs[i].task_id, LOG_EVT_MISS,
+                             impl->jobs[i].executed_ms, impl->jobs[i].deadline_ms,
+                             impl->jobs[i].budget_ms);
+        } else {
+            impl->jobs[i].state = JOB_STATE_OVERRUN;
+            impl->window_miss_jobs += 1u;
+            impl->window_overrun_jobs += 1u;
+            sched_emit_event(impl, now_ms, impl->jobs[i].task_id, LOG_EVT_OVERRUN,
+                             impl->jobs[i].executed_ms, impl->jobs[i].deadline_ms,
+                             impl->jobs[i].budget_ms);
+        }
         if ((int)impl->jobs[i].task_id == impl->last_running_task)
             impl->last_running_task = -1;
     }
@@ -346,7 +365,7 @@ void sched_common_on_slice_end(scheduler_t *s, uint16_t task_id,
     if (!job_in_heap(impl, (uint8_t)index)) return;
 
     new_exec = sat_add_u32(job->executed_ms, slice_ms);
-    if (new_exec >= job->budget_ms) {
+    if (new_exec > job->budget_ms) {
         if (!heap_remove_checked(impl, (uint8_t)index)) return;
         job->executed_ms = new_exec;
         job->state = JOB_STATE_OVERRUN;

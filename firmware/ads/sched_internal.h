@@ -37,6 +37,7 @@ struct sched_impl {
     uint32_t window_miss_jobs;
     uint32_t window_overrun_jobs;
     uint32_t window_dropped_jobs;
+    uint32_t window_suppressed_jobs;
     uint64_t ready_q_len_acc;
     uint32_t ready_q_samples;
     uint32_t context_switches;

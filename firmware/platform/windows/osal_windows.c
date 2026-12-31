@@ -8,12 +8,11 @@
  * 本骨架实现了完整核心能力（线程/时间/互斥量/队列/日志），
  * 可直接支撑 M1 阶段的任务管理器与九线程框架。
  */
-#include "osal.h"
-
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0600  /* 启用 CONDITION_VARIABLE 等 Vista+ API */
 #endif
 #include <windows.h>
+#include "osal.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
