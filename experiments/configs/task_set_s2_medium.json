@@ -1,0 +1,18 @@
+{
+  "name": "s2_medium_load",
+  "duration_ms": 60000,
+  "quantum_ms": 1,
+  "feedback_window_ms": 200,
+  "seed": 2026,
+  "tasks": [
+    {"task_id": 1, "name": "sensor",    "period_ms": 100,  "deadline_ms": 100,  "budget_ms": 20, "prio": 24, "criticality": "high"},
+    {"task_id": 2, "name": "algorithm", "period_ms": 200,  "deadline_ms": 200,  "budget_ms": 30, "prio": 26, "criticality": "high"},
+    {"task_id": 3, "name": "gimbal",    "period_ms": 100,  "deadline_ms": 100,  "budget_ms": 10, "prio": 22, "criticality": "mid"},
+    {"task_id": 4, "name": "oled",      "period_ms": 200,  "deadline_ms": 200,  "budget_ms": 20, "prio": 18, "criticality": "mid"},
+    {"task_id": 5, "name": "tft",       "period_ms": 500,  "deadline_ms": 500,  "budget_ms": 40, "prio": 14, "criticality": "low"},
+    {"task_id": 6, "name": "input",     "period_ms": 100,  "deadline_ms": 100,  "budget_ms": 6,  "prio": 20, "criticality": "mid"},
+    {"task_id": 7, "name": "network",   "period_ms": 1000, "deadline_ms": 1000, "budget_ms": 30, "prio": 16, "criticality": "mid"},
+    {"task_id": 8, "name": "scheduler", "period_ms": 50,   "deadline_ms": 50,   "budget_ms": 6,  "prio": 30, "criticality": "high"},
+    {"task_id": 9, "name": "monitor",   "period_ms": 1000, "deadline_ms": 1000, "budget_ms": 10, "prio": 8,  "criticality": "low"}
+  ]
+}

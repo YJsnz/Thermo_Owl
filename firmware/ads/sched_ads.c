@@ -1,0 +1,204 @@
+#include "sched_internal.h"
+
+/*
+ * ADS policy (M2-1C): EDF deadline/criticality/priority base order plus
+ * overload compression, admission suppression and hysteresis recovery for
+ * CRIT_LOW tasks only. All arithmetic is integer/fixed-point with uint64_t
+ * intermediates and saturation back to uint32_t.
+ */
+
+static int ads_cmp(const sched_impl_t *impl, uint8_t lhs, uint8_t rhs)
+{
+    const job_t *a = &impl->jobs[lhs];
+    const job_t *b = &impl->jobs[rhs];
+    if (a->deadline_ms != b->deadline_ms) return a->deadline_ms < b->deadline_ms;
+    if (a->criticality != b->criticality)
+        return (int)a->criticality > (int)b->criticality;
+    if (a->priority != b->priority) return a->priority > b->priority;
+    if (a->release_ms != b->release_ms) return a->release_ms < b->release_ms;
+    if (a->job_id != b->job_id) return a->job_id < b->job_id;
+    return lhs < rhs;
+}
+
+static uint32_t ads_utilization_pm(const sched_impl_t *impl)
+{
+    uint64_t util = 0u;
+    uint8_t i;
+    for (i = 0u; i < impl->task_count; ++i)
+        util += ((uint64_t)impl->effective[i].budget_ms * 1000u) /
+                impl->effective[i].period_ms;
+    return util > (uint64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)util;
+}
+
+static uint32_t ads_utilization_with(const sched_impl_t *impl, uint8_t index,
+                                     uint32_t budget_ms, uint32_t period_ms)
+{
+    uint64_t util = 0u;
+    uint8_t i;
+    for (i = 0u; i < impl->task_count; ++i) {
+        uint32_t b = (i == index) ? budget_ms : impl->effective[i].budget_ms;
+        uint32_t p = (i == index) ? period_ms : impl->effective[i].period_ms;
+        util += ((uint64_t)b * 1000u) / p;
+    }
+    return util > (uint64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)util;
+}
+
+/* Collect CRIT_LOW task slots sorted by priority ascending, then slot index. */
+static uint8_t collect_low_sorted(const sched_impl_t *impl, uint8_t *order)
+{
+    uint8_t i, j, n = 0u;
+    for (i = 0u; i < impl->task_count; ++i)
+        if (impl->effective[i].criticality == CRIT_LOW) order[n++] = i;
+    for (i = 1u; i < n; ++i) {
+        uint8_t key = order[i];
+        j = i;
+        while (j > 0u) {
+            uint8_t prev = order[j - 1u];
+            if (impl->effective[prev].priority < impl->effective[key].priority ||
+                (impl->effective[prev].priority == impl->effective[key].priority &&
+                 prev < key))
+                break;
+            order[j] = prev;
+            --j;
+        }
+        order[j] = key;
+    }
+    return n;
+}
+
+static void ads_compress_low(sched_impl_t *impl)
+{
+    uint8_t order[SCHED_MAX_TASKS];
+    uint8_t n = collect_low_sorted(impl, order);
+    uint8_t k;
+    for (k = 0u; k < n; ++k) {
+        uint8_t i = order[k];
+        uint32_t b0 = impl->initial[i].budget_ms;
+        uint32_t b = impl->effective[i].budget_ms;
+        uint32_t p = impl->effective[i].period_ms;
+        uint32_t b_floor = 1u;
+        uint32_t p_ceil = UINT32_MAX;
+        uint32_t b_new, p_new;
+        uint64_t scaled;
+        if (impl->cfg.budget_min_ms != 0u) {
+            b_floor = impl->cfg.budget_min_ms < b0
+                          ? impl->cfg.budget_min_ms : b0;
+            if (b_floor < 1u) b_floor = 1u;
+        }
+        if (impl->cfg.period_max_ms != 0u) p_ceil = impl->cfg.period_max_ms;
+        scaled = ((uint64_t)b * (uint64_t)impl->cfg.alpha_pct) / 100u;
+        b_new = scaled > (uint64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)scaled;
+        if (b_new < b_floor) b_new = b_floor;
+        scaled = ((uint64_t)p * (uint64_t)impl->cfg.beta_pct) / 100u;
+        p_new = scaled > (uint64_t)p_ceil ? p_ceil : (uint32_t)scaled;
+        if (p_new < p) p_new = p;
+        if (b_new > p_new) b_new = p_new;
+        impl->effective[i].budget_ms = b_new;
+        impl->effective[i].period_ms = p_new;
+        /* User-confirmed rule: stop remaining compression once U <= 1. */
+        if (ads_utilization_pm(impl) <= 1000u) break;
+    }
+}
+
+static void ads_recover_low(sched_impl_t *impl)
+{
+    uint8_t order[SCHED_MAX_TASKS];
+    uint8_t n = collect_low_sorted(impl, order);
+    uint8_t k;
+    for (k = 0u; k < n; ++k) {
+        uint8_t i = order[k];
+        uint32_t b = impl->effective[i].budget_ms;
+        uint32_t p = impl->effective[i].period_ms;
+        uint32_t b0 = impl->initial[i].budget_ms;
+        uint32_t p0 = impl->initial[i].period_ms;
+        uint32_t b_new, p_new;
+        uint64_t scaled;
+        if (b >= b0 && p <= p0) continue; /* not compressed */
+        scaled = ((uint64_t)b * (uint64_t)impl->cfg.recover_step_pct + 99u) / 100u;
+        b_new = scaled > (uint64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)scaled;
+        if (b_new > b0) b_new = b0;
+        if (b < b0 && b_new <= b) {
+            uint32_t inc = (b == UINT32_MAX) ? UINT32_MAX : (b + 1u);
+            b_new = inc < b0 ? inc : b0;
+        }
+        scaled = ((uint64_t)p * 100u +
+                  (uint64_t)impl->cfg.recover_step_pct - 1u) /
+                 (uint64_t)impl->cfg.recover_step_pct;
+        p_new = scaled > (uint64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)scaled;
+        if (p_new < p0) p_new = p0;
+        if (p > p0 && p_new >= p) {
+            uint32_t dec = (p == 0u) ? 0u : (p - 1u);
+            p_new = dec > p0 ? dec : p0;
+        }
+        if (b_new > p_new) b_new = p_new;
+        /* A step that would push utilization above 1 stops recovery this window. */
+        if (ads_utilization_with(impl, i, b_new, p_new) > 1000u) break;
+        impl->effective[i].budget_ms = b_new;
+        impl->effective[i].period_ms = p_new;
+        /* A task restored to (B0, P0) is skipped as uncompressed next window;
+           that clears its recovery state without a separate per-task flag. */
+    }
+}
+
+static void ads_on_feedback(scheduler_t *s, const load_stats_t *stats)
+{
+    sched_impl_t *impl = sched_impl_from_public(s);
+    uint8_t i;
+    int overloaded;
+    int low_load;
+    if (impl == NULL || impl->initialized == 0u) return;
+    sched_common_feedback(s, stats);
+    if (stats == NULL) return;
+
+    overloaded = (stats->utilization_pm > 1000u) ||
+                 (stats->miss_rate_pm > (uint32_t)impl->cfg.miss_th_pm) ||
+                 (stats->ready_q_len > (uint32_t)impl->cfg.queue_th);
+    if (overloaded) {
+        impl->ads_recover_count = 0u;
+        impl->ads_in_recovery = 0u;
+        if (stats->utilization_pm > 1000u) ads_compress_low(impl);
+        for (i = 0u; i < impl->task_count; ++i)
+            if (impl->effective[i].criticality == CRIT_LOW)
+                impl->suppressed[i] = 1u;
+        return;
+    }
+
+    low_load = (stats->utilization_pm < (uint32_t)impl->cfg.recover_th_pm) &&
+               (stats->miss_rate_pm < (uint32_t)impl->cfg.recover_miss_th_pm);
+    if (!low_load) {
+        impl->ads_recover_count = 0u;
+        impl->ads_in_recovery = 0u;
+        return;
+    }
+    if (impl->ads_recover_count < impl->cfg.recover_windows)
+        impl->ads_recover_count += 1u;
+    if (impl->ads_recover_count >= impl->cfg.recover_windows)
+        impl->ads_in_recovery = 1u;
+    if (impl->ads_in_recovery) {
+        for (i = 0u; i < impl->task_count; ++i) impl->suppressed[i] = 0u;
+        ads_recover_low(impl);
+    }
+}
+
+static int ads_init(scheduler_t *s, const ads_task_param_t *tasks, int n,
+                    const ads_params_t *cfg)
+{
+    int rc = sched_common_init(s, tasks, n, cfg);
+    sched_impl_t *impl;
+    if (rc != OWL_OK) return rc;
+    impl = sched_impl_from_public(s);
+    if (impl == NULL) return OWL_ERR_PARAM;
+    impl->strategy_cmp = ads_cmp;
+    return OWL_OK;
+}
+
+const scheduler_ops_t sched_ads_ops = {
+    "ADS",
+    ads_init,
+    sched_common_on_release,
+    sched_common_pick_next,
+    sched_common_on_slice_end,
+    sched_common_on_job_complete,
+    ads_on_feedback,
+    sched_common_deinit
+};
