@@ -89,6 +89,11 @@ class GimbalSerialBridge:
             "sq_speed": 95,
             "pan_dir": -1,
             "tilt_dir": -1,
+            "t_obj_c": None,
+            "t_amb_c": None,
+            "ir_valid": False,
+            "ir_offset_pan_deg": -1.0,
+            "ir_offset_tilt_deg": 0.3,
             "session": self._session,
             "stop_latched": False,
             "control_epoch": 0,
@@ -451,6 +456,27 @@ class GimbalSerialBridge:
             if m:
                 self.state["sq_speed"] = int(m.group(1))
             return
+        if line.startswith("OK IR "):
+            m_ir = re.search(
+                r"t_obj=([+-]?\d+(?:\.\d+)?)\s+t_amb=([+-]?\d+(?:\.\d+)?)\s+valid=(\d+)"
+                r"(?:\s+offset_pan=([+-]?\d+(?:\.\d+)?)\s+offset_tilt=([+-]?\d+(?:\.\d+)?))?",
+                line,
+            )
+            if m_ir:
+                valid = m_ir.group(3) == "1"
+                self.state["ir_valid"] = valid
+                self.state["t_obj_c"] = float(m_ir.group(1)) if valid else None
+                self.state["t_amb_c"] = float(m_ir.group(2)) if valid else None
+                if m_ir.group(4) is not None and m_ir.group(5) is not None:
+                    self.state["ir_offset_pan_deg"] = float(m_ir.group(4))
+                    self.state["ir_offset_tilt_deg"] = float(m_ir.group(5))
+            return
+        if line.startswith("OK IROFFSET "):
+            m_off = re.search(r"pan=([+-]?\d+(?:\.\d+)?)\s+tilt=([+-]?\d+(?:\.\d+)?)", line)
+            if m_off:
+                self.state["ir_offset_pan_deg"] = float(m_off.group(1))
+                self.state["ir_offset_tilt_deg"] = float(m_off.group(2))
+            return
         m_st = _STATUS_RE.search(line)
         if m_st:
             self.state["mode"] = m_st.group(1)
@@ -661,7 +687,7 @@ class GimbalSerialBridge:
             if not self.state["armed"]:
                 return "ERR GOTO requires ARM <session_id>"
             p = max(-75.0, min(70.0, float(parts[1])))
-            t = max(-130.0, min(30.0, float(parts[2])))
+            t = max(-70.0, min(125.0, float(parts[2])))
             return f"OK GOTO pan={p:+.1f} tilt={t:+.1f} (hold until STOP/watchdog)"
         if op == "SQSPEED" and len(parts) == 2:
             spd = max(20, min(120, int(parts[1])))
@@ -670,7 +696,7 @@ class GimbalSerialBridge:
             if not self.state["armed"]:
                 return "ERR AIM requires ARM <session_id>"
             p = max(-75.0, min(70.0, float(parts[1])))
-            t = max(-130.0, min(30.0, float(parts[2])))
+            t = max(-70.0, min(125.0, float(parts[2])))
             return f"OK AIM pan={p:+.1f} tilt={t:+.1f}"
         if op == "SQHOMOG":
             if len(parts) == 2 and parts[1].upper() == "CLEAR":
@@ -831,12 +857,38 @@ class GimbalSerialBridge:
         self._raise_if_unconfirmed(cal_res, "CAL_DEFAULT VERIFIED")
         return self.arm(expected_epoch=tx_epoch)
 
+    def read_ir(self) -> dict[str, Any]:
+        with self._cmd_lock:
+            self._send_command_checked_locked("IR", ("OK IR",), timeout_s=0.8)
+        with self._lock:
+            return {
+                "t_obj_c": self.state.get("t_obj_c"),
+                "t_amb_c": self.state.get("t_amb_c"),
+                "ir_valid": bool(self.state.get("ir_valid", False)),
+                "ir_offset_pan_deg": float(self.state.get("ir_offset_pan_deg", -1.0)),
+                "ir_offset_tilt_deg": float(self.state.get("ir_offset_tilt_deg", 0.3)),
+                "pan_deg": float(self.state.get("pan_deg", 0.0)),
+                "tilt_deg": float(self.state.get("tilt_deg", 0.0)),
+            }
+
+    def set_ir_offset(self, dpan_deg: float, dtilt_deg: float) -> dict[str, Any]:
+        dp = float(dpan_deg)
+        dt = float(dtilt_deg)
+        if not (-20.0 <= dp <= 20.0 and -20.0 <= dt <= 20.0):
+            raise ValueError("红外偏角补偿须在 [-20, 20] 度内")
+        with self._cmd_lock:
+            return self._send_command_checked_locked(
+                f"IROFFSET {dp:.2f} {dt:.2f}",
+                ("OK IROFFSET",),
+                timeout_s=0.8,
+            )
+
     def aim(self, pan_deg: float, tilt_deg: float) -> dict[str, Any]:
         """Low-latency interruptible aim; never auto-arms after STOP."""
         self._require_armed()
         self.touch_client_lease()
         p = max(-75.0, min(70.0, float(pan_deg)))
-        t = max(-130.0, min(30.0, float(tilt_deg)))
+        t = max(-70.0, min(125.0, float(tilt_deg)))
         res = self.send_command_checked(
             f"AIM {p:.1f} {t:.1f}", ("OK AIM",), timeout_s=0.3, require_armed=True
         )
@@ -868,7 +920,7 @@ class GimbalSerialBridge:
         self._require_armed()
         self.touch_client_lease()
         p = max(-75.0, min(70.0, float(pan_deg)))
-        t = max(-130.0, min(30.0, float(tilt_deg)))
+        t = max(-70.0, min(125.0, float(tilt_deg)))
         res = self.send_command_checked(
             f"GOTO {p:.1f} {t:.1f}", ("OK GOTO",), timeout_s=1.2, require_armed=True
         )

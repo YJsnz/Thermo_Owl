@@ -78,6 +78,28 @@
             </div>
           </div>
 
+          <div class="readout-grid" style="grid-template-columns:repeat(3,1fr);margin-top:6px;">
+            <div class="readout">
+              <span class="readout-label">IR 物温</span>
+              <span class="readout-val" id="valIrObj" style="color:#ff9b42;">--.-°C</span>
+            </div>
+            <div class="readout">
+              <span class="readout-label">峰值 PEAK</span>
+              <span class="readout-val" id="valIrPeak" style="color:#ff5e57;">--.-°C</span>
+            </div>
+            <div class="readout">
+              <span class="readout-label">环温 AMB</span>
+              <span class="readout-val" id="valIrAmb" style="color:#4cd137;">--.-°C</span>
+            </div>
+          </div>
+          <div class="hint-sm" id="irOffsetInfo" style="margin:4px 0 6px;">补偿 Δpan=-1.00° Δtilt=+0.30°（先对准热水记激光点，再扫找峰值）</div>
+          <div class="btn-row" style="margin-bottom:8px;">
+            <button id="btnIrMarkLaser" class="btn btn-ghost btn-xs" style="flex:1">① 记激光</button>
+            <button id="btnIrMarkPeak" class="btn btn-ghost btn-xs" style="flex:1">② 记峰值</button>
+            <button id="btnIrApplyOffset" class="btn btn-accent btn-xs" style="flex:1">③ 应用补偿</button>
+            <button id="btnIrResetPeak" class="btn btn-ghost btn-xs">清峰值</button>
+          </div>
+
           <!-- 虚拟摇杆 + 灵敏度档位 -->
           <div class="joystick-dock">
             <div class="joystick-pad" id="joystickPad" title="按住拖动控制云台连续转动，松手即停">
@@ -205,6 +227,33 @@
             <i><b class="lg-laser"></b>激光实时位置</i>
           </span>
         </div>
+
+        <div style="margin-top:12px;border-top:1px solid rgba(148,179,255,0.18);padding-top:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+            <strong style="font-size:13px;">实时红外热场地图 · GD60914F（31×21 IDW + 等温线）</strong>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <label class="hint-sm" style="display:flex;align-items:center;gap:3px;"><input type="checkbox" id="chkIrOffset" checked />红外补偿</label>
+              <label class="hint-sm" style="display:flex;align-items:center;gap:3px;"><input type="checkbox" id="chkUseMpc" />MPC 规划</label>
+              <label class="hint-sm" style="display:flex;align-items:center;gap:3px;"><input type="checkbox" id="chkContours" checked />等温线</label>
+              <label class="hint-sm" style="display:flex;align-items:center;gap:3px;"><input type="checkbox" id="chkPointLabels" checked />测点数值</label>
+              <button id="btnStartThermalScan" class="btn btn-primary btn-xs">▶ 7×7 红外扫描</button>
+              <button id="btnStopThermalScan" class="btn btn-ghost btn-xs">■ 停止扫描</button>
+              <select id="thermalHistorySelect" class="select-ctrl" style="max-width:165px;padding:2px 6px;font-size:11px;" aria-label="历史热场记录"></select>
+              <button id="btnReplayThermal" class="btn btn-ghost btn-xs">回放</button>
+            </div>
+          </div>
+          <div id="thermalStats" class="hint-sm" style="margin-bottom:6px;">进度 0/0 · 待命（先载入或求解 3×3 单应标定）</div>
+          <div style="display:flex;gap:10px;align-items:stretch;">
+            <canvas id="thermalCanvas" width="520" height="310" style="width:100%;max-width:520px;height:auto;border-radius:8px;background:#0b1322;border:1px solid rgba(148,179,255,0.22);"></canvas>
+            <div style="display:flex;flex-direction:column;justify-content:space-between;font-size:10px;font-family:monospace;min-width:46px;text-align:right;color:#9cb3d9;">
+              <span id="thermalLegendMax">--.-°C</span>
+              <div style="flex:1;width:12px;margin:4px 0 4px auto;border-radius:4px;background:linear-gradient(to bottom,#ffffff,#ffee58,#ff7043,#c62828,#6a1b9a,#1a237e);"></div>
+              <span id="thermalLegendMid">--.-°C</span>
+              <div style="height:2px;"></div>
+              <span id="thermalLegendMin">--.-°C</span>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- 右侧：快捷演示 + 版本历史 -->
@@ -215,7 +264,7 @@
             <button id="qHomeBtn" class="btn btn-ghost btn-sm">⌂ HOME</button>
             <button id="qSquareBtn" class="btn btn-primary btn-sm">□ 画正方形 1 圈</button>
             <button id="qCornersBtn" class="btn btn-ghost btn-sm">◈ 五点校验</button>
-            <button id="qStartBtn" class="btn btn-ghost btn-sm">▦ 6×6 扫描</button>
+            <button id="qStartBtn" class="btn btn-ghost btn-sm">▦ 7×7 扫描</button>
           </div>
           <div class="speed-box">
             <div class="speed-head">
@@ -252,6 +301,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=ir10"></script>
 </body>
 </html>

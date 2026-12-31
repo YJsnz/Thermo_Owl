@@ -17,6 +17,7 @@ from .solver import (
     solve_homography,
 )
 from .store import CalibrationStore
+from .thermal_scan import ThermalScanRunner
 from .validator import (
     geometries_equal,
     corners_equal,
@@ -32,6 +33,11 @@ router = APIRouter(prefix="/api/v1")
 
 bridge = GimbalSerialBridge()
 store = CalibrationStore()
+thermal_runner = ThermalScanRunner(bridge, store=store)
+_saved_ir = store.get_ir_offset()
+if _saved_ir:
+    bridge.state["ir_offset_pan_deg"] = _saved_ir["offset_pan_deg"]
+    bridge.state["ir_offset_tilt_deg"] = _saved_ir["offset_tilt_deg"]
 
 CONTROL_TOKEN = secrets.token_urlsafe(24)
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
@@ -88,6 +94,24 @@ class JogReq(BaseModel):
 class GotoReq(BaseModel):
     pan_deg: float
     tilt_deg: float
+
+
+class IrOffsetReq(BaseModel):
+    dpan_deg: float
+    dtilt_deg: float
+
+
+class ThermalScanStartReq(BaseModel):
+    homography: dict[str, Any]
+    rows: int = Field(default=7, ge=2, le=10)
+    cols: int = Field(default=7, ge=2, le=10)
+    use_ir_offset: bool = True
+    settle_ms: int = Field(default=450, ge=100, le=5000)
+    ir_wait_ms: int = Field(default=650, ge=100, le=5000)
+    corners_only: bool = False
+    use_mpc: bool = False
+    backlash_pan_deg: float = Field(default=0.8, ge=0.0, le=5.0)
+    backlash_tilt_deg: float = Field(default=0.6, ge=0.0, le=5.0)
 
 
 class SquareReq(BaseModel):
@@ -243,6 +267,129 @@ def aim_gimbal(req: GotoReq) -> dict[str, Any]:
         return bridge.aim(req.pan_deg, req.tilt_deg)
     except Exception as exc:
         _raise_bridge_error(exc)
+
+
+@router.get("/gimbal/ir")
+def read_ir() -> dict[str, Any]:
+    try:
+        return bridge.read_ir()
+    except Exception as exc:
+        _raise_bridge_error(exc)
+
+
+@router.post("/gimbal/ir-offset")
+def set_ir_offset(req: IrOffsetReq) -> dict[str, Any]:
+    try:
+        res = bridge.set_ir_offset(req.dpan_deg, req.dtilt_deg)
+        store.save_ir_offset(req.dpan_deg, req.dtilt_deg)
+        return res
+    except Exception as exc:
+        _raise_bridge_error(exc)
+
+
+@router.post("/thermal-scan/plan")
+def preview_thermal_scan_plan(req: ThermalScanStartReq) -> dict[str, Any]:
+    from .mpc_planner import default_mpc_config, eval_homography_deg, plan_scan_trajectory
+
+    try:
+        off_pan = float(bridge.state.get("ir_offset_pan_deg", -1.0)) if req.use_ir_offset else 0.0
+        off_tilt = float(bridge.state.get("ir_offset_tilt_deg", 0.3)) if req.use_ir_offset else 0.0
+        plan: list[dict[str, Any]] = []
+        if req.corners_only:
+            specs = [("TL", 0.0, 1.0), ("TR", 1.0, 1.0), ("BR", 1.0, 0.0), ("BL", 0.0, 0.0), ("CTR", 0.5, 0.5)]
+            for idx, (label, u, v) in enumerate(specs):
+                p, t = eval_homography_deg(req.homography, u, v)
+                plan.append({
+                    "point_id": idx + 1,
+                    "label": label,
+                    "u": u,
+                    "v": v,
+                    "pan_deg": round(p + off_pan, 2),
+                    "tilt_deg": round(t + off_tilt, 2),
+                })
+        else:
+            rows = max(2, min(10, int(req.rows)))
+            cols = max(2, min(10, int(req.cols)))
+            idx = 0
+            for r in range(rows):
+                v = r / max(1, rows - 1)
+                c_range = range(cols) if (r % 2 == 0) else range(cols - 1, -1, -1)
+                for c in c_range:
+                    u = c / max(1, cols - 1)
+                    p, t = eval_homography_deg(req.homography, u, v)
+                    plan.append({
+                        "point_id": idx + 1,
+                        "row": r,
+                        "col": c,
+                        "u": round(u, 4),
+                        "v": round(v, 4),
+                        "pan_deg": round(p + off_pan, 2),
+                        "tilt_deg": round(t + off_tilt, 2),
+                    })
+                    idx += 1
+        cfg = default_mpc_config(
+            backlash_pan_deg=req.backlash_pan_deg,
+            backlash_tilt_deg=req.backlash_tilt_deg,
+        )
+        res = plan_scan_trajectory(
+            homography=req.homography,
+            waypoints=plan,
+            off_pan=off_pan,
+            off_tilt=off_tilt,
+            start_pan=float(bridge.state.get("pan_deg", 0.0)),
+            start_tilt=float(bridge.state.get("tilt_deg", 0.0)),
+            cfg=cfg,
+        )
+        return {"summary": res["summary"], "waypoints": res["waypoints"]}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        _raise_bridge_error(exc)
+
+
+@router.post("/thermal-scan/start")
+def start_thermal_scan(req: ThermalScanStartReq) -> dict[str, Any]:
+    try:
+        return thermal_runner.start_scan(
+            homography=req.homography,
+            rows=req.rows,
+            cols=req.cols,
+            use_ir_offset=req.use_ir_offset,
+            settle_ms=req.settle_ms,
+            ir_wait_ms=req.ir_wait_ms,
+            corners_only=req.corners_only,
+            use_mpc=req.use_mpc,
+            backlash_pan_deg=req.backlash_pan_deg,
+            backlash_tilt_deg=req.backlash_tilt_deg,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        _raise_bridge_error(exc)
+
+
+@router.post("/thermal-scan/stop")
+def stop_thermal_scan() -> dict[str, Any]:
+    thermal_runner.stop_scan()
+    return bridge.stop(reason="thermal_scan_stop")
+
+
+@router.get("/thermal-scan/state")
+def get_thermal_scan_state() -> dict[str, Any]:
+    return thermal_runner.get_state()
+
+
+@router.get("/thermal-scan/history")
+def list_thermal_scan_history() -> dict[str, Any]:
+    return {"scans": store.list_thermal_scans()}
+
+
+@router.get("/thermal-scan/history/{scan_id}")
+def get_thermal_scan_history(scan_id: int) -> dict[str, Any]:
+    item = store.get_thermal_scan(scan_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="热场扫描记录不存在")
+    return item
 
 
 def _check_apply_authorization(
