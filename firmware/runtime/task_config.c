@@ -60,6 +60,10 @@ static const task_desc_t g_config[TASK_ID_COUNT + 1] = {
     }
 };
 
+/* 可覆盖的任务入口表（默认 NULL 表示使用 g_config 的占位入口） */
+static task_entry_t g_entry_override[TASK_ID_COUNT + 1];
+static void        *g_arg_override[TASK_ID_COUNT + 1];
+
 /* 配置任务在任务管理器中的实际 ID（0 表示当前不由本模块持有） */
 static uint16_t g_mgr_ids[TASK_ID_COUNT + 1];
 
@@ -67,6 +71,23 @@ static int id_valid(task_id_t id)
 {
     int v = (int)id;
     return (v >= (int)TASK_ID_SENSOR && v <= (int)TASK_ID_MONITOR);
+}
+
+int task_config_set_entry(task_id_t id, task_entry_t entry, void *arg)
+{
+    if (!id_valid(id) || entry == NULL) return OWL_ERR_PARAM;
+    g_entry_override[id] = entry;
+    g_arg_override[id] = arg;
+    return OWL_OK;
+}
+
+void task_config_reset_entries(void)
+{
+    int i;
+    for (i = 0; i <= TASK_ID_COUNT; i++) {
+        g_entry_override[i] = NULL;
+        g_arg_override[i] = NULL;
+    }
 }
 
 int task_config_count(void)
@@ -95,10 +116,14 @@ int task_config_register_all(void)
     if (task_count() < 0) return OWL_ERR_STATE; /* 任务管理器未初始化 */
 
     for (i = 1; i <= TASK_ID_COUNT; i++) {
-        const task_desc_t *d = &g_config[i];
-        rc = task_register(d);
+        task_desc_t d = g_config[i];
+        if (g_entry_override[i] != NULL) {
+            d.entry = g_entry_override[i];
+            d.arg   = g_arg_override[i];
+        }
+        rc = task_register(&d);
         if (rc < 0) {
-            osal_log(OWL_LOG_ERROR, "task_config", "register %s failed: %d", d->name, rc);
+            osal_log(OWL_LOG_ERROR, "task_config", "register %s failed: %d", d.name, rc);
             /* 原子回滚：只注销本次已注册项 */
             for (j = count - 1; j >= 0; j--) {
                 int rid = registered[j];

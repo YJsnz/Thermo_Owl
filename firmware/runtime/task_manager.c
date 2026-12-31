@@ -130,7 +130,14 @@ static void task_trampoline(void *arg)
                 (void)osal_mutex_unlock(g_lock);
                 if (ops && ops->on_task_done) ops->on_task_done(t->id, used, ops->ctx);
             }
-            next += t->desc.period_ms;
+            {
+                uint32_t period = t->desc.period_ms;
+                if (ops && ops->get_period_ms) {
+                    uint32_t eff_p = ops->get_period_ms(t->id, ops->ctx);
+                    if (eff_p > 0u) period = eff_p;
+                }
+                next += period;
+            }
             for (;;) {
                 int32_t wait = (int32_t)(next - osal_time_now_ms());
                 if (wait <= 0 || t->stop_req) break;

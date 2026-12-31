@@ -24,6 +24,13 @@ const task_desc_t *task_config_get(task_id_t id);
 const char *task_config_name(task_id_t id);
 
 /*
+ * 注入/重置指定任务的业务入口（须在 task_config_register_all 之前调用）。
+ * entry 为 NULL 时返回 OWL_ERR_PARAM；id 非法返回 OWL_ERR_PARAM。
+ */
+int  task_config_set_entry(task_id_t id, task_entry_t entry, void *arg);
+void task_config_reset_entries(void);
+
+/*
  * 统一注册九个系统任务（只注册，不创建线程）。
  * 成功返回实际注册数量（9）；失败返回负错误码，并回滚本次已注册的任务（不留下半注册状态）。
  */
