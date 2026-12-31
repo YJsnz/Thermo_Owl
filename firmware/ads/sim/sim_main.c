@@ -4,9 +4,7 @@
 #include "sim_core.h"
 
 static char file_data[32768];
-typedef struct { unsigned id, task, release, deadline, start, finish, exec, budget, missed, overrun; } sim_csv_row_t;
 static sim_result_t g_result;
-static sim_csv_row_t g_rows[SIM_MAX_EVENTS];
 static int number(const char *s, const char *key, unsigned *v)
 {
     char pat[64]; char *p;
@@ -44,42 +42,39 @@ static const char *policy_name(sched_policy_t p) { return p==SCHED_FIFO?"fifo":p
 int main(int argc, char **argv)
 {
     sim_config_t cfg; ads_task_param_t tasks[SCHED_MAX_TASKS]; sim_result_t *r;
-    sched_policy_t policy; const char *path, *csv; FILE *f; size_t i; sim_csv_row_t *rows;
+    sched_policy_t policy; const char *path, *csv; FILE *f; size_t i;
     if (argc != 4) { fprintf(stderr,"usage: sim_main <fifo|fp|edf|ads> <config.json> <output.csv>\n"); return 2; }
     policy = !strcmp(argv[1],"fifo")?SCHED_FIFO:!strcmp(argv[1],"fp")?SCHED_FIXED_PRIO:!strcmp(argv[1],"edf")?SCHED_EDF:!strcmp(argv[1],"ads")?SCHED_ADS:(sched_policy_t)-1;
     if ((int)policy < 0) { fprintf(stderr,"invalid policy\n"); return 2; }
     path=argv[2]; csv=argv[3]; memset(&cfg,0,sizeof(cfg));
     if (!load_config(path,&cfg,tasks)) { fprintf(stderr,"invalid or unsupported config: %s\n",path); return 2; }
-    r=&g_result; memset(r,0,sizeof(*r)); rows=g_rows; memset(rows,0,sizeof(g_rows));
+    r=&g_result; memset(r,0,sizeof(*r));
     if(sim_run(policy,&cfg,r)!=OWL_OK) return 4;
-    for(i=0;i<r->event_count;i++) if(r->events[i].event==LOG_EVT_RELEASE) {
-        sim_csv_row_t *q=&rows[r->events[i].job_id]; q->id=r->events[i].job_id; q->task=r->events[i].task_id; q->release=r->events[i].time_ms;
-        q->deadline=r->events[i].deadline_ms; q->budget=r->events[i].budget_ms;
-    } else if(r->events[i].job_id<=r->jobs) {
-        sim_csv_row_t *q=&rows[r->events[i].job_id];
-        if(r->events[i].event==LOG_EVT_START && q->start==0u) q->start=r->events[i].time_ms;
-        if(r->events[i].event==LOG_EVT_COMPLETE || r->events[i].event==LOG_EVT_MISS || r->events[i].event==LOG_EVT_OVERRUN) {
-            q->finish=r->events[i].time_ms; q->exec=r->events[i].exec_ms;
-            if(r->events[i].event!=LOG_EVT_COMPLETE) q->missed=1u;
-            if(r->events[i].event==LOG_EVT_OVERRUN) q->overrun=1u;
-        }
-    }
     f=fopen(csv,"wb"); if(!f) return 5;
-    fprintf(f,"job_id,task_id,policy,release_ms,deadline_ms,start_ms,finish_ms,exec_ms,budget_ms,wait_ms,response_ms,missed,overrun\n");
-    for(i=1;i<=r->jobs;i++) if(rows[i].id) {
-        sim_csv_row_t *q=&rows[i];
-        fprintf(f,"%u,%u,%s,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",q->id,q->task,policy_name(policy),q->release,q->deadline,q->start,q->finish,q->exec,q->budget,q->start>=q->release?q->start-q->release:0u,q->finish>=q->release?q->finish-q->release:0u,q->missed,q->overrun);
+    fprintf(f,"job_id,task_id,policy,release_ms,deadline_ms,start_ms,started,finish_ms,exec_ms,budget_ms,wait_ms,response_ms,status,censored,missed,overrun\n");
+    for(i=0;i<r->jobs && i<SIM_MAX_EVENTS;i++) {
+        const sim_job_record_t *q=&r->job_records[i];
+        const char *status=q->status==SIM_JOB_COMPLETE?"complete":q->status==SIM_JOB_DROPPED?"dropped":
+                           q->status==SIM_JOB_OVERRUN?"overrun":q->status==SIM_JOB_CENSORED?"censored":"pending";
+        unsigned missed=(q->status==SIM_JOB_DROPPED || q->status==SIM_JOB_OVERRUN)?1u:0u;
+        unsigned overrun=q->status==SIM_JOB_OVERRUN?1u:0u;
+        unsigned response=(q->status==SIM_JOB_COMPLETE || q->status==SIM_JOB_DROPPED || q->status==SIM_JOB_OVERRUN)?q->finish_ms-q->release_ms:0u;
+        unsigned wait=q->started?q->start_ms-q->release_ms:0u;
+        fprintf(f,"%u,%u,%s,%u,%u,%u,%u,%u,%u,%u,%u,%u,%s,%u,%u,%u\n",
+                q->id,q->task_id,policy_name(policy),q->release_ms,q->deadline_ms,q->start_ms,q->started,
+                q->finish_ms,q->exec_ms,q->budget_ms,wait,response,status,
+                q->status==SIM_JOB_CENSORED?1u:0u,missed,overrun);
     }
     fclose(f);
     {
         char meta_path[1024]; FILE *mf;
         if (snprintf(meta_path,sizeof(meta_path),"%s.metrics.csv",csv) >= (int)sizeof(meta_path)) return 6;
         mf=fopen(meta_path,"wb"); if(!mf)return 5;
-        fprintf(mf,"duration_ms,context_switches,preempts\n%u,%u,%u\n",cfg.duration_ms,r->context_switches,r->preempts);
+        fprintf(mf,"duration_ms,context_switches,preempts,censored_jobs\n%u,%u,%u,%u\n",cfg.duration_ms,r->context_switches,r->preempts,r->censored);
         fclose(mf);
     }
-    printf("policy=%s duration_ms=%u jobs=%u completions=%u misses=%u overruns=%u preempts=%u context_switches=%u cpu_utilization=%.6f events=%u\n",
-        policy_name(policy),r->now_ms,r->jobs,r->completions,r->misses,r->overruns,r->preempts,r->context_switches,
+    printf("policy=%s duration_ms=%u jobs=%u completions=%u misses=%u overruns=%u censored=%u preempts=%u context_switches=%u cpu_utilization=%.6f events=%u\n",
+        policy_name(policy),r->now_ms,r->jobs,r->completions,r->misses,r->overruns,r->censored,r->preempts,r->context_switches,
         (double)r->executed_ms/(double)cfg.duration_ms,(unsigned)r->event_count);
     return 0;
 }

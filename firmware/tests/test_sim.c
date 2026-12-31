@@ -42,6 +42,33 @@ int main(void)
         CHECK(sim_run(SCHED_EDF,&c,a)==OWL_OK); CHECK(a->preempts>0);
         { size_t k; int saw_preempt=0; for(k=0;k<a->event_count;k++) if(a->events[k].event==LOG_EVT_PREEMPT)saw_preempt=1; CHECK(saw_preempt); }
     }
+    {
+        /* Equal-time releases are ordered by task_id, not configuration order. */
+        const ads_task_param_t unsorted[]={{3,20,20,2,3,CRIT_MID},{1,20,20,2,1,CRIT_HIGH},{2,20,20,2,2,CRIT_LOW}};
+        size_t k; unsigned release_n=0; uint16_t seen[3]={0,0,0};
+        c.tasks=unsorted;c.task_count=3;c.duration_ms=1;c.quantum_ms=1;c.feedback_window_ms=50;
+        CHECK(sim_run(SCHED_FIFO,&c,a)==OWL_OK);
+        for(k=0;k<a->event_count;k++) if(a->events[k].event==LOG_EVT_RELEASE && release_n<3) seen[release_n++]=a->events[k].task_id;
+        CHECK(release_n==3); CHECK(seen[0]==1 && seen[1]==2 && seen[2]==3);
+        CHECK(a->job_records[0].task_id==1 && a->job_records[1].task_id==2 && a->job_records[2].task_id==3);
+    }
+    {
+        /* A run horizon right-censors a live job without inventing a terminal event. */
+        const ads_task_param_t long_job[]={{1,100,100,10,1,CRIT_HIGH}};
+        size_t k; int terminal=0;
+        c.tasks=long_job;c.task_count=1;c.duration_ms=2;c.quantum_ms=1;c.feedback_window_ms=50;
+        CHECK(sim_run(SCHED_EDF,&c,a)==OWL_OK);
+        CHECK(a->jobs==1 && a->censored==1 && a->misses==0 && a->completions==0);
+        CHECK(a->job_records[0].status==SIM_JOB_CENSORED && a->job_records[0].started==1);
+        for(k=0;k<a->event_count;k++) if(a->events[k].event==LOG_EVT_COMPLETE || a->events[k].event==LOG_EVT_MISS || a->events[k].event==LOG_EVT_OVERRUN) terminal++;
+        CHECK(terminal==0);
+    }
+    {
+        /* Virtual time zero is a valid first start; a later START cannot replace it. */
+        sim_job_record_t record; memset(&record,0,sizeof(record));
+        sim_record_first_start(&record,0); sim_record_first_start(&record,9);
+        CHECK(record.started==1 && record.start_ms==0);
+    }
     c.quantum_ms=0; CHECK(sim_run(SCHED_EDF,&c,a)==OWL_ERR_PARAM);
     free(a);free(b); printf("sim checks=%u failures=%d\n",checks,fails); return fails?1:0;
 }
