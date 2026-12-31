@@ -276,26 +276,42 @@ int sched_common_pick_next(scheduler_t *s, uint32_t now_ms)
 
     /*
      * Pass 2: expire jobs by ascending slot index (Q-13). Sample immediately
-     * after each successful removal (R-09 option B).
+     * after each successful removal (R-09 option B). Jobs that hit their
+     * deadline become DROPPED/MISS; jobs whose budget is already exhausted
+     * without an intervening on_job_complete become OVERRUN and must not be
+     * scheduled again.
      */
     for (i = 0u; i < impl->task_count; ++i) {
         uint8_t h0;
+        int expired;
+        int exhausted;
         if (impl->jobs[i].state != JOB_STATE_READY &&
             impl->jobs[i].state != JOB_STATE_RUNNING)
             continue;
-        if (now_ms < impl->jobs[i].deadline_ms) continue;
+        expired = (now_ms >= impl->jobs[i].deadline_ms);
+        exhausted = (!expired && impl->jobs[i].executed_ms >= impl->jobs[i].budget_ms);
+        if (!expired && !exhausted) continue;
         if (!job_in_heap(impl, i)) return -1;
         h0 = impl->heap_size;
         if (sched_heap_remove(impl, i) == 0 ||
             impl->heap_size != (uint8_t)(h0 - 1u))
             return -1;
         sched_common_sample_ready_q(impl);
-        impl->jobs[i].state = JOB_STATE_DROPPED;
-        impl->window_miss_jobs += 1u;
-        impl->window_dropped_jobs += 1u;
-        sched_emit_event(impl, now_ms, impl->jobs[i].task_id, LOG_EVT_MISS,
-                         impl->jobs[i].executed_ms, impl->jobs[i].deadline_ms,
-                         impl->jobs[i].budget_ms);
+        if (expired) {
+            impl->jobs[i].state = JOB_STATE_DROPPED;
+            impl->window_miss_jobs += 1u;
+            impl->window_dropped_jobs += 1u;
+            sched_emit_event(impl, now_ms, impl->jobs[i].task_id, LOG_EVT_MISS,
+                             impl->jobs[i].executed_ms, impl->jobs[i].deadline_ms,
+                             impl->jobs[i].budget_ms);
+        } else {
+            impl->jobs[i].state = JOB_STATE_OVERRUN;
+            impl->window_miss_jobs += 1u;
+            impl->window_overrun_jobs += 1u;
+            sched_emit_event(impl, now_ms, impl->jobs[i].task_id, LOG_EVT_OVERRUN,
+                             impl->jobs[i].executed_ms, impl->jobs[i].deadline_ms,
+                             impl->jobs[i].budget_ms);
+        }
         if ((int)impl->jobs[i].task_id == impl->last_running_task)
             impl->last_running_task = -1;
     }

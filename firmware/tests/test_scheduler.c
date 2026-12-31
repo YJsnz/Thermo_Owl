@@ -4315,6 +4315,53 @@ static void test_event_callback_copy_contract_m2_1d(void)
     scheduler_destroy(s);
 }
 
+static void test_budget_exhausted_branches(void)
+{
+    const ads_task_param_t t[1] = {
+        { TASK_ID_SENSOR, 100u, 100u, 10u, 10, CRIT_HIGH }
+    };
+    scheduler_t *s;
+    const scheduler_ops_t *ops;
+    sched_impl_t *impl;
+    load_stats_t st;
+
+    /* Branch A: slice == budget immediately followed by on_job_complete -> DONE. */
+    s = make_scheduler(SCHED_EDF, t, 1, NULL);
+    CHECK(s != NULL);
+    if (s != NULL) {
+        ops = scheduler_get_ops(s);
+        impl = sched_impl_from_public(s);
+        ops->on_release(s, TASK_ID_SENSOR, 0u);
+        CHECK(ops->pick_next(s, 0u) == (int)TASK_ID_SENSOR);
+        ops->on_slice_end(s, TASK_ID_SENSOR, 10u, 10u);
+        CHECK(impl->jobs[0].state == JOB_STATE_RUNNING);
+        ops->on_job_complete(s, TASK_ID_SENSOR, 10u);
+        CHECK(impl->jobs[0].state == JOB_STATE_DONE);
+        CHECK(scheduler_collect_stats(s, 10u, &st) == OWL_OK);
+        CHECK(st.completed_jobs == 1u && st.overrun_jobs == 0u && st.miss_jobs == 0u);
+        scheduler_destroy(s);
+    }
+
+    /* Branch B: slice == budget without on_job_complete -> pick_next marks OVERRUN and refuses reschedule. */
+    s = make_scheduler(SCHED_EDF, t, 1, NULL);
+    CHECK(s != NULL);
+    if (s != NULL) {
+        ops = scheduler_get_ops(s);
+        impl = sched_impl_from_public(s);
+        seq_reset();
+        ops->on_release(s, TASK_ID_SENSOR, 0u);
+        CHECK(ops->pick_next(s, 0u) == (int)TASK_ID_SENSOR);
+        ops->on_slice_end(s, TASK_ID_SENSOR, 10u, 10u);
+        CHECK(ops->pick_next(s, 10u) == -1);
+        CHECK(impl->jobs[0].state == JOB_STATE_OVERRUN);
+        CHECK(impl->heap_size == 0u && impl->last_running_task == -1);
+        CHECK(scheduler_collect_stats(s, 10u, &st) == OWL_OK);
+        CHECK(st.completed_jobs == 0u && st.overrun_jobs == 1u && st.miss_jobs == 1u);
+        CHECK(seq_expect(2u, 10u, TASK_ID_SENSOR, LOG_EVT_OVERRUN, 10u, 100u, 0));
+        scheduler_destroy(s);
+    }
+}
+
 int main(void)
 {
     static const sched_policy_t common_policies[] = {
@@ -4375,6 +4422,7 @@ int main(void)
     test_window_and_idle_boundaries_m2_1d();
     test_full_backlog_and_overwrite_m2_1d();
     test_event_callback_copy_contract_m2_1d();
+    test_budget_exhausted_branches();
     if (failures != 0) {
         printf("[result] %d failure(s)\n", failures);
         return 1;
