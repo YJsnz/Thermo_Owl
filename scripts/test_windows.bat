@@ -22,6 +22,9 @@ if errorlevel 1 set "RC=1"
 echo === test_sim ===
 build\test_sim.exe
 if errorlevel 1 set "RC=1"
+echo === test_osal_openharmony ===
+build\test_osal_openharmony.exe
+if errorlevel 1 set "RC=1"
 popd
 echo [test] combined exit code = %RC%
 endlocal & exit /b %RC%

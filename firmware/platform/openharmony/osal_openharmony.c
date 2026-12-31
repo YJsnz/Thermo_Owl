@@ -5,9 +5,11 @@
  * 说明：
  *   - 仅使用 cmsis_os2.h 公开 API，供 Hi3861 / BearPi 板端移植使用。
  *   - 采用静态对象池，避免运行期动态内存碎片。
- *   - 线程回收使用独立的完成信号量 done_sem，避免依赖 detached 线程退出后的
- *     osThreadGetState 轮询；stop 在 osThreadTerminate 失败时保留槽位并返回错误。
- *   - 尚未在 Hi3861 OpenHarmony SDK 环境编译与上板实测，已提供主机 CMSIS 替身单测。
+ *   - 线程完成与回收以二值信号量 done_sem 作为唯一同步协议：
+ *     trampoline 在 entry 返回后发布 done_sem 并立即 osThreadExit()，此后不再访问槽位；
+ *     join/stop 仅在 osSemaphoreAcquire(done_sem, ...) 返回 osOK（或 stop 调用
+ *     osThreadTerminate 返回 osOK）后才允许删除 done_sem 与清零槽位。
+ *   - 尚未在 Hi3861 OpenHarmony SDK 环境编译与上板实测，已提供主机 CMSIS 替身与交错回归。
  */
 #include "osal.h"
 #include "cmsis_os2.h"
@@ -22,7 +24,6 @@
 struct osal_thread {
     uint8_t in_use;
     uint8_t started;
-    volatile uint8_t done;
     osThreadId_t id;
     osSemaphoreId_t done_sem;
     osThreadAttr_t attr;
@@ -98,14 +99,21 @@ static void release_thread_slot(struct osal_thread *t)
 static void thread_trampoline(void *arg)
 {
     struct osal_thread *t = (struct osal_thread *)arg;
-    if (t != NULL && t->entry != NULL) {
-        t->entry(t->arg);
-    }
+    void (*entry)(void *) = NULL;
+    void *entry_arg = NULL;
+    osSemaphoreId_t sem = NULL;
+
     if (t != NULL) {
-        t->done = 1u;
-        if (t->done_sem != NULL) {
-            (void)osSemaphoreRelease(t->done_sem);
-        }
+        entry = t->entry;
+        entry_arg = t->arg;
+        sem = t->done_sem;
+    }
+    if (entry != NULL) {
+        entry(entry_arg);
+    }
+    /* 发布完成信号量是线程对共享同步对象的最后一次访问 */
+    if (sem != NULL) {
+        (void)osSemaphoreRelease(sem);
     }
     osThreadExit();
 }
@@ -137,7 +145,6 @@ int osal_thread_start(osal_thread_t *t)
 {
     if (t == NULL || t->in_use == 0u) return OWL_ERR_PARAM;
     if (t->started != 0u) return OWL_ERR_STATE;
-    t->done = 0u;
     t->done_sem = osSemaphoreNew(1u, 0u, NULL);
     if (t->done_sem == NULL) return OWL_ERR_STATE;
     t->id = osThreadNew(thread_trampoline, t, &t->attr);
@@ -153,14 +160,27 @@ int osal_thread_start(osal_thread_t *t)
 int osal_thread_stop(osal_thread_t *t)
 {
     if (t == NULL || t->in_use == 0u) return OWL_ERR_PARAM;
-    if (t->started != 0u && t->done == 0u && t->id != NULL) {
+    if (t->started == 0u) {
+        release_thread_slot(t);
+        return OWL_OK;
+    }
+    if (t->done_sem != NULL && osSemaphoreAcquire(t->done_sem, 0u) == osOK) {
+        release_thread_slot(t);
+        return OWL_OK;
+    }
+    if (t->id != NULL) {
         osStatus_t st = osThreadTerminate(t->id);
-        if (st != osOK) {
-            return OWL_ERR_STATE;
+        if (st == osOK) {
+            release_thread_slot(t);
+            return OWL_OK;
         }
     }
-    release_thread_slot(t);
-    return OWL_OK;
+    /* terminate 失败时，仅当线程已在窗口内完成发布才可回收 */
+    if (t->done_sem != NULL && osSemaphoreAcquire(t->done_sem, 0u) == osOK) {
+        release_thread_slot(t);
+        return OWL_OK;
+    }
+    return OWL_ERR_STATE;
 }
 
 int osal_thread_join(osal_thread_t *t, uint32_t timeout_ms)
@@ -168,10 +188,6 @@ int osal_thread_join(osal_thread_t *t, uint32_t timeout_ms)
     osStatus_t st;
     if (t == NULL || t->in_use == 0u) return OWL_ERR_PARAM;
     if (t->started == 0u) {
-        release_thread_slot(t);
-        return OWL_OK;
-    }
-    if (t->done != 0u) {
         release_thread_slot(t);
         return OWL_OK;
     }
@@ -183,7 +199,7 @@ int osal_thread_join(osal_thread_t *t, uint32_t timeout_ms)
         release_thread_slot(t);
         return OWL_OK;
     }
-    if (st == osErrorTimeout) {
+    if (st == osErrorTimeout || st == osErrorResource) {
         return OWL_ERR_TIMEOUT;
     }
     return OWL_ERR_STATE;
