@@ -61,8 +61,11 @@ class CalibrationStore:
                     created_at TEXT NOT NULL,
                     mode TEXT NOT NULL,
                     cal_id INTEGER,
+                    status TEXT NOT NULL DEFAULT 'unknown',
                     total INTEGER NOT NULL,
                     done INTEGER NOT NULL,
+                    valid_count INTEGER NOT NULL DEFAULT 0,
+                    error TEXT NOT NULL DEFAULT '',
                     offset_pan_deg REAL NOT NULL,
                     offset_tilt_deg REAL NOT NULL,
                     t_min_c REAL,
@@ -74,6 +77,13 @@ class CalibrationStore:
                 )
                 """
             )
+            existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(thermal_scans)")}
+            if "status" not in existing_cols:
+                conn.execute("ALTER TABLE thermal_scans ADD COLUMN status TEXT NOT NULL DEFAULT 'unknown'")
+            if "valid_count" not in existing_cols:
+                conn.execute("ALTER TABLE thermal_scans ADD COLUMN valid_count INTEGER NOT NULL DEFAULT 0")
+            if "error" not in existing_cols:
+                conn.execute("ALTER TABLE thermal_scans ADD COLUMN error TEXT NOT NULL DEFAULT ''")
             conn.commit()
 
     def save_version(
@@ -242,29 +252,38 @@ class CalibrationStore:
     def save_thermal_scan(self, scan_state: dict[str, Any], cal_id: int | None = None) -> int:
         now_iso = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
         field = scan_state.get("field") or {}
+        pts = scan_state.get("points", [])
+        valid_count = int(
+            scan_state.get("valid_count", sum(1 for p in pts if p.get("valid") and p.get("t_obj_c") is not None))
+        )
+        status = str(scan_state.get("status") or "unknown")
+        err_msg = str(scan_state.get("error") or "")
         with self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO thermal_scans (
-                    created_at, mode, cal_id, total, done,
+                    created_at, mode, cal_id, status, total, done, valid_count, error,
                     offset_pan_deg, offset_tilt_deg,
                     t_min_c, t_max_c, t_amb_c, elapsed_s,
                     points_json, field_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     now_iso,
-                    str(scan_state.get("mode", "GRID_6x6")),
+                    str(scan_state.get("mode", "GRID_7x7")),
                     int(cal_id) if cal_id is not None else None,
+                    status,
                     int(scan_state.get("total", 0)),
                     int(scan_state.get("done", 0)),
+                    valid_count,
+                    err_msg,
                     float(scan_state.get("offset_pan_deg", 0.0)),
                     float(scan_state.get("offset_tilt_deg", 0.0)),
                     field.get("t_min_c"),
                     field.get("t_max_c"),
                     field.get("t_amb_c"),
                     float(scan_state.get("elapsed_s", 0.0)),
-                    json.dumps(scan_state.get("points", []), ensure_ascii=False),
+                    json.dumps(pts, ensure_ascii=False),
                     json.dumps(field, ensure_ascii=False),
                 ),
             )
@@ -275,7 +294,7 @@ class CalibrationStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT scan_id, created_at, mode, cal_id, total, done,
+                SELECT scan_id, created_at, mode, cal_id, status, total, done, valid_count, error,
                        offset_pan_deg, offset_tilt_deg, t_min_c, t_max_c, t_amb_c, elapsed_s
                 FROM thermal_scans
                 ORDER BY scan_id DESC
@@ -289,8 +308,11 @@ class CalibrationStore:
                 "created_at": r["created_at"],
                 "mode": r["mode"],
                 "cal_id": int(r["cal_id"]) if r["cal_id"] is not None else None,
+                "status": str(r["status"] or "unknown"),
                 "total": int(r["total"]),
                 "done": int(r["done"]),
+                "valid_count": int(r["valid_count"]),
+                "error": str(r["error"] or ""),
                 "offset_pan_deg": float(r["offset_pan_deg"]),
                 "offset_tilt_deg": float(r["offset_tilt_deg"]),
                 "t_min_c": r["t_min_c"],
@@ -305,7 +327,7 @@ class CalibrationStore:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT scan_id, created_at, mode, cal_id, total, done,
+                SELECT scan_id, created_at, mode, cal_id, status, total, done, valid_count, error,
                        offset_pan_deg, offset_tilt_deg, t_min_c, t_max_c, t_amb_c, elapsed_s,
                        points_json, field_json
                 FROM thermal_scans
@@ -321,8 +343,10 @@ class CalibrationStore:
             "created_at": row["created_at"],
             "mode": row["mode"],
             "cal_id": int(row["cal_id"]) if row["cal_id"] is not None else None,
+            "status": str(row["status"] or "unknown"),
             "total": int(row["total"]),
             "done": int(row["done"]),
+            "valid_count": int(row["valid_count"]),
             "current_index": -1,
             "use_ir_offset": True,
             "offset_pan_deg": float(row["offset_pan_deg"]),
@@ -330,5 +354,5 @@ class CalibrationStore:
             "elapsed_s": float(row["elapsed_s"]),
             "points": json.loads(row["points_json"]),
             "field": json.loads(row["field_json"]),
-            "error": "",
+            "error": str(row["error"] or ""),
         }

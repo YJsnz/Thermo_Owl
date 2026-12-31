@@ -202,6 +202,7 @@ class ThermalScanRunner:
             "cal_id": None,
             "total": 0,
             "done": 0,
+            "valid_count": 0,
             "current_index": -1,
             "use_ir_offset": True,
             "use_mpc": False,
@@ -333,6 +334,7 @@ class ThermalScanRunner:
                 "cal_id": cal_id,
                 "total": len(plan),
                 "done": 0,
+                "valid_count": 0,
                 "current_index": 0,
                 "use_ir_offset": bool(use_ir_offset),
                 "use_mpc": bool(use_mpc),
@@ -478,15 +480,34 @@ class ThermalScanRunner:
                     break
 
                 if used_mpc_seg:
-                    wait_ms = settle_ms + ir_wait_ms
+                    move_settle_ms = settle_ms
                 else:
                     d_max = max(abs(pt["pan_deg"] - prev_pan), abs(pt["tilt_deg"] - prev_tilt))
                     est_move_ms = int((d_max / 45.0) * 1000.0) + 300
-                    wait_ms = est_move_ms + settle_ms + ir_wait_ms
+                    move_settle_ms = est_move_ms + settle_ms
                 prev_pan = pt["pan_deg"]
                 prev_tilt = pt["tilt_deg"]
 
-                if not self._sleep_interruptible(wait_ms, job_id, cancel_evt):
+                # Wait for gimbal motion + mechanical settle BEFORE opening the measurement window
+                if not self._sleep_interruptible(move_settle_ms, job_id, cancel_evt):
+                    if not cancel_evt.is_set() and not self._bridge.state.get("armed"):
+                        aborted_reason = "云台在扫描过程中失去授权（ARM），扫描中止"
+                    break
+
+                # Open per-point settled measurement window: capture pre-point seq baseline right now
+                window_start_mono = time.monotonic()
+                pre_pt_seq: int | None = None
+                try:
+                    pre_pt_ir = self._bridge.read_ir()
+                    if pre_pt_ir.get("ir_seq") is not None:
+                        pre_pt_seq = int(pre_pt_ir["ir_seq"])
+                except Exception:
+                    pass
+                min_seq_floor: int | None = last_ir_seq
+                if pre_pt_seq is not None:
+                    min_seq_floor = pre_pt_seq if min_seq_floor is None else max(min_seq_floor, pre_pt_seq)
+
+                if not self._sleep_interruptible(ir_wait_ms, job_id, cancel_evt):
                     if not cancel_evt.is_set() and not self._bridge.state.get("armed"):
                         aborted_reason = "云台在扫描过程中失去授权（ARM），扫描中止"
                     break
@@ -497,14 +518,20 @@ class ThermalScanRunner:
                         aborted_reason = "云台在扫描过程中失去授权（ARM），扫描中止"
                     break
 
+                window_elapsed_ms = int((time.monotonic() - window_start_mono) * 1000.0)
+                max_window_age_ms = min(GimbalSerialBridge.MAX_IR_AGE_MS, max(50, window_elapsed_ms))
+
                 seq = ir.get("ir_seq")
-                if (
+                age_ms = ir.get("ir_age_ms")
+                need_retry = (
                     ir.get("confirmed") is True
                     and ir.get("ir_valid") is True
-                    and seq is not None
-                    and last_ir_seq is not None
-                    and int(seq) <= last_ir_seq
-                ):
+                    and (
+                        (seq is not None and min_seq_floor is not None and int(seq) <= min_seq_floor)
+                        or (age_ms is not None and int(age_ms) > max_window_age_ms)
+                    )
+                )
+                if need_retry:
                     if not self._sleep_interruptible(600, job_id, cancel_evt):
                         if not cancel_evt.is_set() and not self._bridge.state.get("armed"):
                             aborted_reason = "云台在扫描过程中失去授权（ARM），扫描中止"
@@ -514,13 +541,15 @@ class ThermalScanRunner:
                         if not cancel_evt.is_set() and not self._bridge.state.get("armed"):
                             aborted_reason = "云台在扫描过程中失去授权（ARM），扫描中止"
                         break
+                    window_elapsed_ms = int((time.monotonic() - window_start_mono) * 1000.0)
+                    max_window_age_ms = min(GimbalSerialBridge.MAX_IR_AGE_MS, max(50, window_elapsed_ms))
                     seq = ir.get("ir_seq")
+                    age_ms = ir.get("ir_age_ms")
 
                 confirmed = ir.get("confirmed") is True
                 ir_status = str(ir.get("ir_status") or ("unconfirmed" if not confirmed else "error"))
-                age_ms = ir.get("ir_age_ms")
-                age_ok = (age_ms is not None) and (int(age_ms) <= GimbalSerialBridge.MAX_IR_AGE_MS)
-                seq_ok = (seq is not None) and (int(seq) > 0) and (last_ir_seq is None or int(seq) > last_ir_seq)
+                age_ok = (age_ms is not None) and (0 <= int(age_ms) <= max_window_age_ms)
+                seq_ok = (seq is not None) and (int(seq) > 0) and (min_seq_floor is None or int(seq) > min_seq_floor)
 
                 valid = (
                     confirmed
@@ -533,12 +562,10 @@ class ThermalScanRunner:
                 if valid:
                     pt_status = "ok"
                     last_ir_seq = int(seq)
-                elif confirmed and ir.get("ir_valid") is True and seq is not None and last_ir_seq is not None and int(seq) <= last_ir_seq:
-                    pt_status = "stale"
+                elif confirmed and ir.get("ir_valid") is True and (not age_ok or not seq_ok):
+                    pt_status = "stale_window"
                 elif confirmed and seq is None:
                     pt_status = ir_status if ir_status != "ok" else "legacy_unverified"
-                elif confirmed and age_ms is not None and int(age_ms) > GimbalSerialBridge.MAX_IR_AGE_MS:
-                    pt_status = "stale"
                 else:
                     pt_status = ir_status
 
@@ -555,6 +582,7 @@ class ThermalScanRunner:
                     target_pt["actual_pan_deg"] = ir.get("pan_deg")
                     target_pt["actual_tilt_deg"] = ir.get("tilt_deg")
                     self._state["done"] = i + 1
+                    self._state["valid_count"] = sum(1 for p in self._state["points"] if p.get("valid"))
                     self._state["elapsed_s"] = round(time.monotonic() - t0, 1)
                     self._state["field"] = reconstruct_idw_grid(self._state["points"])
 
@@ -566,18 +594,34 @@ class ThermalScanRunner:
         except Exception as exc:
             aborted_reason = str(exc)
         finally:
-            if aborted_reason:
-                with self._lock:
-                    if self._active_job_id == job_id:
-                        self._state["error"] = aborted_reason
-
             snapshot: dict[str, Any] | None = None
             with self._lock:
-                if self._active_job_id == job_id and self._state["done"] > 0 and self._store is not None:
-                    snapshot = {
-                        **self._state,
-                        "points": [dict(p) for p in self._state["points"]],
-                    }
+                if self._active_job_id == job_id:
+                    if aborted_reason:
+                        self._state["error"] = aborted_reason
+                    valid_count = sum(1 for p in self._state["points"] if p.get("valid"))
+                    self._state["valid_count"] = valid_count
+                    self._state["elapsed_s"] = round(time.monotonic() - t0, 1)
+
+                    if cancel_evt.is_set():
+                        final_status = "cancelled"
+                    elif self._state["error"] or self._state["done"] < self._state["total"]:
+                        final_status = "failed"
+                    elif valid_count == 0:
+                        final_status = "failed"
+                        self._state["error"] = "所有测点均无有效温度数据"
+                    elif valid_count < self._state["total"]:
+                        final_status = "partial"
+                    else:
+                        final_status = "completed"
+                    self._state["status"] = final_status
+
+                    if self._state["done"] > 0 and self._store is not None:
+                        snapshot = {
+                            **self._state,
+                            "points": [dict(p) for p in self._state["points"]],
+                        }
+
             saved_id: int | None = None
             persist_err = ""
             if snapshot is not None:
@@ -599,13 +643,9 @@ class ThermalScanRunner:
                             self._state["error"] = (
                                 f"{self._state['error']}；{persist_err}" if self._state["error"] else persist_err
                             )
+                            if self._state["status"] != "cancelled":
+                                self._state["status"] = "failed"
                     self._state["running"] = False
-                    if cancel_evt.is_set():
-                        self._state["status"] = "cancelled"
-                    elif self._state["error"] or self._state["done"] < self._state["total"]:
-                        self._state["status"] = "failed"
-                    else:
-                        self._state["status"] = "completed"
                     self._state["current_index"] = -1
                     self._state["elapsed_s"] = round(time.monotonic() - t0, 1)
                     self._stopping = False

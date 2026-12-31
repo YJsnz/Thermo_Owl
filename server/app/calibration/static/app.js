@@ -993,7 +993,17 @@
       const hs = f.hotspot ? ` · 热点 ${f.hotspot.t_obj_c.toFixed(1)}°C` : "";
       const amb = f.t_amb_c !== null ? ` · 环温 ${f.t_amb_c.toFixed(1)}°C` : "";
       const err = ts.error ? ` · 错误: ${ts.error}` : "";
-      const st = ts.running ? "扫描中" : ts.done > 0 ? "已完成" : "待命";
+      const STATUS_LABELS = {
+        running: "扫描中",
+        stopping: "停止中",
+        completed: "已完成",
+        partial: "部分有效",
+        failed: "失败",
+        cancelled: "已取消",
+        idle: "待命",
+      };
+      const st = ts.running ? "扫描中" : STATUS_LABELS[ts.status] || "待命";
+      const vc = typeof ts.valid_count === "number" ? ` · 有效 ${ts.valid_count}/${ts.total}` : "";
       const off = ts.use_ir_offset
         ? ` · 补偿(${Number(ts.offset_pan_deg).toFixed(2)}°,${Number(ts.offset_tilt_deg).toFixed(2)}°)`
         : " · 未补偿";
@@ -1003,7 +1013,7 @@
       const cov = f.coverage
         ? ` · 实测${f.coverage.measured_cells}/插值${f.coverage.interpolated_cells}/欠采${f.coverage.undersampled_cells}`
         : "";
-      $("thermalStats").textContent = `${st} ${ts.done}/${ts.total} · 耗时 ${ts.elapsed_s}s${off}${mpcTxt}${cov}${hs}${amb}${err}`;
+      $("thermalStats").textContent = `${st} ${ts.done}/${ts.total}${vc} · 耗时 ${ts.elapsed_s}s${off}${mpcTxt}${cov}${hs}${amb}${err}`;
     }
 
     const gw = f.width;
@@ -1102,7 +1112,7 @@
       sel.innerHTML = scans
         .map(
           (s) =>
-            `<option value="${s.scan_id}">#${s.scan_id} ${s.mode} (${s.done}/${s.total}) ${s.t_max_c !== null ? s.t_max_c + "°C" : "--"}</option>`
+            `<option value="${s.scan_id}">#${s.scan_id} ${s.mode} [${s.status || "unknown"} ${s.valid_count ?? s.done}/${s.total}] ${s.t_max_c !== null ? s.t_max_c + "°C" : "--"}</option>`
         )
         .join("");
     } catch {}

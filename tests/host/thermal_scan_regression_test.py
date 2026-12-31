@@ -153,13 +153,13 @@ def test_stop_and_restart_isolation_blocks_old_thread_pollution(tmp_path: Path) 
 
         def read_ir(self) -> dict:
             self.call_count += 1
-            if self.call_count == 1:
-                # Baseline pre-scan read before Point 0
-                return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "t_obj_c": 20.0, "t_amb_c": 20.0, "ir_seq": 1, "pan_deg": 0.0, "tilt_deg": 0.0}
-            if self.call_count == 2:
+            if self.call_count in (1, 2):
+                # Baseline pre-scan read and per-point pre-window read before Point 0
+                return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "t_obj_c": 20.0, "t_amb_c": 20.0, "ir_seq": self.call_count, "pan_deg": 0.0, "tilt_deg": 0.0}
+            if self.call_count == 3:
                 self.entered_read.set()
                 self.release_read.wait(timeout=2.0)
-                return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "t_obj_c": 11.0, "t_amb_c": 20.0, "ir_seq": 2, "pan_deg": 0.0, "tilt_deg": 0.0}
+                return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "t_obj_c": 11.0, "t_amb_c": 20.0, "ir_seq": self.call_count, "pan_deg": 0.0, "tilt_deg": 0.0}
             return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "t_obj_c": 28.0, "t_amb_c": 20.0, "ir_seq": self.call_count, "pan_deg": 0.0, "tilt_deg": 0.0}
 
     store = CalibrationStore(tmp_path / "cal.db")
@@ -356,4 +356,92 @@ def test_busy_exhaustion_disarm_and_disk_full_report_failed(tmp_path: Path) -> N
     assert st_disk["persisted"] is False
     assert "disk full" in st_disk["persist_error"]
     assert "disk full" in st_disk["error"]
+
+
+def test_measurement_window_rejects_pre_settle_samples(tmp_path: Path) -> None:
+    """Incrementing seq with age_ms=2999 (> window elapsed) must be rejected on all points."""
+    hom = _sample_homography()
+
+    class PreSettleBridge:
+        def __init__(self) -> None:
+            self.state = {"connected": True, "armed": True, "pan_deg": 0.0, "tilt_deg": 0.0, "ir_offset_pan_deg": 0.0, "ir_offset_tilt_deg": 0.0}
+            self.seq = 0
+        def goto(self, p: float, t: float) -> dict:
+            return {"confirmed": True}
+        def home(self) -> dict:
+            return {"confirmed": True}
+        def read_ir(self) -> dict:
+            self.seq += 1
+            return {
+                "confirmed": True,
+                "ir_valid": True,
+                "ir_status": "ok",
+                "ir_age_ms": 2999,
+                "ir_seq": self.seq,
+                "t_obj_c": 29.0,
+                "t_amb_c": 22.0,
+                "pan_deg": 0.0,
+                "tilt_deg": 0.0,
+            }
+
+    store = CalibrationStore(tmp_path / "win.db")
+    runner = ThermalScanRunner(PreSettleBridge(), store=store)  # type: ignore[arg-type]
+    runner.start_scan(hom, rows=2, cols=2, use_ir_offset=False, settle_ms=100, ir_wait_ms=100)
+    deadline = time.monotonic() + 15.0
+    while runner.get_state()["running"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    st = runner.get_state()
+    assert st["done"] == 4
+    assert st["valid_count"] == 0
+    assert st["status"] == "failed"
+    assert all(not p["valid"] and p["status"] == "stale_window" for p in st["points"])
+
+    hist = store.list_thermal_scans()
+    assert len(hist) == 1
+    assert hist[0]["status"] == "failed"
+    assert hist[0]["valid_count"] == 0
+    assert hist[0]["error"] != ""
+    replayed = store.get_thermal_scan(hist[0]["scan_id"])
+    assert replayed is not None
+    assert replayed["status"] == "failed"
+    assert replayed["valid_count"] == 0
+    assert replayed["error"] != ""
+
+
+def test_partial_scan_status_persisted_and_replayed(tmp_path: Path) -> None:
+    """2 valid + 2 invalid points must end with status='partial' and persist cleanly."""
+    hom = _sample_homography()
+
+    class PartialBridge:
+        def __init__(self) -> None:
+            self.state = {"connected": True, "armed": True, "pan_deg": 0.0, "tilt_deg": 0.0, "ir_offset_pan_deg": 0.0, "ir_offset_tilt_deg": 0.0}
+            self.seq = 0
+            self.reads = 0
+        def goto(self, p: float, t: float) -> dict:
+            return {"confirmed": True}
+        def home(self) -> dict:
+            return {"confirmed": True}
+        def read_ir(self) -> dict:
+            self.reads += 1
+            self.seq += 1
+            # Points 2 & 3 (reads after point 1) fail
+            if self.reads >= 6:
+                return {"confirmed": True, "ir_valid": False, "ir_status": "error", "ir_age_ms": 0, "ir_seq": self.seq, "t_obj_c": None, "t_amb_c": None, "pan_deg": 0.0, "tilt_deg": 0.0}
+            return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 20, "ir_seq": self.seq, "t_obj_c": 24.0, "t_amb_c": 21.0, "pan_deg": 0.0, "tilt_deg": 0.0}
+
+    store = CalibrationStore(tmp_path / "part.db")
+    runner = ThermalScanRunner(PartialBridge(), store=store)  # type: ignore[arg-type]
+    runner.start_scan(hom, rows=2, cols=2, use_ir_offset=False, settle_ms=100, ir_wait_ms=100)
+    deadline = time.monotonic() + 15.0
+    while runner.get_state()["running"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    st = runner.get_state()
+    assert st["done"] == 4
+    assert st["valid_count"] == 2
+    assert st["status"] == "partial"
+
+    replayed = store.get_thermal_scan(st["scan_id"])
+    assert replayed is not None
+    assert replayed["status"] == "partial"
+    assert replayed["valid_count"] == 2
 
