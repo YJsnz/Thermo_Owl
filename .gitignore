@@ -1,1 +1,3 @@
 /build/fit-gauges/
+/build/*.log
+/build/*.exe
