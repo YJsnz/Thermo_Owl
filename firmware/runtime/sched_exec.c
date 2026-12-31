@@ -133,6 +133,21 @@ static void release_due(sched_exec_t *e, uint32_t now)
 }
 
 /*
+ * 从调度核心同步每个任务的有效周期（ADS 过载压缩或恢复后会更新 effective.period_ms）。
+ */
+static void sync_effective_periods(sched_exec_t *e)
+{
+    int i;
+    for (i = 0; i < (int)e->task_count; ++i) {
+        ads_task_param_t eff;
+        if (scheduler_get_effective_param(e->sched, e->task_ids[i], &eff) == OWL_OK &&
+            eff.period_ms > 0u) {
+            e->period_ms[i] = eff.period_ms;
+        }
+    }
+}
+
+/*
  * 窗口边界：每窗口只调用一次 collect_stats + on_feedback。
  * 若 now 已跨过多个窗口，只采样一次并把边界推进到 now 之后的下一窗口。
  */
@@ -140,8 +155,10 @@ static void maybe_feedback(sched_exec_t *e, uint32_t now)
 {
     load_stats_t stats;
     if (!time_reached(now, e->next_feedback_ms)) return;
-    if (scheduler_collect_stats(e->sched, now, &stats) == OWL_OK)
+    if (scheduler_collect_stats(e->sched, now, &stats) == OWL_OK) {
         e->ops->on_feedback(e->sched, &stats);
+        sync_effective_periods(e);
+    }
     e->diag_feedback_windows++;
     do {
         e->next_feedback_ms += e->cfg.feedback_window_ms;
