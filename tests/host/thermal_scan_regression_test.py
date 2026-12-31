@@ -154,10 +154,13 @@ def test_stop_and_restart_isolation_blocks_old_thread_pollution(tmp_path: Path) 
         def read_ir(self) -> dict:
             self.call_count += 1
             if self.call_count == 1:
+                # Baseline pre-scan read before Point 0
+                return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "t_obj_c": 20.0, "t_amb_c": 20.0, "ir_seq": 1, "pan_deg": 0.0, "tilt_deg": 0.0}
+            if self.call_count == 2:
                 self.entered_read.set()
                 self.release_read.wait(timeout=2.0)
-                return {"confirmed": True, "ir_valid": True, "t_obj_c": 11.0, "t_amb_c": 20.0, "ir_seq": 1, "pan_deg": 0.0, "tilt_deg": 0.0}
-            return {"confirmed": True, "ir_valid": True, "t_obj_c": 28.0, "t_amb_c": 20.0, "ir_seq": self.call_count, "pan_deg": 0.0, "tilt_deg": 0.0}
+                return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "t_obj_c": 11.0, "t_amb_c": 20.0, "ir_seq": 2, "pan_deg": 0.0, "tilt_deg": 0.0}
+            return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "t_obj_c": 28.0, "t_amb_c": 20.0, "ir_seq": self.call_count, "pan_deg": 0.0, "tilt_deg": 0.0}
 
     store = CalibrationStore(tmp_path / "cal.db")
     bb = BlockingBridge()
@@ -256,3 +259,101 @@ def test_unconfirmed_ir_offset_not_saved_and_scan_binds_cal_id(tmp_path: Path) -
         cal_router.store = orig_store
         cal_router.bridge = orig_bridge
         cal_router.thermal_runner = orig_runner
+
+
+def test_legacy_bogus_and_old_age_ir_replies_rejected() -> None:
+    replies = iter([
+        "OK IR t_obj=25.0 t_amb=20.0 valid=1 offset_pan=+0.00 offset_tilt=+0.00",  # legacy no seq/age/status
+        "OK IR t_obj=25.0 t_amb=20.0 valid=1 amb_valid=1 seq=1 age_ms=5000 status=ok offset_pan=+0.00 offset_tilt=+0.00",  # stale age
+        "OK IR t_obj=25.0 t_amb=20.0 valid=1 amb_valid=1 seq=2 age_ms=100 status=bogus offset_pan=+0.00 offset_tilt=+0.00",  # unknown status
+    ])
+
+    def _handler(cmd: str) -> str | None:
+        if cmd == "STOP":
+            return "OK STOP pwm=0 armed=0"
+        return next(replies, None)
+
+    bridge = GimbalSerialBridge(serial_factory=lambda: FakeSerial(_handler))
+    try:
+        bridge.connect("FAKE1")
+        r_legacy = bridge.read_ir()
+        assert r_legacy["confirmed"] is True and r_legacy["ir_valid"] is False
+        assert r_legacy["t_obj_c"] is None and r_legacy["ir_status"] == "legacy_unverified"
+
+        r_old = bridge.read_ir()
+        assert r_old["confirmed"] is True and r_old["ir_valid"] is False
+        assert r_old["t_obj_c"] is None and r_old["ir_status"] == "stale"
+
+        r_bogus = bridge.read_ir()
+        assert r_bogus["confirmed"] is True and r_bogus["ir_valid"] is False
+        assert r_bogus["t_obj_c"] is None and r_bogus["ir_status"].startswith("invalid_status:")
+    finally:
+        bridge.disconnect()
+
+
+def test_duplicate_coordinates_do_not_inflate_coverage() -> None:
+    pts = [
+        {"u": 0.5, "v": 0.5, "pan_deg": 0.0, "tilt_deg": 0.0, "t_obj_c": 24.0, "t_amb_c": 22.0, "valid": True},
+        {"u": 0.5, "v": 0.5, "pan_deg": 0.0, "tilt_deg": 0.0, "t_obj_c": 25.0, "t_amb_c": 22.0, "valid": True},
+        {"u": 0.5, "v": 0.5, "pan_deg": 0.0, "tilt_deg": 0.0, "t_obj_c": 26.0, "t_amb_c": 22.0, "valid": True},
+    ]
+    field = reconstruct_idw_grid(pts)
+    non_null = sum(1 for row in field["grid"] for v in row if v is not None)
+    assert non_null == 1
+    assert field["coverage"]["measured_cells"] == 1
+    assert field["coverage"]["interpolated_cells"] == 0
+
+
+def test_busy_exhaustion_disarm_and_disk_full_report_failed(tmp_path: Path) -> None:
+    from server.app.calibration.serial_bridge import DeviceCommandError
+
+    hom = _sample_homography()
+
+    # 1) Continuous ERR BUSY must fail, never report completed
+    class BusyBridge:
+        state = {"connected": True, "armed": True, "pan_deg": 0.0, "tilt_deg": 0.0, "ir_offset_pan_deg": 0.0, "ir_offset_tilt_deg": 0.0}
+        def goto(self, p: float, t: float) -> dict:
+            raise DeviceCommandError("ERR BUSY", delivery="rejected", reply="ERR BUSY")
+        def home(self) -> dict:
+            return {"confirmed": True}
+        def read_ir(self) -> dict:
+            return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "ir_seq": 1, "t_obj_c": 20.0, "t_amb_c": 20.0, "pan_deg": 0.0, "tilt_deg": 0.0}
+
+    r_busy = ThermalScanRunner(BusyBridge(), store=CalibrationStore(tmp_path / "b.db"))  # type: ignore[arg-type]
+    r_busy.start_scan(hom, rows=2, cols=2, use_ir_offset=False, settle_ms=100, ir_wait_ms=100)
+    deadline = time.monotonic() + 8.0
+    while r_busy.get_state()["running"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    st_busy = r_busy.get_state()
+    assert st_busy["status"] == "failed"
+    assert st_busy["done"] == 0
+    assert "BUSY" in st_busy["error"]
+
+    # 2) Disk full on SQLite save must fail explicitly, never silently completed
+    class DiskFullStore:
+        def save_thermal_scan(self, snapshot: dict, cal_id: int | None = None) -> int:
+            raise OSError("disk full")
+
+    class GoodBridge:
+        def __init__(self) -> None:
+            self.state = {"connected": True, "armed": True, "pan_deg": 0.0, "tilt_deg": 0.0, "ir_offset_pan_deg": 0.0, "ir_offset_tilt_deg": 0.0}
+            self.seq = 0
+        def goto(self, p: float, t: float) -> dict:
+            return {"confirmed": True}
+        def home(self) -> dict:
+            return {"confirmed": True}
+        def read_ir(self) -> dict:
+            self.seq += 1
+            return {"confirmed": True, "ir_valid": True, "ir_status": "ok", "ir_age_ms": 10, "ir_seq": self.seq, "t_obj_c": 24.5, "t_amb_c": 21.0, "pan_deg": 0.0, "tilt_deg": 0.0}
+
+    r_disk = ThermalScanRunner(GoodBridge(), store=DiskFullStore())  # type: ignore[arg-type]
+    r_disk.start_scan(hom, rows=2, cols=2, use_ir_offset=False, settle_ms=100, ir_wait_ms=100)
+    deadline = time.monotonic() + 10.0
+    while r_disk.get_state()["running"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    st_disk = r_disk.get_state()
+    assert st_disk["status"] == "failed"
+    assert st_disk["persisted"] is False
+    assert "disk full" in st_disk["persist_error"]
+    assert "disk full" in st_disk["error"]
+
