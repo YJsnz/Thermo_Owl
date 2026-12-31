@@ -11,7 +11,9 @@
 #define DHT11_RESP_HIGH_TIMEOUT_US    140u
 #define DHT11_BIT_LOW_MIN_US          25u
 #define DHT11_BIT_LOW_TIMEOUT_US      110u
-#define DHT11_BIT_ZERO_MIN_US         16u
+/* Hi3861 LOS_GetCpuCycle polling (~3.7 us/poll) shifts logic-0 high pulses
+ * to 14..18 us; 10 us keeps glitch (<10 us) and deadband (41..53 us) guards. */
+#define DHT11_BIT_ZERO_MIN_US         10u
 #define DHT11_BIT_ZERO_MAX_US         40u
 #define DHT11_BIT_ONE_MIN_US          54u
 #define DHT11_BIT_ONE_MAX_US          110u

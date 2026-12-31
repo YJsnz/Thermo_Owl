@@ -229,6 +229,15 @@ static void test_waveform_wrap_and_errors(void)
     uint8_t dummy_raw[5];
     assert(OwlDht11DecodePulses(deadband, dummy_raw) == OWL_DHT11_BAD_DATA);
 
+    /* 8b. Hi3861 polling shifts logic-0 high pulses to 14 us (valid); 8 us glitch rejected */
+    uint32_t hi3861_zero[40];
+    for (unsigned i = 0; i < 40u; ++i) {
+        hi3861_zero[i] = 14u;
+    }
+    assert(OwlDht11DecodePulses(hi3861_zero, dummy_raw) == OWL_DHT11_OK);
+    hi3861_zero[3] = 8u;
+    assert(OwlDht11DecodePulses(hi3861_zero, dummy_raw) == OWL_DHT11_BAD_DATA);
+
     /* 9. Late edge match after timeout (single read_pin costs 1000 us > 60 us timeout) must timeout */
     fake.count = 0u;
     fake.idx = 0u;
