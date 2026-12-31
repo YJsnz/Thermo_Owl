@@ -37,7 +37,11 @@ echo [build] compiling test_sim.exe ...
 gcc -std=c11 -Wall -Wextra -O2 -Ifirmware\include -Ifirmware\ads -Ifirmware\ads\sim firmware\ads\ads_heap.c firmware\ads\sched_core.c firmware\ads\sched_common.c firmware\ads\sched_fifo.c firmware\ads\sched_fp.c firmware\ads\sched_edf.c firmware\ads\sched_ads.c firmware\ads\sim\sim_core.c firmware\tests\test_sim.c -o build\test_sim.exe
 if errorlevel 1 goto fail
 
-echo [build] OK: thermo_owl, six test executables, and sim_main
+echo [build] compiling test_osal_openharmony.exe ...
+gcc -std=c11 -Wall -Wextra -Werror -O2 -Ifirmware\include -Ifirmware\tests\mock_cmsis firmware\platform\openharmony\osal_openharmony.c firmware\tests\test_osal_openharmony.c -o build\test_osal_openharmony.exe
+if errorlevel 1 goto fail
+
+echo [build] OK: thermo_owl, seven test executables, and sim_main
 popd
 goto :eof
 
