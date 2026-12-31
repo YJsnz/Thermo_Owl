@@ -1,0 +1,31 @@
+py : D:\Python312\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette
+.testclient` is deprecated; install `httpx2` instead.
+所在位置 行:2 字符: 1
++ py -m unittest discover -s server/tests -v *> build\server_tests.log; ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (D:\Python312\Li...ttpx2` instead.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+  from starlette.testclient import TestClient as TestClient  # noqa
+test_batch_transaction_and_concurrent_writer (test_server.ServerTests.test_batch_transaction_and_concurrent_writer) ...
+ ok
+test_censored_metrics_keep_m2_release_denominator (test_server.ServerTests.test_censored_metrics_keep_m2_release_denomi
+nator) ... ok
+test_command_ack_correlation_and_non_regressing_state (test_server.ServerTests.test_command_ack_correlation_and_non_reg
+ressing_state) ... ok
+test_contract_validation_topic_identity_and_bad_payload (test_server.ServerTests.test_contract_validation_topic_identit
+y_and_bad_payload) ... ok
+test_fastapi_rest_websocket_cursor_command_and_shutdown (test_server.ServerTests.test_fastapi_rest_websocket_cursor_com
+mand_and_shutdown) ... ok
+test_mqtt_disconnect_reconnect_resubscribes_and_qos_publish (test_server.ServerTests.test_mqtt_disconnect_reconnect_res
+ubscribes_and_qos_publish) ... ok
+test_point_scan_query_and_replay (test_server.ServerTests.test_point_scan_query_and_replay) ... ok
+test_shared_experiment_metrics_match_existing_cli (test_server.ServerTests.test_shared_experiment_metrics_match_existin
+g_cli) ... ok
+test_sqlite_schema_insert_read_and_duplicate_dedup (test_server.ServerTests.test_sqlite_schema_insert_read_and_duplicat
+e_dedup) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.995s
+
+OK

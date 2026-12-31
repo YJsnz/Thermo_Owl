@@ -1,7 +1,5 @@
-# 数据访问
+# 遥测存储
 
-管理 SQLite 单写队列、批事务、历史查询和游标。
+`Database` 通过 `server/migrations` 执行版本化 schema；`SingleWriter` 是唯一写线程，将并发调用合并进有界批事务。每条 v1 上行消息先写统一 `events` 游标，再写类型表；失败或唯一键冲突在同一事务中回滚/去重。读取使用独立短连接和 WAL。
 
-用重复消息验证唯一键，标定记录只追加。表结构变更放 server/migrations。
-
-[开发清单](../../../TODO.md)
+环境/OS/ACK 消息按 `(device, boot_id, message_type, seq)` 去重；point 同时按该消息键与契约 point key `(device, boot_id, scan_id, point_id, attempt)` 去重。标定版本继续由已有 `CalibrationStore` 使用单独的 `calibration.db` 管理。
