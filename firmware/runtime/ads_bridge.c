@@ -9,6 +9,10 @@
 #include "ads_bridge.h"
 #include <string.h>
 
+#define PERMIT_STOP   0u
+#define PERMIT_GO     1u
+#define PERMIT_REJECT 2u
+
 static const ads_params_t k_bridge_default_params = {
     1u, 200u, 70u, 150u, 50u, 800u, 20u, 8u, 3u, 110u, 0u, 0u
 };
@@ -30,16 +34,41 @@ static int find_slot_locked(const ads_bridge_t *b, uint16_t task_id)
 static void bridge_event_sink(void *user, const exec_log_t *ev)
 {
     ads_bridge_t *b = (ads_bridge_t *)user;
+    int slot;
     if (b == NULL || ev == NULL) return;
     if (ev->event == LOG_EVT_COMPLETE) {
         b->diag.completed++;
     } else if (ev->event == LOG_EVT_MISS) {
-        if (b->in_release != 0u) {
+        b->diag.misses++;
+        if (b->in_release != 0u && ev->task_id == b->release_task_id) {
             b->last_release_dropped = 1u;
         }
-        b->diag.misses++;
+        slot = find_slot_locked(b, ev->task_id);
+        if (slot >= 0 && b->waiting[slot] != 0u) {
+            b->pending_reject[slot] = 1u;
+        }
     } else if (ev->event == LOG_EVT_OVERRUN) {
         b->diag.overruns++;
+        slot = find_slot_locked(b, ev->task_id);
+        if (slot >= 0 && b->waiting[slot] != 0u) {
+            b->pending_reject[slot] = 1u;
+        }
+    }
+}
+
+static void flush_pending_rejects_locked(ads_bridge_t *b)
+{
+    int i;
+    uint8_t rej_tok = PERMIT_REJECT;
+    for (i = 0; i < b->task_count; ++i) {
+        if (b->pending_reject[i] == 0u) continue;
+        b->pending_reject[i] = 0u;
+        if (b->waiting[i] != 0u && b->permit_q[i] != NULL) {
+            b->waiting[i] = 0u;
+            if (osal_queue_send(b->permit_q[i], &rej_tok, 0u) == OWL_OK) {
+                b->diag.expired_waiters++;
+            }
+        }
     }
 }
 
@@ -62,8 +91,9 @@ static void maybe_feedback_locked(ads_bridge_t *b, uint32_t now_ms)
 static void wake_all_waiters_locked(ads_bridge_t *b)
 {
     int i;
-    uint8_t stop_tok = 0u;
+    uint8_t stop_tok = PERMIT_STOP;
     for (i = 0; i < b->task_count; ++i) {
+        b->pending_reject[i] = 0u;
         if (b->waiting[i] != 0u && b->permit_q[i] != NULL) {
             b->waiting[i] = 0u;
             (void)osal_queue_send(b->permit_q[i], &stop_tok, 0u);
@@ -75,10 +105,11 @@ static void dispatch_next_locked(ads_bridge_t *b, uint32_t now_ms)
 {
     int picked;
     int slot;
-    uint8_t go_tok = 1u;
+    uint8_t go_tok = PERMIT_GO;
     if (b->active_running != 0u || b->stopping != 0u) return;
 
     picked = b->ops->pick_next(b->sched, now_ms);
+    flush_pending_rejects_locked(b);
     if (picked <= 0) return;
 
     slot = find_slot_locked(b, (uint16_t)picked);
@@ -104,6 +135,7 @@ static int bridge_on_task_ready(uint16_t task_id, void *ctx)
     int rc;
     osal_queue_t *pq = NULL;
     uint8_t tok = 0u;
+    uint8_t stale = 0u;
 
     if (b == NULL || b->initialized == 0u) return OWL_ERR_STATE;
 
@@ -123,10 +155,19 @@ static int bridge_on_task_ready(uint16_t task_id, void *ctx)
     now_ms = osal_time_now_ms();
     maybe_feedback_locked(b, now_ms);
 
+    pq = b->permit_q[slot];
+    while (osal_queue_recv(pq, &stale, 0u) == OWL_OK) {
+        /* drain any leftover token from an earlier cycle */
+    }
+    b->pending_reject[slot] = 0u;
+
+    b->release_task_id = task_id;
     b->in_release = 1u;
     b->last_release_dropped = 0u;
     b->ops->on_release(b->sched, task_id, now_ms);
     b->in_release = 0u;
+    b->release_task_id = 0u;
+    flush_pending_rejects_locked(b);
 
     if (b->last_release_dropped != 0u) {
         b->diag.rejected++;
@@ -134,16 +175,18 @@ static int bridge_on_task_ready(uint16_t task_id, void *ctx)
         return OWL_ERR_FULL;
     }
 
-    pq = b->permit_q[slot];
     b->waiting[slot] = 1u;
     dispatch_next_locked(b, now_ms);
     (void)osal_mutex_unlock(b->lock);
 
     rc = osal_queue_recv(pq, &tok, OSAL_WAIT_FOREVER);
-    if (rc != OWL_OK || tok == 0u) {
-        return OWL_ERR_STATE;
+    if (rc == OWL_OK && tok == PERMIT_GO) {
+        return OWL_OK;
     }
-    return OWL_OK;
+    if (rc == OWL_OK && tok == PERMIT_REJECT) {
+        return OWL_ERR_TIMEOUT;
+    }
+    return OWL_ERR_STATE;
 }
 
 static void bridge_on_task_done(uint16_t task_id, uint32_t exec_ms, void *ctx)
@@ -158,6 +201,7 @@ static void bridge_on_task_done(uint16_t task_id, uint32_t exec_ms, void *ctx)
     b->diag.callbacks_done++;
     b->ops->on_slice_end(b->sched, task_id, slice, now_ms);
     b->ops->on_job_complete(b->sched, task_id, now_ms);
+    flush_pending_rejects_locked(b);
     maybe_feedback_locked(b, now_ms);
     if (b->active_running != 0u && b->active_task_id == task_id) {
         b->active_running = 0u;

@@ -22,6 +22,7 @@ typedef struct {
     uint32_t feedback_windows; /* 已结算反馈窗口数 */
     uint32_t overruns;         /* 累计超预算事件数 */
     uint32_t misses;           /* 累计截止违约事件数 */
+    uint32_t expired_waiters;  /* 等待许可期间被核心丢弃并唤醒否决的次数 */
 } ads_bridge_diag_t;
 
 typedef struct {
@@ -33,10 +34,12 @@ typedef struct {
     uint8_t has_last_window;
     sched_policy_t policy;
     uint16_t active_task_id;
+    uint16_t release_task_id;
     int task_count;
     uint16_t task_ids[SCHED_MAX_TASKS];
     osal_queue_t *permit_q[SCHED_MAX_TASKS];
     uint8_t waiting[SCHED_MAX_TASKS];
+    uint8_t pending_reject[SCHED_MAX_TASKS];
     scheduler_t *sched;
     const scheduler_ops_t *ops;
     osal_mutex_t *lock;

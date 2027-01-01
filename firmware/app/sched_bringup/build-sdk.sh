@@ -13,6 +13,15 @@ if [[ ! -f "$build_gn" ]]; then
   exit 1
 fi
 
+lock_file="$sdk/.thermo_sched_bringup.lock"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$lock_file"
+  if ! flock -n 9; then
+    echo "ERROR: another build-sdk.sh run holds $lock_file" >&2
+    exit 1
+  fi
+fi
+
 backup="$(mktemp)"
 stamp="$(mktemp)"
 demo="$(mktemp -d "$sample/thermo_sched_bringup.XXXXXX")"
@@ -22,7 +31,7 @@ cp "$build_gn" "$backup"
 cleanup() {
   cp "$backup" "$build_gn"
   rm -rf "$demo"
-  rm -f "$backup" "$stamp"
+  rm -f "$backup" "$stamp" "$lock_file"
 }
 trap cleanup EXIT
 

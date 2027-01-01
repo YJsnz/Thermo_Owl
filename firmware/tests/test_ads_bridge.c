@@ -325,12 +325,76 @@ static void test_boundaries(void)
     owl_shared_state_deinit();
 }
 
+static void check_waiting_miss_policy(sched_policy_t pol, const char *label)
+{
+    static const ads_task_param_t tasks[2] = {
+        { TASK_ID_SENSOR,    200u, 200u, 80u, 24, CRIT_HIGH }, /* holder */
+        { TASK_ID_ALGORITHM, 100u,  15u, 10u, 26, CRIT_HIGH }  /* short deadline waiter */
+    };
+    ads_params_t cfg = { 1u, 10000u, 70u, 150u, 50u, 800u, 20u, 8u, 3u, 110u, 0u, 0u };
+    ads_bridge_t bridge;
+    const task_sched_ops_t *ops;
+    osal_mutex_t *log_lock = osal_mutex_create();
+    uint16_t order[2] = { 0u, 0u };
+    int order_len = 0;
+    waiter_ctx_t w;
+    osal_thread_t *t;
+    ads_bridge_diag_t diag;
+    char msg[96];
+
+    memset(&bridge, 0, sizeof(bridge));
+    CHECK(ads_bridge_init(&bridge, pol, tasks, 2, &cfg) == OWL_OK, label);
+    ops = ads_bridge_ops(&bridge);
+
+    CHECK(ops->on_task_ready(TASK_ID_SENSOR, ops->ctx) == OWL_OK, "B07 holder acquires slot");
+
+    memset(&w, 0, sizeof(w));
+    w.ops = ops; w.task_id = TASK_ID_ALGORITHM; w.log_lock = log_lock;
+    w.order = order; w.order_len = &order_len; w.exec_ms = 2u;
+    w.rc = 123;
+
+    t = osal_thread_create("w_miss", waiter_thread_entry, &w, 4096u, 16);
+    (void)osal_thread_start(t);
+    osal_sleep_ms(35u); /* exceed Algorithm's 15 ms deadline while Sensor holds slot */
+
+    ops->on_task_done(TASK_ID_SENSOR, 35u, ops->ctx);
+
+    /* Must return cleanly WITHOUT calling ads_bridge_shutdown(). */
+    CHECK(osal_thread_join(t, 2000u) == OWL_OK, "B07 expired waiter returns without shutdown");
+    snprintf(msg, sizeof(msg), "B07 %s expired waiter rc=TIMEOUT got %d", label, w.rc);
+    CHECK(w.rc == OWL_ERR_TIMEOUT, msg);
+
+    CHECK(ads_bridge_get_diag(&bridge, &diag) == OWL_OK &&
+          diag.misses >= 1u && diag.expired_waiters >= 1u,
+          "B07 miss and expired_waiters counted");
+
+    /* Next period recovery: Algorithm must be able to acquire and complete cleanly. */
+    CHECK(ops->on_task_ready(TASK_ID_ALGORITHM, ops->ctx) == OWL_OK,
+          "B07 next-period release succeeds after miss");
+    ops->on_task_done(TASK_ID_ALGORITHM, 1u, ops->ctx);
+    CHECK(ads_bridge_get_diag(&bridge, &diag) == OWL_OK && diag.completed >= 1u,
+          "B07 next-period completion counted");
+
+    ads_bridge_deinit(&bridge);
+    osal_mutex_destroy(log_lock);
+}
+
+static void test_waiting_miss_recovery(void)
+{
+    printf("-- B07 waiting miss reject & next-period recovery --\n");
+    check_waiting_miss_policy(SCHED_FIFO,       "FIFO");
+    check_waiting_miss_policy(SCHED_FIXED_PRIO, "FIXED_PRIO");
+    check_waiting_miss_policy(SCHED_EDF,        "EDF");
+    check_waiting_miss_policy(SCHED_ADS,        "ADS");
+}
+
 int main(void)
 {
     test_nine_threads_with_ads();
     test_overload_suppression_and_period_sync();
     test_four_policy_execution_order();
     test_completion_and_window_accounting();
+    test_waiting_miss_recovery();
     test_m1_positional_compat();
     test_boundaries();
     printf("ads_bridge checks=%u failures=%u\n", g_checks, g_fails);
