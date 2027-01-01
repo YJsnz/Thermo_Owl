@@ -47,9 +47,11 @@ void owl_shared_state_deinit(void)
 
 int owl_shared_write_sensor(const owl_sensor_snapshot_t *snap)
 {
+    int rc;
     if (snap == NULL) return OWL_ERR_PARAM;
     if (!g_inited) return OWL_ERR_STATE;
-    (void)osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    rc = osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
     g_sensor = *snap;
     (void)osal_mutex_unlock(g_snap_lock);
     return OWL_OK;
@@ -57,9 +59,11 @@ int owl_shared_write_sensor(const owl_sensor_snapshot_t *snap)
 
 int owl_shared_read_sensor(owl_sensor_snapshot_t *out)
 {
+    int rc;
     if (out == NULL) return OWL_ERR_PARAM;
     if (!g_inited) return OWL_ERR_STATE;
-    (void)osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    rc = osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
     *out = g_sensor;
     (void)osal_mutex_unlock(g_snap_lock);
     return OWL_OK;
@@ -67,9 +71,11 @@ int owl_shared_read_sensor(owl_sensor_snapshot_t *out)
 
 int owl_shared_write_algo(const owl_algo_snapshot_t *snap)
 {
+    int rc;
     if (snap == NULL) return OWL_ERR_PARAM;
     if (!g_inited) return OWL_ERR_STATE;
-    (void)osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    rc = osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
     g_algo = *snap;
     (void)osal_mutex_unlock(g_snap_lock);
     return OWL_OK;
@@ -77,9 +83,11 @@ int owl_shared_write_algo(const owl_algo_snapshot_t *snap)
 
 int owl_shared_read_algo(owl_algo_snapshot_t *out)
 {
+    int rc;
     if (out == NULL) return OWL_ERR_PARAM;
     if (!g_inited) return OWL_ERR_STATE;
-    (void)osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    rc = osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
     *out = g_algo;
     (void)osal_mutex_unlock(g_snap_lock);
     return OWL_OK;

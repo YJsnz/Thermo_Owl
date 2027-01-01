@@ -34,14 +34,18 @@ defines = [
 启动后每秒由 `MonitorTask` 输出一次调度统计：
 
 ```text
-[  1000][INFO][sched] win=5 adm=38 rej=0 cmp=37 miss=0 ovr=0 util=850 temp_mc=24100
+[  1000][INFO][sched] win=5 adm=38 rej=0 cb=37 cmp=37 miss=0 ovr=0 p_miss=0 p_ovr=0 c_miss=0 c_ovr=0 cfg_util_pm=850 temp_mc=24100
 ```
 
-- `win`：已处理的 ADS 反馈窗口数
-- `adm` / `rej`：放行 / 过载抑制拒绝次数
-- `cmp`：已完成作业次数
-- `miss` / `ovr`：当前窗口截止期违约与超预算次数
-- `util`：当前有效利用率（千分比，`850` 表示 `0.85`）
+- `win`：已结算的 ADS 反馈窗口数
+- `adm` / `rej`：经 `pick_next()` 放行 / 过载抑制拒绝次数
+- `cb` / `cmp`：真实回调结束次数 / 核心发出 `LOG_EVT_COMPLETE` 的正常完成次数（超预算或违约作业计入 `cb`，不计入 `cmp`）
+- `miss` / `ovr`：累计截止期违约与超预算次数
+- `p_miss` / `p_ovr`：上一已结算窗口的违约与超预算次数
+- `c_miss` / `c_ovr`：当前未结算窗口的违约与超预算次数
+- `cfg_util_pm`：当前配置预算利用率（配置 `budget/period` 之和，千分比，`850` 表示 `0.85`；非实测 CPU 利用率）
+
+> 说明：当前执行粒度为单次完整回调（非函数内抢占）；`exec_ms` 为壁钟耗时（含抢占与阻塞），不作为实际 CPU 服务量。
 
 ## 当前边界
 

@@ -3,7 +3,8 @@
  * @brief   线程安全 ADS 桥接层实现。
  *
  * 所有对单线程 scheduler_t 核心的访问均由 osal_mutex_t lock 串行化，
- * 可安全挂载到 task_manager 的 9 条独立线程上。
+ * 并通过每任务 depth-1 许可队列将实际执行顺序与 pick_next() 决策对齐。
+ * 说明：当前执行粒度为单次完整回调（非函数内抢占）；exec_ms 为壁钟耗时。
  */
 #include "ads_bridge.h"
 #include <string.h>
@@ -17,12 +18,25 @@ static int time_reached(uint32_t now, uint32_t target)
     return (int32_t)(now - target) >= 0;
 }
 
+static int find_slot_locked(const ads_bridge_t *b, uint16_t task_id)
+{
+    int i;
+    for (i = 0; i < b->task_count; ++i) {
+        if (b->task_ids[i] == task_id) return i;
+    }
+    return -1;
+}
+
 static void bridge_event_sink(void *user, const exec_log_t *ev)
 {
     ads_bridge_t *b = (ads_bridge_t *)user;
     if (b == NULL || ev == NULL) return;
-    if (ev->event == LOG_EVT_MISS) {
-        b->last_release_dropped = 1u;
+    if (ev->event == LOG_EVT_COMPLETE) {
+        b->diag.completed++;
+    } else if (ev->event == LOG_EVT_MISS) {
+        if (b->in_release != 0u) {
+            b->last_release_dropped = 1u;
+        }
         b->diag.misses++;
     } else if (ev->event == LOG_EVT_OVERRUN) {
         b->diag.overruns++;
@@ -32,8 +46,11 @@ static void bridge_event_sink(void *user, const exec_log_t *ev)
 static void maybe_feedback_locked(ads_bridge_t *b, uint32_t now_ms)
 {
     load_stats_t st;
+    if (b->cfg.feedback_window_ms == 0u) return;
     if (!time_reached(now_ms, b->next_feedback_ms)) return;
     if (scheduler_collect_stats(b->sched, now_ms, &st) == OWL_OK) {
+        b->last_window = st;
+        b->has_last_window = 1u;
         b->ops->on_feedback(b->sched, &st);
     }
     b->diag.feedback_windows++;
@@ -42,28 +59,91 @@ static void maybe_feedback_locked(ads_bridge_t *b, uint32_t now_ms)
     } while (time_reached(now_ms, b->next_feedback_ms));
 }
 
+static void wake_all_waiters_locked(ads_bridge_t *b)
+{
+    int i;
+    uint8_t stop_tok = 0u;
+    for (i = 0; i < b->task_count; ++i) {
+        if (b->waiting[i] != 0u && b->permit_q[i] != NULL) {
+            b->waiting[i] = 0u;
+            (void)osal_queue_send(b->permit_q[i], &stop_tok, 0u);
+        }
+    }
+}
+
+static void dispatch_next_locked(ads_bridge_t *b, uint32_t now_ms)
+{
+    int picked;
+    int slot;
+    uint8_t go_tok = 1u;
+    if (b->active_running != 0u || b->stopping != 0u) return;
+
+    picked = b->ops->pick_next(b->sched, now_ms);
+    if (picked <= 0) return;
+
+    slot = find_slot_locked(b, (uint16_t)picked);
+    if (slot < 0 || b->waiting[slot] == 0u || b->permit_q[slot] == NULL) {
+        return;
+    }
+    b->waiting[slot] = 0u;
+    b->active_running = 1u;
+    b->active_task_id = (uint16_t)picked;
+    if (osal_queue_send(b->permit_q[slot], &go_tok, 0u) == OWL_OK) {
+        b->diag.admitted++;
+    } else {
+        b->active_running = 0u;
+        b->active_task_id = 0u;
+    }
+}
+
 static int bridge_on_task_ready(uint16_t task_id, void *ctx)
 {
     ads_bridge_t *b = (ads_bridge_t *)ctx;
     uint32_t now_ms;
-    int rc = OWL_OK;
-    if (b == NULL || b->initialized == 0u) return OWL_OK;
+    int slot;
+    int rc;
+    osal_queue_t *pq = NULL;
+    uint8_t tok = 0u;
 
-    (void)osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    if (b == NULL || b->initialized == 0u) return OWL_ERR_STATE;
+
+    rc = osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
+
+    if (b->stopping != 0u) {
+        (void)osal_mutex_unlock(b->lock);
+        return OWL_ERR_STATE;
+    }
+    slot = find_slot_locked(b, task_id);
+    if (slot < 0 || b->permit_q[slot] == NULL) {
+        (void)osal_mutex_unlock(b->lock);
+        return OWL_ERR_PARAM;
+    }
+
     now_ms = osal_time_now_ms();
     maybe_feedback_locked(b, now_ms);
+
+    b->in_release = 1u;
     b->last_release_dropped = 0u;
     b->ops->on_release(b->sched, task_id, now_ms);
+    b->in_release = 0u;
+
     if (b->last_release_dropped != 0u) {
         b->diag.rejected++;
-        rc = OWL_ERR_FULL;
-    } else {
-        (void)b->ops->pick_next(b->sched, now_ms);
-        b->diag.admitted++;
-        rc = OWL_OK;
+        (void)osal_mutex_unlock(b->lock);
+        return OWL_ERR_FULL;
     }
+
+    pq = b->permit_q[slot];
+    b->waiting[slot] = 1u;
+    dispatch_next_locked(b, now_ms);
     (void)osal_mutex_unlock(b->lock);
-    return rc;
+
+    rc = osal_queue_recv(pq, &tok, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK || tok == 0u) {
+        return OWL_ERR_STATE;
+    }
+    return OWL_OK;
 }
 
 static void bridge_on_task_done(uint16_t task_id, uint32_t exec_ms, void *ctx)
@@ -73,12 +153,17 @@ static void bridge_on_task_done(uint16_t task_id, uint32_t exec_ms, void *ctx)
     uint32_t slice = (exec_ms == 0u) ? 1u : exec_ms;
     if (b == NULL || b->initialized == 0u) return;
 
-    (void)osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    if (osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER) != OWL_OK) return;
     now_ms = osal_time_now_ms();
+    b->diag.callbacks_done++;
     b->ops->on_slice_end(b->sched, task_id, slice, now_ms);
     b->ops->on_job_complete(b->sched, task_id, now_ms);
     maybe_feedback_locked(b, now_ms);
-    b->diag.completed++;
+    if (b->active_running != 0u && b->active_task_id == task_id) {
+        b->active_running = 0u;
+        b->active_task_id = 0u;
+    }
+    dispatch_next_locked(b, now_ms);
     (void)osal_mutex_unlock(b->lock);
 }
 
@@ -89,7 +174,7 @@ static uint32_t bridge_get_period_ms(uint16_t task_id, void *ctx)
     uint32_t period = 0u;
     if (b == NULL || b->initialized == 0u) return 0u;
 
-    (void)osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    if (osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER) != OWL_OK) return 0u;
     if (scheduler_get_effective_param(b->sched, task_id, &eff) == OWL_OK) {
         period = eff.period_ms;
     }
@@ -97,10 +182,22 @@ static uint32_t bridge_get_period_ms(uint16_t task_id, void *ctx)
     return period;
 }
 
+static void destroy_permit_queues(ads_bridge_t *b)
+{
+    int i;
+    for (i = 0; i < (int)SCHED_MAX_TASKS; ++i) {
+        if (b->permit_q[i] != NULL) {
+            osal_queue_destroy(b->permit_q[i]);
+            b->permit_q[i] = NULL;
+        }
+    }
+}
+
 int ads_bridge_init(ads_bridge_t *b, sched_policy_t policy,
                     const ads_task_param_t *tasks, int task_count,
                     const ads_params_t *params)
 {
+    int i;
     int rc;
     if (b == NULL || tasks == NULL || task_count < 1 ||
         task_count > (int)SCHED_MAX_TASKS) {
@@ -113,8 +210,21 @@ int ads_bridge_init(ads_bridge_t *b, sched_policy_t policy,
     b->lock = osal_mutex_create();
     if (b->lock == NULL) return OWL_ERR_NOMEM;
 
+    b->task_count = task_count;
+    for (i = 0; i < task_count; ++i) {
+        b->task_ids[i] = tasks[i].task_id;
+        b->permit_q[i] = osal_queue_create(sizeof(uint8_t), 1u);
+        if (b->permit_q[i] == NULL) {
+            destroy_permit_queues(b);
+            osal_mutex_destroy(b->lock);
+            b->lock = NULL;
+            return OWL_ERR_NOMEM;
+        }
+    }
+
     b->sched = scheduler_create(policy);
     if (b->sched == NULL) {
+        destroy_permit_queues(b);
         osal_mutex_destroy(b->lock);
         b->lock = NULL;
         return OWL_ERR_FULL;
@@ -122,16 +232,18 @@ int ads_bridge_init(ads_bridge_t *b, sched_policy_t policy,
     b->ops = scheduler_get_ops(b->sched);
     if (b->ops == NULL) {
         scheduler_destroy(b->sched);
-        osal_mutex_destroy(b->lock);
         b->sched = NULL;
+        destroy_permit_queues(b);
+        osal_mutex_destroy(b->lock);
         b->lock = NULL;
         return OWL_ERR_STATE;
     }
     rc = b->ops->init(b->sched, tasks, task_count, &b->cfg);
     if (rc != OWL_OK) {
         scheduler_destroy(b->sched);
-        osal_mutex_destroy(b->lock);
         b->sched = NULL;
+        destroy_permit_queues(b);
+        osal_mutex_destroy(b->lock);
         b->lock = NULL;
         return rc;
     }
@@ -141,25 +253,40 @@ int ads_bridge_init(ads_bridge_t *b, sched_policy_t policy,
     b->task_ops.name = b->ops->name;
     b->task_ops.on_task_ready = bridge_on_task_ready;
     b->task_ops.on_task_done = bridge_on_task_done;
-    b->task_ops.get_period_ms = bridge_get_period_ms;
     b->task_ops.ctx = b;
+    b->task_ops.get_period_ms = bridge_get_period_ms;
     b->initialized = 1u;
     return OWL_OK;
 }
 
+void ads_bridge_shutdown(ads_bridge_t *b)
+{
+    if (b == NULL || b->initialized == 0u || b->lock == NULL) return;
+    if (osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER) != OWL_OK) return;
+    b->stopping = 1u;
+    wake_all_waiters_locked(b);
+    (void)osal_mutex_unlock(b->lock);
+}
+
 void ads_bridge_deinit(ads_bridge_t *b)
 {
+    osal_mutex_t *lk;
     if (b == NULL || b->initialized == 0u) return;
-    if (b->lock != NULL) (void)osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    lk = b->lock;
+    if (lk != NULL && osal_mutex_lock(lk, OSAL_WAIT_FOREVER) != OWL_OK) {
+        return;
+    }
+    b->stopping = 1u;
+    wake_all_waiters_locked(b);
     if (b->sched != NULL) {
         (void)scheduler_set_event_sink(b->sched, NULL, NULL);
         scheduler_destroy(b->sched);
         b->sched = NULL;
     }
+    destroy_permit_queues(b);
     b->initialized = 0u;
-    if (b->lock != NULL) {
-        osal_mutex_t *lk = b->lock;
-        b->lock = NULL;
+    b->lock = NULL;
+    if (lk != NULL) {
         (void)osal_mutex_unlock(lk);
         osal_mutex_destroy(lk);
     }
@@ -176,7 +303,8 @@ int ads_bridge_get_stats(ads_bridge_t *b, load_stats_t *out)
     int rc;
     if (b == NULL || out == NULL) return OWL_ERR_PARAM;
     if (b->initialized == 0u) return OWL_ERR_STATE;
-    (void)osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    rc = osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
     rc = scheduler_collect_stats(b->sched, osal_time_now_ms(), out);
     (void)osal_mutex_unlock(b->lock);
     return rc;
@@ -184,10 +312,29 @@ int ads_bridge_get_stats(ads_bridge_t *b, load_stats_t *out)
 
 int ads_bridge_get_diag(ads_bridge_t *b, ads_bridge_diag_t *out)
 {
+    int rc;
     if (b == NULL || out == NULL) return OWL_ERR_PARAM;
     if (b->initialized == 0u) return OWL_ERR_STATE;
-    (void)osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    rc = osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
     *out = b->diag;
+    (void)osal_mutex_unlock(b->lock);
+    return OWL_OK;
+}
+
+int ads_bridge_get_last_window(ads_bridge_t *b, load_stats_t *out, uint8_t *has_out)
+{
+    int rc;
+    if (b == NULL || out == NULL) return OWL_ERR_PARAM;
+    if (b->initialized == 0u) return OWL_ERR_STATE;
+    rc = osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
+    if (b->has_last_window != 0u) {
+        *out = b->last_window;
+    } else {
+        memset(out, 0, sizeof(*out));
+    }
+    if (has_out != NULL) *has_out = b->has_last_window;
     (void)osal_mutex_unlock(b->lock);
     return OWL_OK;
 }
@@ -199,7 +346,8 @@ int ads_bridge_get_effective_period(ads_bridge_t *b, uint16_t task_id,
     int rc;
     if (b == NULL || period_ms_out == NULL) return OWL_ERR_PARAM;
     if (b->initialized == 0u) return OWL_ERR_STATE;
-    (void)osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    rc = osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
     rc = scheduler_get_effective_param(b->sched, task_id, &eff);
     (void)osal_mutex_unlock(b->lock);
     if (rc == OWL_OK) *period_ms_out = eff.period_ms;
