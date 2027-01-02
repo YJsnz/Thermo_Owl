@@ -6,8 +6,8 @@
 
 已实现 BearPi-HM Nano 串口心跳自检，并在替换开发板上验证。其余板级功能、服务和页面仍在开发。
 
-- [总体设计](docs/Thermo_Owl_总体设计方案.md) 包含设备清单、接线、交互和验收顺序。
-- [技术设计](docs/Thermo_Owl_技术设计说明书.md) 包含接口、算法、调度和实验约束。
+- [总体设计](docs/设计方案.md) 包含设备清单、接线、交互和验收顺序。
+- [技术设计](docs/技术说明.md) 包含接口、算法、调度和实验约束。
 - [项目结构](docs/项目结构设计.md) 说明代码归属、线程协作和测试安排。
 
 ## 板级自检构建与下载
@@ -24,4 +24,4 @@ python build.py BearPi-HM_Nano
 
 [开发任务与验收清单](TODO.md) · [固件](firmware/README.md) · [服务端](server/README.md) · [工作台](web/README.md) · [测试](tests/README.md)
 
-[品牌标识使用规范](docs/品牌标识使用规范.md)提供总标识与产品标识素材及使用说明。
+[品牌标识使用规范](docs/design_system/品牌标识使用规范.md)提供总标识与产品标识素材及使用说明。
