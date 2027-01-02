@@ -43,7 +43,7 @@
         <div class="hig-card gantt-card">
           <div class="card-head">
             <div class="head-left">
-              <h2 class="panel-title">九线程实时执行甘特图</h2>
+              <h2 class="panel-title">{{ mainView === 'timeline' ? '九线程实时执行甘特图' : 'IPC 线程通信与资源拓扑' }}</h2>
               <span class="pill-tag">ADS v2 · EDF-VD</span>
               <span class="pill-tag" :class="hiCrit ? 'pill-tag--hi' : 'pill-tag--lo'">
                 {{ hiCrit ? 'HI-CRIT 模式' : 'LO-CRIT 模式' }}
@@ -51,10 +51,26 @@
               <span v-if="stopFlash > 0" class="pill-tag pill-tag--hi">STOP 抢占</span>
             </div>
             <div class="head-right">
-              <span class="legend-chip"><i class="ld ld-hi"></i>HI 关键</span>
-              <span class="legend-chip"><i class="ld ld-lo"></i>LO 弹性</span>
-              <span class="legend-chip"><i class="ld ld-ghost"></i>降级/丢弃</span>
+              <div class="mini-seg" role="tablist" aria-label="视图切换">
+                <button
+                  type="button"
+                  class="mini-seg-btn"
+                  :class="{ 'is-active': mainView === 'timeline' }"
+                  @click="mainView = 'timeline'"
+                >
+                  时间轴
+                </button>
+                <button
+                  type="button"
+                  class="mini-seg-btn"
+                  :class="{ 'is-active': mainView === 'ipc' }"
+                  @click="mainView = 'ipc'"
+                >
+                  IPC 拓扑
+                </button>
+              </div>
               <button
+                v-if="mainView === 'timeline'"
                 type="button"
                 class="gantt-pause-btn"
                 :title="ganttPaused ? '继续滚动' : '暂停查看'"
@@ -65,7 +81,9 @@
             </div>
           </div>
 
+          <!-- View 1: True RTOS Gantt (CPU0 strip + VD flags + Flow arrows) -->
           <div
+            v-show="mainView === 'timeline'"
             ref="ganttWrapRef"
             class="gantt-wrap"
             @mousemove="onGanttMove"
@@ -91,6 +109,71 @@
             </div>
           </div>
 
+          <!-- View 2: IPC Actor & Resource Topology -->
+          <div v-if="mainView === 'ipc'" class="ipc-wrap">
+            <svg class="ipc-svg" viewBox="0 0 640 300" aria-label="九线程 IPC 通信拓扑图">
+              <defs>
+                <filter id="glow-dot" x="-50%" y="-50%" width="200%" height="200%">
+                  <feGaussianBlur stdDeviation="2.2" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+
+              <!-- Column labels -->
+              <text x="90" y="20" text-anchor="middle" class="ipc-col-lbl">HI 关键线程</text>
+              <text x="320" y="20" text-anchor="middle" class="ipc-col-lbl">内核 IPC / 同步原语</text>
+              <text x="546" y="20" text-anchor="middle" class="ipc-col-lbl">LO 弹性线程</text>
+
+              <!-- Links + animated packet dots -->
+              <g v-for="lnk in ipcLinks" :key="lnk.id" :class="{ 'is-dim': lnk.dim }">
+                <path
+                  :id="`ipc-p-${lnk.id}`"
+                  :d="lnk.d"
+                  fill="none"
+                  :stroke="lnk.color"
+                  :stroke-width="lnk.dim ? 1.2 : 1.8"
+                  :stroke-dasharray="lnk.dim ? '4 4' : 'none'"
+                  :opacity="lnk.dim ? 0.35 : 0.72"
+                />
+                <circle
+                  v-if="!lnk.dim"
+                  r="3.2"
+                  :fill="lnk.color"
+                  filter="url(#glow-dot)"
+                >
+                  <animateMotion :dur="lnk.dur" repeatCount="indefinite" :path="lnk.d" />
+                </circle>
+              </g>
+
+              <!-- Nodes -->
+              <g v-for="n in ipcNodes" :key="n.id" :transform="`translate(${n.x}, ${n.y})`" :class="{ 'is-dim': n.dim }">
+                <rect
+                  :x="-n.w / 2"
+                  :y="-n.h / 2"
+                  :width="n.w"
+                  :height="n.h"
+                  :rx="n.hub ? 8 : 11"
+                  class="ipc-node-bg"
+                  :stroke="n.color"
+                  :stroke-width="n.hub ? 1.4 : 1.6"
+                  :stroke-dasharray="n.dim ? '4 3' : 'none'"
+                />
+                <circle v-if="!n.hub" :cx="-n.w / 2 + 12" cy="0" r="4" :fill="n.color" />
+                <text
+                  :x="n.hub ? 0 : 4"
+                  y="4"
+                  text-anchor="middle"
+                  class="ipc-node-txt"
+                >
+                  {{ n.label }}
+                </text>
+              </g>
+            </svg>
+          </div>
+
           <!-- Synchronized U(t) Utilization Ribbon -->
           <div class="util-ribbon">
             <span class="ribbon-label">U(t) 实时负载</span>
@@ -101,16 +184,45 @@
             </svg>
             <span class="ribbon-val">{{ utilizationPct }}%</span>
           </div>
+
+          <!-- Item 4: Kernel Event Log Ticker -->
+          <div class="kernel-log" aria-label="内核调度事件轨">
+            <div v-for="ev in kernelEvents" :key="ev.id" class="kl-row">
+              <span class="kl-ts">{{ ev.ts }}</span>
+              <span class="kl-tag" :class="`kl-tag--${ev.level}`">{{ ev.tag }}</span>
+              <span class="kl-msg">{{ ev.detail }}</span>
+            </div>
+          </div>
         </div>
 
         <!-- Lower Dual-Panel Kernel Health Deck -->
         <div class="health-deck">
           <div class="hig-card stack-card">
             <div class="card-head">
-              <h2 class="panel-title">九线程栈高水位与运行态</h2>
-              <span class="sub-meta">安全线 75% · 最大 {{ maxStackPct }}%</span>
+              <h2 class="panel-title">
+                {{ leftDeckView === 'stack' ? '九线程栈高水位与运行态' : 'SensorTask 抖动与响应分布' }}
+              </h2>
+              <div class="mini-seg" role="tablist" aria-label="左下卡片切换">
+                <button
+                  type="button"
+                  class="mini-seg-btn"
+                  :class="{ 'is-active': leftDeckView === 'stack' }"
+                  @click="leftDeckView = 'stack'"
+                >
+                  栈水位
+                </button>
+                <button
+                  type="button"
+                  class="mini-seg-btn"
+                  :class="{ 'is-active': leftDeckView === 'jitter' }"
+                  @click="leftDeckView = 'jitter'"
+                >
+                  抖动分布
+                </button>
+              </div>
             </div>
-            <div class="stack-list">
+
+            <div v-if="leftDeckView === 'stack'" class="stack-list">
               <div v-for="t in threadViews" :key="t.name" class="stack-row">
                 <div class="stack-id">
                   <i class="crit-dot" :style="{ background: t.color }"></i>
@@ -126,6 +238,40 @@
                 </div>
                 <span class="stack-pct" :class="{ 'is-bad': t.stackPct >= 75 }">{{ t.stackPct }}%</span>
                 <span class="state-chip" :class="t.stateClass">{{ t.stateLabel }}</span>
+              </div>
+            </div>
+
+            <!-- Item 3: SensorTask Period Jitter Scatter Plot -->
+            <div v-else class="jitter-view">
+              <svg class="jitter-svg" viewBox="0 0 360 156" aria-label="周期抖动散点分布图">
+                <!-- Deadline 5.0ms -->
+                <line x1="28" y1="18" x2="352" y2="18" stroke="rgba(255,59,48,0.75)" stroke-width="1.2" stroke-dasharray="4 3" />
+                <text x="352" y="13" text-anchor="end" class="j-lbl j-lbl--red">Deadline 5.0ms</text>
+                <!-- p99 -->
+                <line x1="28" :y1="jitterY(jitterStats.p99)" x2="352" :y2="jitterY(jitterStats.p99)" stroke="rgba(255,149,0,0.8)" stroke-width="1" stroke-dasharray="3 3" />
+                <text x="24" :y="jitterY(jitterStats.p99) + 3" text-anchor="end" class="j-lbl j-lbl--orange">p99</text>
+                <!-- p50 -->
+                <line x1="28" :y1="jitterY(jitterStats.p50)" x2="352" :y2="jitterY(jitterStats.p50)" stroke="rgba(0,122,255,0.65)" stroke-width="1" stroke-dasharray="3 3" />
+                <text x="24" :y="jitterY(jitterStats.p50) + 3" text-anchor="end" class="j-lbl j-lbl--blue">p50</text>
+                <!-- Base axis -->
+                <line x1="28" y1="140" x2="352" y2="140" stroke="rgba(120,120,128,0.3)" stroke-width="1" />
+                <text x="24" y="143" text-anchor="end" class="j-lbl">0</text>
+                <!-- Scatter points -->
+                <circle
+                  v-for="(pt, idx) in jitterSamples"
+                  :key="idx"
+                  :cx="32 + (idx / Math.max(1, jitterSamples.length - 1)) * 316"
+                  :cy="jitterY(pt)"
+                  r="2.4"
+                  :fill="pt > 3.6 ? '#ff3b30' : pt > jitterStats.p99 ? '#ff9500' : '#007aff'"
+                  opacity="0.78"
+                />
+              </svg>
+              <div class="jitter-pills">
+                <span class="jp">p50 <strong>{{ jitterStats.p50.toFixed(2) }}ms</strong></span>
+                <span class="jp">p99 <strong>{{ jitterStats.p99.toFixed(2) }}ms</strong></span>
+                <span class="jp">Max <strong>{{ jitterStats.max.toFixed(2) }}ms</strong></span>
+                <span class="jp jp--ok">余量 <strong>{{ Math.max(0, 5.0 - jitterStats.max).toFixed(2) }}ms</strong></span>
               </div>
             </div>
           </div>
@@ -277,12 +423,37 @@ const baseThreads = [
 ]
 
 // Live scheduler state controllable by AI Agent tools
+const mainView = ref('timeline')
+const leftDeckView = ref('stack')
 const hiCrit = ref(false)
 const burstLoad = ref(false)
 const elasticScale = ref(1.0)
 const sensorQos = ref(false)
 const ganttPaused = ref(false)
 const stopFlash = ref(0)
+
+const kernelEvents = ref([
+  { id: 1, ts: '+00:00.120', tag: 'ADS_V2', level: 'ok', detail: 'EDF-VD mixed-crit scheduler initialized (9 threads)' },
+  { id: 2, ts: '+00:00.264', tag: 'IPC', level: 'info', detail: 'EnvQueue & UartRingBuf bound; I2C Mutex ready' },
+  { id: 3, ts: '+00:00.418', tag: 'VD_OK', level: 'ok', detail: 'HI task set passed virtual deadline check (Miss=0)' },
+])
+let nextEvId = 4
+
+function pushKernelEvent(tag, detail, level = 'info') {
+  const s = (simTime / 1000).toFixed(3).padStart(6, '0')
+  kernelEvents.value = [
+    { id: nextEvId++, ts: `+00:${s}`, tag, level, detail },
+    ...kernelEvents.value,
+  ].slice(0, 3)
+}
+
+function seedJitter(target = 1.2) {
+  return Array.from({ length: 64 }, (_, i) => {
+    const wave = Math.sin(i * 0.7) * 0.25 + Math.cos(i * 1.9) * 0.18
+    return Number(Math.max(0.35, Math.min(4.8, target * 0.65 + wave + (i % 13 === 0 ? 0.55 : 0))).toFixed(2))
+  })
+}
+const jitterSamples = ref(seedJitter(1.2))
 
 const ganttCanvasRef = ref(null)
 const ganttWrapRef = ref(null)
@@ -446,6 +617,56 @@ const utilRibbonLine = computed(() =>
 
 const utilRibbonArea = computed(() => `${utilRibbonLine.value} L400,28 L0,28 Z`)
 
+function jitterY(val) {
+  const clamped = Math.max(0, Math.min(5.2, Number(val) || 0))
+  return 140 - (clamped / 5.2) * 122
+}
+
+const jitterStats = computed(() => {
+  const sorted = [...jitterSamples.value].sort((a, b) => a - b)
+  const p50 = sorted[Math.floor(sorted.length * 0.5)] ?? 0
+  const p99 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.96))] ?? 0
+  const max = sorted[sorted.length - 1] ?? 0
+  return { p50, p99, max }
+})
+
+const ipcNodes = computed(() => {
+  const loDim = hiCrit.value || elasticScale.value > 1.05
+  return [
+    { id: 'stop', label: 'StopGuard', x: 90, y: 54, w: 112, h: 28, color: '#ff3b30', dim: false, hub: false },
+    { id: 'sensor', label: 'SensorTask', x: 90, y: 106, w: 112, h: 28, color: '#007aff', dim: false, hub: false },
+    { id: 'motion', label: 'MotionTask', x: 90, y: 158, w: 112, h: 28, color: '#ff9500', dim: false, hub: false },
+    { id: 'kalman', label: 'KalmanTask', x: 90, y: 210, w: 112, h: 28, color: '#34c759', dim: false, hub: false },
+    { id: 'uart', label: 'UartBridge', x: 90, y: 262, w: 112, h: 28, color: '#0a84ff', dim: false, hub: false },
+
+    { id: 'sem', label: 'StopSem', x: 320, y: 66, w: 116, h: 26, color: '#ff3b30', dim: false, hub: true },
+    { id: 'i2c', label: 'I2C Mutex', x: 320, y: 126, w: 116, h: 26, color: '#ff9500', dim: false, hub: true },
+    { id: 'envq', label: 'EnvQueue', x: 320, y: 188, w: 116, h: 26, color: '#34c759', dim: false, hub: true },
+    { id: 'ring', label: 'UartRingBuf', x: 320, y: 250, w: 116, h: 26, color: '#0a84ff', dim: false, hub: true },
+
+    { id: 'recon', label: 'ReconTask', x: 546, y: 80, w: 112, h: 28, color: '#af52de', dim: false, hub: false },
+    { id: 'oled', label: 'OledUiTask', x: 546, y: 138, w: 112, h: 28, color: '#5856d6', dim: loDim, hub: false },
+    { id: 'mqtt', label: 'MqttTask', x: 546, y: 196, w: 112, h: 28, color: '#30b0c7', dim: loDim, hub: false },
+    { id: 'log', label: 'LogTask', x: 546, y: 254, w: 112, h: 28, color: '#8e8e93', dim: loDim, hub: false },
+  ]
+})
+
+const ipcLinks = computed(() => {
+  const loDim = hiCrit.value || elasticScale.value > 1.05
+  return [
+    { id: 'l1', d: 'M146,54 C204,54 204,66 262,66', color: '#ff3b30', dur: '1.1s', dim: false },
+    { id: 'l2', d: 'M146,106 C204,106 204,126 262,126', color: '#007aff', dur: '1.4s', dim: false },
+    { id: 'l3', d: 'M146,158 C204,158 204,126 262,126', color: '#ff9500', dur: '1.7s', dim: false },
+    { id: 'l4', d: 'M146,210 C204,210 204,188 262,188', color: '#34c759', dur: '1.5s', dim: false },
+    { id: 'l5', d: 'M146,262 C204,262 204,250 262,250', color: '#0a84ff', dur: '1.3s', dim: false },
+
+    { id: 'l6', d: 'M378,66 C434,66 434,80 490,80', color: '#af52de', dur: '2.0s', dim: false },
+    { id: 'l7', d: 'M378,188 C434,188 434,138 490,138', color: '#5856d6', dur: '2.2s', dim: loDim },
+    { id: 'l8', d: 'M378,188 C434,188 434,196 490,196', color: '#30b0c7', dur: '2.4s', dim: loDim },
+    { id: 'l9', d: 'M378,250 C434,250 434,254 490,254', color: '#8e8e93', dur: '2.8s', dim: loDim },
+  ]
+})
+
 function pushUtilSample() {
   const next = utilHistory.value.slice(1)
   next.push(utilizationPct.value)
@@ -467,6 +688,8 @@ function executeLocalTool(prompt) {
     hiCrit.value = true
     elasticScale.value = 1.6
     sensorQos.value = true
+    jitterSamples.value = seedJitter(jitterMs.value)
+    pushKernelEvent('HI-CRIT', 'Burst load detected; LO OledUi/Log/Mqtt dropped, Miss=0', 'warn')
     pushUtilSample()
     workbenchStore.showToast('AI 已模拟过载并切换 HI-CRIT + 弹性降级')
     return {
@@ -482,6 +705,8 @@ function executeLocalTool(prompt) {
   if (/弹性|降级|保采集|节能/.test(q)) {
     elasticScale.value = 1.8
     sensorQos.value = true
+    jitterSamples.value = seedJitter(jitterMs.value)
+    pushKernelEvent('ELASTIC', 'LO period scaled to 1.8x; SensorTask VD tightened', 'info')
     pushUtilSample()
     workbenchStore.showToast('AI 已执行 elastic_throttle(1.8×)')
     return {
@@ -499,6 +724,8 @@ function executeLocalTool(prompt) {
     hiCrit.value = false
     elasticScale.value = 1.0
     sensorQos.value = false
+    jitterSamples.value = seedJitter(jitterMs.value)
+    pushKernelEvent('RESET', 'Restored LO-CRIT nominal schedule (9 threads)', 'ok')
     pushUtilSample()
     workbenchStore.showToast('AI 已恢复默认 LO-CRIT 调度')
     return {
@@ -609,6 +836,8 @@ watch(
     stopFlash.value = 90
     hiCrit.value = true
     elasticScale.value = 1.6
+    jitterSamples.value = seedJitter(jitterMs.value)
+    pushKernelEvent('STOP_GUARD', 'Preempted LO tasks in <0.8ms; HI-CRIT engaged', 'warn')
     pushUtilSample()
     chatMessages.value.push({
       id: nextMsgId++,
@@ -630,13 +859,13 @@ function onGanttMove(ev) {
   if (!wrap) return
   const rect = wrap.getBoundingClientRect()
   const y = ev.clientY - rect.top
-  const rulerH = 22
-  if (y < rulerH) {
+  const headerH = 42
+  if (y < headerH) {
     hoveredRow.value = null
     return
   }
-  const rowH = (rect.height - rulerH) / threadViews.value.length
-  const idx = Math.floor((y - rulerH) / rowH)
+  const rowH = (rect.height - headerH) / threadViews.value.length
+  const idx = Math.floor((y - headerH) / rowH)
   if (idx >= 0 && idx < threadViews.value.length) {
     hoveredRow.value = idx
     tooltipPos.x = Math.min(Math.max(12, ev.clientX - rect.left + 16), rect.width - 196)
@@ -664,9 +893,11 @@ function drawGantt() {
 
   const isDark = workbenchStore.theme === 'dark'
   const labelW = 122
-  const rulerH = 22
+  const rulerH = 20
+  const cpuH = 22
+  const headerH = rulerH + cpuH
   const plotW = w - labelW - 14
-  const rowH = (h - rulerH) / threadViews.value.length
+  const rowH = (h - headerH) / threadViews.value.length
   const winMs = 600
   const tStart = simTime - winMs
 
@@ -687,9 +918,24 @@ function drawGantt() {
     ctx.fillText(ms === 600 ? 'NOW' : `-${600 - ms}ms`, x, rulerH / 2)
   }
 
-  // Rows + capsules
+  // Item 1a: Hi3861 CPU0 single-core aggregated strip
+  ctx.fillStyle = isDark ? 'rgba(0,122,255,0.08)' : 'rgba(0,122,255,0.05)'
+  ctx.fillRect(0, rulerH, w, cpuH)
+  ctx.font = '600 10px "MiSans", -apple-system, sans-serif'
+  ctx.fillStyle = isDark ? '#7dd3fc' : '#0056b3'
+  ctx.textAlign = 'left'
+  ctx.fillText('CPU0 单核', 10, rulerH + cpuH / 2 + 0.5)
+  ctx.fillStyle = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'
+  ctx.fillRect(labelW, rulerH + 4, plotW, cpuH - 8)
+
+  const sensorEnds = []
+  const kalmanStarts = []
+  const kalmanEnds = []
+  const uartStarts = []
+
+  // Rows + capsules + Ready lead-in + VD flags
   threadViews.value.forEach((th, idx) => {
-    const y = rulerH + idx * rowH
+    const y = headerH + idx * rowH
     if (hoveredRow.value === idx) {
       ctx.fillStyle = isDark ? 'rgba(10,132,255,0.14)' : 'rgba(0,122,255,0.08)'
       ctx.fillRect(0, y, w, rowH)
@@ -746,6 +992,14 @@ function drawGantt() {
         ctx.stroke()
         ctx.restore()
       } else {
+        // Ready queue lead-in sliver
+        const readyW = Math.min(6, Math.max(0, drawX - labelW))
+        if (readyW >= 2) {
+          ctx.fillStyle = `${th.color}44`
+          ctx.fillRect(drawX - readyW, cy + 2, readyW, ch - 4)
+        }
+
+        // Running capsule
         const grad = ctx.createLinearGradient(drawX, cy, drawX, cy + ch)
         grad.addColorStop(0, th.color)
         grad.addColorStop(1, `${th.color}cc`)
@@ -753,9 +1007,64 @@ function drawGantt() {
         ctx.beginPath()
         ctx.roundRect(drawX, cy, drawW, ch, 5)
         ctx.fill()
+
+        // Project onto CPU0 aggregated strip
+        ctx.fillStyle = th.color
+        ctx.fillRect(drawX, rulerH + 4, drawW, cpuH - 8)
+
+        // EDF-VD virtual deadline flag for HI threads
+        if (isHi && x2 + 12 < w - 14) {
+          const vdX = Math.min(w - 15, x2 + 10)
+          ctx.strokeStyle = `${th.color}aa`
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          ctx.moveTo(vdX, cy)
+          ctx.lineTo(vdX, cy + ch)
+          ctx.stroke()
+          ctx.fillStyle = th.color
+          ctx.beginPath()
+          ctx.moveTo(vdX, cy)
+          ctx.lineTo(vdX + 4, cy + 2.5)
+          ctx.lineTo(vdX, cy + 5)
+          ctx.closePath()
+          ctx.fill()
+        }
+
+        if (th.name === 'SensorTask') sensorEnds.push({ x: Math.min(w - 14, x2), y: cy + ch / 2 })
+        if (th.name === 'KalmanTask') {
+          kalmanStarts.push({ x: drawX, y: cy + ch / 2 })
+          kalmanEnds.push({ x: Math.min(w - 14, x2), y: cy + ch / 2 })
+        }
+        if (th.name === 'UartBridge') uartStarts.push({ x: drawX, y: cy + ch / 2 })
       }
     }
   })
+
+  // Perfetto causal flow Bezier lines
+  ctx.save()
+  ctx.strokeStyle = isDark ? 'rgba(56,189,248,0.45)' : 'rgba(0,122,255,0.34)'
+  ctx.lineWidth = 1.1
+  sensorEnds.forEach((se) => {
+    const target = kalmanStarts.find((ks) => ks.x > se.x && ks.x - se.x < 120)
+    if (target) {
+      const mx = (se.x + target.x) / 2
+      ctx.beginPath()
+      ctx.moveTo(se.x, se.y)
+      ctx.bezierCurveTo(mx, se.y, mx, target.y, target.x, target.y)
+      ctx.stroke()
+    }
+  })
+  kalmanEnds.forEach((ke) => {
+    const target = uartStarts.find((us) => us.x > ke.x && us.x - ke.x < 120)
+    if (target) {
+      const mx = (ke.x + target.x) / 2
+      ctx.beginPath()
+      ctx.moveTo(ke.x, ke.y)
+      ctx.bezierCurveTo(mx, ke.y, mx, target.y, target.x, target.y)
+      ctx.stroke()
+    }
+  })
+  ctx.restore()
 
   // Glowing NOW playhead
   const nowX = labelW + plotW
@@ -768,7 +1077,7 @@ function drawGantt() {
 
   if (stopFlash.value > 0) {
     ctx.fillStyle = 'rgba(255, 59, 48, 0.14)'
-    ctx.fillRect(labelW, rulerH, plotW, h - rulerH)
+    ctx.fillRect(labelW, headerH, plotW, h - headerH)
     stopFlash.value -= 1
   }
 }
@@ -950,11 +1259,162 @@ onBeforeUnmount(() => {
 .gantt-wrap {
   position: relative;
   width: 100%;
-  height: 296px;
+  height: 316px;
   border-radius: 14px;
   border: 1px solid var(--border);
   overflow: hidden;
   background: var(--surface-muted);
+}
+
+.mini-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+
+.mini-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+
+.mini-seg-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+
+.ipc-wrap {
+  width: 100%;
+  height: 316px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  background: var(--surface-muted);
+}
+
+.ipc-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.ipc-col-lbl {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  fill: var(--muted);
+}
+
+.ipc-node-bg {
+  fill: var(--surface);
+}
+
+.ipc-node-txt {
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  fill: var(--ink);
+}
+
+.is-dim {
+  opacity: 0.42;
+}
+
+.kernel-log {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+}
+
+.kl-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kl-ts {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.kl-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-weight: 700;
+  font-size: 0.62rem;
+  flex-shrink: 0;
+}
+.kl-tag--ok { background: var(--success-soft); color: var(--success); }
+.kl-tag--info { background: var(--accent-soft); color: var(--ios-blue); }
+.kl-tag--warn { background: var(--warning-soft); color: var(--warning); }
+
+.kl-msg {
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jitter-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jitter-svg {
+  width: 100%;
+  height: 156px;
+  display: block;
+}
+
+.j-lbl {
+  font-family: var(--font-sans);
+  font-size: 8.5px;
+  fill: var(--muted);
+}
+.j-lbl--red { fill: var(--ios-red); font-weight: 600; }
+.j-lbl--orange { fill: var(--ios-orange); font-weight: 600; }
+.j-lbl--blue { fill: var(--ios-blue); font-weight: 600; }
+
+.jitter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.jp {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  color: var(--muted);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+.jp strong {
+  color: var(--ink);
+  margin-left: 2px;
+}
+.jp--ok strong {
+  color: var(--success);
 }
 
 .gantt-canvas {
