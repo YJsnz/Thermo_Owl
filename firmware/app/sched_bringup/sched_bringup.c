@@ -182,34 +182,6 @@ static int StartOledDisplay(void)
     return ok ? 0 : -1;
 }
 
-static void UartRxTask(void *arg)
-{
-    (void)arg;
-    unsigned char buf[128];
-    char line[128];
-    size_t line_len = 0u;
-    for (;;) {
-        int n = UartRead(WIFI_IOT_UART_IDX_1, buf, sizeof(buf));
-        if (n > 0) {
-            for (int i = 0; i < n; ++i) {
-                char c = (char)buf[i];
-                if (c == '\r') continue;
-                if (c == '\n') {
-                    line[line_len] = '\0';
-                    if (line_len > 0u) {
-                        printf("[LINK][BEARPI_RX] %s\n", line);
-                    }
-                    line_len = 0u;
-                } else if (line_len < sizeof(line) - 1u) {
-                    line[line_len++] = c;
-                }
-            }
-        } else {
-            (void)osDelay(2u);
-        }
-    }
-}
-
 static void hw_init_bearpi(void)
 {
     g_tick_hz = osKernelGetTickFreq();
@@ -237,12 +209,6 @@ static void hw_init_bearpi(void)
     if (UartInit(WIFI_IOT_UART_IDX_1, &uattr, NULL) == 0) {
         g_uart_ready = 1;
         printf("[LINK] UART1 ready (TX=IO06, RX=IO05, 115200)\n");
-        const osThreadAttr_t rx_attr = {
-            .name = "owl_uart_rx",
-            .stack_size = 2048,
-            .priority = osPriorityNormal,
-        };
-        (void)osThreadNew(UartRxTask, NULL, &rx_attr);
     } else {
         printf("[LINK] UART1 init failed\n");
     }
@@ -644,10 +610,61 @@ int thermo_owl_sched_bringup_stop(void)
 }
 
 #ifdef THERMO_OWL_OPENHARMONY
+static void owl_compact_loop_entry(void *arg)
+{
+    uint32_t tick = 0u;
+    (void)arg;
+    printf("[Thermo_Owl] OwlCompactLoop fallback started\n");
+    for (;;) {
+        uint32_t start_ms = osal_time_now_ms();
+        sensor_task_entry(NULL);
+        if ((tick % 2u) == 0u) {
+            algorithm_task_entry(NULL);
+            oled_task_entry(NULL);
+        }
+        if ((tick % 10u) == 0u) {
+            owl_sensor_snapshot_t snap;
+            owl_algo_snapshot_t algo;
+            memset(&snap, 0, sizeof(snap));
+            memset(&algo, 0, sizeof(algo));
+            (void)owl_shared_read_sensor(&snap);
+            (void)owl_shared_read_algo(&algo);
+            uint32_t end_ms = osal_time_now_ms();
+            record_os_trace("monitor", ++g_monitor_inst, start_ms, start_ms, end_ms,
+                            start_ms + 1000u, 10u, "compact_ok");
+            osal_log(OWL_LOG_INFO, "compact",
+                     "temp_mc=%ld filt_mc=%ld rh_pm=%lu lux=%lu valid=0x%x",
+                     (long)snap.temp_mc, (long)algo.filtered_temp_mc,
+                     (unsigned long)snap.rh_permil, (unsigned long)snap.lux,
+                     (unsigned int)snap.valid);
+        }
+        tick++;
+        uint32_t elapsed = osal_time_now_ms() - start_ms;
+        if (elapsed < 100u) {
+            uint32_t d = ((100u - elapsed) * g_tick_hz + 999u) / 1000u;
+            (void)osDelay(d ? d : 1u);
+        } else {
+            (void)osDelay(1u);
+        }
+    }
+}
+
 static void ThermoOwlSchedBringup(void)
 {
-    if (thermo_owl_sched_bringup_start() != OWL_OK) {
-        printf("[Thermo_Owl] nine-thread ADS bringup failed\n");
+    int rc = thermo_owl_sched_bringup_start();
+    if (rc != OWL_OK) {
+        printf("[Thermo_Owl] nine-thread ADS bringup failed (rc=%d), starting compact fallback\n", rc);
+        (void)osal_init();
+        (void)owl_shared_state_init();
+        hw_init_bearpi();
+        osThreadAttr_t attr;
+        memset(&attr, 0, sizeof(attr));
+        attr.name = "OwlCompactLoop";
+        attr.stack_size = 4096u;
+        attr.priority = osPriorityNormal;
+        if (osThreadNew(owl_compact_loop_entry, NULL, &attr) == NULL) {
+            printf("[Thermo_Owl] OwlCompactLoop create failed\n");
+        }
     }
 #ifdef THERMO_OWL_ENABLE_NET
     owl_hi3861_net_start_thread();
