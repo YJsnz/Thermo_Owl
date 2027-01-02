@@ -1,10 +1,57 @@
+/* ===== Custom Typography (MiSans / Imbue / Jersey 20) ===== */
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/MiSans-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/MiSans-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/MiSans-Semibold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/MiSans-Semibold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Imbue";
+  src: url("/fonts/Imbue-VariableFont_opsz,wght.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Jersey 20";
+  src: url("/fonts/Jersey20-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
   color: #1c1c1e;
   background: #f2f2f7;
-  font-family:
-    -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
-    "PingFang SC", "Segoe UI Variable", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -42,11 +89,11 @@
   --shadow-soft: 0 8px 24px rgba(15, 23, 42, 0.045);
 
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
-    "PingFang SC", "Segoe UI Variable", "Microsoft YaHei", sans-serif;
+    "MiSans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-display:
-    -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC",
-    "Bahnschrift", sans-serif;
+    "Imbue", "MiSans", Georgia, serif;
+  --font-pixel:
+    "Jersey 20", "MiSans", monospace;
   --font-mono:
     "SFMono-Regular", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
 }
@@ -269,9 +316,11 @@ img {
 }
 
 .brand-name {
-  font-size: 1.6rem;
-  font-weight: 800;
-  letter-spacing: -0.03em;
+  font-family: var(--font-display);
+  font-size: 2.05rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 0.95;
   color: var(--ink);
 }
 
@@ -613,9 +662,11 @@ img {
   gap: 5px;
   padding: 5px 10px;
   border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-family: var(--font-pixel);
+  font-size: 0.92rem;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  line-height: 1;
   color: var(--ink-soft);
   background: var(--surface-muted);
   border: 1px solid var(--border);

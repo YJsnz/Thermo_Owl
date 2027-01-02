@@ -478,6 +478,10 @@ onBeforeUnmount(() => {
 }
 
 .hud-chip strong {
+  font-family: var(--font-pixel);
+  font-size: 0.95rem;
+  font-weight: 400;
+  letter-spacing: 0.04em;
   color: #7dd3fc;
   margin-right: 4px;
 }

@@ -797,7 +797,7 @@ function drawCharts() {
     ctx.strokeStyle = gridColor
     ctx.lineWidth = 1
     ctx.fillStyle = textColor
-    ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'
+    ctx.font = '11px "MiSans", -apple-system, sans-serif'
     ctx.textAlign = 'right'
     ctx.textBaseline = 'middle'
     for (let g = 0; g <= 4; g += 1) {
@@ -1082,7 +1082,7 @@ function drawCharts() {
     ctx.fillStyle = textColor
     ctx.textAlign = 'center'
     ctx.textBaseline = 'top'
-    ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'
+    ctx.font = '11px "MiSans", -apple-system, sans-serif'
     ctx.fillText('观测窗口', padL + (pts.length / total) * plotW * 0.5, padT + plotH + 6)
     ctx.fillText('+30s 双层概率扇形预测', splitX + (fc.length / total) * plotW * 0.5, padT + plotH + 6)
   }
@@ -1121,7 +1121,7 @@ function drawCharts() {
     ctx.restore()
 
     ctx.fillStyle = textColor
-    ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif'
+    ctx.font = '10px "MiSans", -apple-system, sans-serif'
     ctx.textAlign = 'right'
     ctx.fillText(`h ${params.hThresh.toFixed(1)}`, padL - 6, hy + 3)
     ctx.fillText('0', padL - 6, padT + plotH)
@@ -1192,7 +1192,7 @@ function drawCharts() {
     ctx.stroke()
 
     ctx.fillStyle = textColor
-    ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif'
+    ctx.font = '10px "MiSans", -apple-system, sans-serif'
     ctx.textAlign = 'right'
     ctx.fillText(`${Math.round(maxLux)}`, padL - 6, padT + 8)
     ctx.fillText('0', padL - 6, padT + plotH)
@@ -1346,9 +1346,11 @@ onBeforeUnmount(() => {
 }
 
 .env-kpi-val {
-  font-size: 1.22rem;
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  font-weight: 600;
+  letter-spacing: 0.015em;
+  line-height: 1.05;
   color: var(--ink);
 }
 
