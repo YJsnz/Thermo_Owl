@@ -201,7 +201,7 @@
             <div class="ai-chat-head">
               <div class="ai-title-wrap">
                 <OwlMascot :size="30" />
-                <span class="ai-chat-name">DeepSeek 顾问</span>
+                <span class="ai-chat-name">Owl环境检测Bot</span>
               </div>
               <span class="ai-pill-status" :class="{ 'is-live': aiOnline }">
                 {{ aiOnline ? '在线' : '本地预演' }}
@@ -240,7 +240,7 @@
               v-model:value="chatInput"
               class="antx-sender"
               :loading="aiLoading"
-              placeholder="问问 DeepSeek 当前环境…"
+              placeholder="问问 Owl环境检测Bot 当前环境…"
               @submit="onSenderSubmit"
             />
           </div>
