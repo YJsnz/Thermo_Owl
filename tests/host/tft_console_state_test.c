@@ -1,12 +1,18 @@
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include "tft_console_state.h"
+#include "simulated_field.h"
+#include "tft_isotherms.h"
 
 int main(void)
 {
     OwlTftConsoleState st;
+    OwlField field;
+    OwlTftFieldStats fs;
     char buf[16];
+    uint32_t seq = 0u;
 
     OwlTftConsoleInit(&st);
     assert(st.mode == OWL_TFT_MODE_STANDBY);
@@ -17,50 +23,80 @@ int main(void)
     assert(!OwlTftConsoleRequestStart(&st));
     assert(st.mode == OWL_TFT_MODE_STANDBY && !st.scan_active);
 
-    /* Valid 0.00 C preserved vs invalid */
+    /* Valid 0.00 C preserved vs invalid / INT32_MIN (no UB) */
     OwlTftConsoleUpdateIr(&st, 1u, 0);
     OwlTftConsoleFormatCentiC(st.ir_centi_c, st.ir_valid, buf, sizeof(buf));
     assert(strcmp(buf, "0.0C") == 0);
-    OwlTftConsoleUpdateIr(&st, 0u, 2500);
-    OwlTftConsoleFormatCentiC(st.ir_centi_c, st.ir_valid, buf, sizeof(buf));
+    OwlTftConsoleUpdateIr(&st, 1u, INT32_MIN);
+    assert(!st.ir_valid);
+    OwlTftConsoleFormatCentiC(INT32_MIN, 1u, buf, sizeof(buf));
     assert(strcmp(buf, "--.-C") == 0);
-
-    /* Negative temperature formatting */
     OwlTftConsoleFormatCentiC(-125, 1u, buf, sizeof(buf));
     assert(strcmp(buf, "-1.3C") == 0);
 
-    /* UART2 env update + 32-bit wrap-safe timeout */
-    OwlTftConsoleUpdateEnv(&st, UINT32_MAX - 1000u, 2380, 42, 103u);
+    /* Strict command parsing */
+    assert(OwlTftConsoleParseCommand(&st, "CAL garbage", 100u, false, &seq) == OWL_CMD_REJECTED);
+    assert(!st.calibrated);
+    assert(OwlTftConsoleParseCommand(&st, "CAL 0", 100u, false, &seq) == OWL_CMD_REJECTED);
+    assert(OwlTftConsoleParseCommand(&st, "LAYER 256", 100u, false, &seq) == OWL_CMD_REJECTED);
+    assert(st.layer == 0u);
+    assert(OwlTftConsoleParseCommand(&st, "PING 1 T=nan RH=40 LUX=100", 100u, true, &seq) == OWL_CMD_REJECTED);
+    assert(OwlTftConsoleParseCommand(&st, "PING 1 T=999 RH=40 LUX=100", 100u, true, &seq) == OWL_CMD_REJECTED);
+    assert(OwlTftConsoleParseCommand(&st, "PING 1 T=24.0 RH=300 LUX=100", 100u, true, &seq) == OWL_CMD_REJECTED);
+    assert(!st.uart_online && !st.env_valid);
+
+    /* USB PING must NOT mark UART2 online */
+    assert(OwlTftConsoleParseCommand(&st, "PING 1 T=23.8 RH=42 LUX=103", 100u, false, &seq) == OWL_CMD_REDRAW);
+    assert(st.env_valid && !st.uart_online);
+
+    /* UART2 PING updates heartbeat + returns PONG action; timeout invalidates env_valid */
+    assert(OwlTftConsoleParseCommand(&st, "PING 7 T=23.8 RH=42 LUX=103", UINT32_MAX - 1000u, true, &seq) == OWL_CMD_PONG_REPLY);
+    assert(seq == 7u && st.uart_online && st.env_valid);
+    OwlTftConsoleTick(&st, 3999u);
     assert(st.uart_online && st.env_valid);
-    OwlTftConsoleTick(&st, 3999u); /* elapsed = 5000 ms */
-    assert(st.uart_online);
-    OwlTftConsoleTick(&st, 4000u); /* elapsed = 5001 ms */
-    assert(!st.uart_online);
+    OwlTftConsoleTick(&st, 4000u);
+    assert(!st.uart_online && !st.env_valid);
 
-    /* Calibrated start & stop */
-    OwlTftConsoleSetCalibration(&st, 1u, 1u);
-    assert(strcmp(OwlTftConsoleBanner(&st), "CALIBRATED - HOLD F2 TO SCAN") == 0);
-    assert(OwlTftConsoleRequestStart(&st));
-    assert(st.mode == OWL_TFT_MODE_HEATMAP && st.scan_active);
-    assert(strcmp(OwlTftConsoleBanner(&st), "SCANNING - HOLD F2 TO STOP") == 0);
+    /* CAL -> START enters waiting state (no fake field); UNCAL clears scan_active */
+    assert(OwlTftConsoleParseCommand(&st, "CAL 2", 5000u, false, &seq) == OWL_CMD_REDRAW);
+    assert(st.calibrated && st.cal_id == 2u);
+    assert(OwlTftConsoleParseCommand(&st, "START", 5001u, false, &seq) == OWL_CMD_REDRAW);
+    assert(st.scan_active && !st.has_field && !st.is_simulated);
+    assert(OwlTftConsoleParseCommand(&st, "UNCAL", 5002u, false, &seq) == OWL_CMD_REDRAW);
+    assert(!st.calibrated && !st.scan_active && st.mode == OWL_TFT_MODE_STANDBY);
+    assert(strcmp(OwlTftConsoleBanner(&st), "UNCALIBRATED - SCAN LOCKED") == 0);
 
-    /* Stop without any field returns to standby */
-    OwlTftConsoleStop(&st);
-    assert(!st.scan_active && st.mode == OWL_TFT_MODE_STANDBY);
+    /* Real stats from simulated phase 0 field (not hardcoded 30.50/22.10/100%) */
+    OwlGenerateField(&field, 0u);
+    assert(OwlTftConsoleComputeFieldStats(&field, &fs));
+    assert(fs.is_simulated == 1u);
+    assert(fs.valid_points == 360u);
+    assert(fs.covered_cells == 317u);
+    assert(fs.min_centi_c == 2130);
+    assert(fs.max_centi_c == 3148);
+    assert(fs.coverage_pct == 52u);
+    assert(fs.sample_progress_pct == 59u);
+    OwlTftConsoleApplyFieldStats(&st, &fs);
+    assert(st.has_field && st.is_simulated && !st.scan_active);
+    assert(strcmp(OwlTftConsoleLayerLegend(&st), "20-32C") == 0);
+    assert(OwlTftConsoleSetLayer(&st, 2u)); /* DIFF without cells -> NO DATA */
+    assert(strcmp(OwlTftConsoleLayerLegend(&st), "NO DATA") == 0);
 
-    /* Field ready switches to heatmap and clamps pct to 100 */
-    OwlTftConsoleOnFieldReady(&st, 3120, 2240, 120u, 150u);
-    assert(st.mode == OWL_TFT_MODE_HEATMAP && st.has_field);
-    assert(st.coverage_pct == 100u && st.scan_progress_pct == 100u);
-
-    /* 5-layer cycle */
-    assert(strcmp(OwlTftConsoleLayerName(st.layer), "HEAT") == 0);
-    OwlTftConsoleNextLayer(&st); assert(strcmp(OwlTftConsoleLayerName(st.layer), "LINES") == 0);
-    OwlTftConsoleNextLayer(&st); assert(strcmp(OwlTftConsoleLayerName(st.layer), "DIFF") == 0);
-    OwlTftConsoleNextLayer(&st); assert(strcmp(OwlTftConsoleLayerName(st.layer), "CONF") == 0);
-    OwlTftConsoleNextLayer(&st); assert(strcmp(OwlTftConsoleLayerName(st.layer), "RISK") == 0);
-    OwlTftConsoleNextLayer(&st); assert(strcmp(OwlTftConsoleLayerName(st.layer), "HEAT") == 0);
-    assert(!OwlTftConsoleSetLayer(&st, 5u));
+    /* 384-wide stride extraction test across all 5 layers at rows 120..127 */
+    {
+        static uint8_t full_tile[480u * 8u * 2u];
+        static uint8_t map_tile[384u * 8u * 2u];
+        for (unsigned layer = 0u; layer < 5u; ++layer) {
+            assert(OwlRenderLayerRows(&field, (OwlTftLayer)layer, 120u, 8u,
+                                      full_tile, sizeof(full_tile)) == 0);
+            assert(OwlTftExtractMapTile(full_tile, 8u, map_tile, sizeof(map_tile)));
+            for (unsigned r = 0u; r < 8u; ++r) {
+                assert(memcmp(map_tile + r * 384u * 2u,
+                              full_tile + r * 480u * 2u,
+                              384u * 2u) == 0);
+            }
+        }
+    }
 
     puts("TFT console state: OK");
     return 0;

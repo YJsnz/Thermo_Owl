@@ -70,6 +70,7 @@ static OwlTftConsoleState console_st;
 static OwlField field;
 static OwlFieldInbox inbox = {};
 static lgfx::swap565_t tile[OWL_TFT_WIDTH * OWL_TFT_TILE_ROWS];
+static lgfx::swap565_t map_tile[OWL_CONSOLE_MAP_WIDTH * OWL_TFT_TILE_ROWS];
 static bool display_ready = false;
 static bool ui_dirty = true;
 static uint32_t last_ir_ms = 0;
@@ -77,8 +78,10 @@ static uint32_t last_draw_ms = 0;
 static uint32_t demo_phase = 0;
 static char usb_buf[128];
 static size_t usb_len = 0;
+static bool usb_overflow = false;
 static char u2_buf[128];
 static size_t u2_len = 0;
+static bool u2_overflow = false;
 
 static bool readIrObjectTemp(int32_t *out_centi_c) {
   Wire.beginTransmission(IR_I2C_ADDR);
@@ -114,6 +117,13 @@ static void drawTopBar() {
     snprintf(buf, sizeof(buf), "UNCAL");
   }
   tft.print(buf);
+
+  if (console_st.is_simulated && console_st.mode == OWL_TFT_MODE_HEATMAP) {
+    tft.fillRoundRect(234, 4, 52, 20, 4, 0xFD20);
+    tft.setTextColor(0x0000, 0xFD20);
+    tft.setCursor(242, 6);
+    tft.print("SIM");
+  }
 
   OwlTftConsoleFormatCentiC(console_st.ir_centi_c, console_st.ir_valid, ir_str, sizeof(ir_str));
   tft.setTextColor(0xFFE0, 0x1082);
@@ -167,118 +177,124 @@ static void drawStandbyView() {
 }
 
 static void drawSidebar() {
-  char buf[20], v[12];
+  char buf[24], v[16];
+  const char *legend = OwlTftConsoleLayerLegend(&console_st);
   tft.fillRect(SIDE_X, MAP_Y, SIDE_W, MAP_H, 0x1082);
   tft.drawFastVLine(SIDE_X, MAP_Y, MAP_H, 0x4208);
 
-  for (int i = 0; i < 100; ++i) {
-    int c = 3200 - (i * 12);
-    uint16_t col = OwlHeatColor(c);
-    tft.drawFastHLine(SIDE_X + 12, MAP_Y + 14 + i, 20, col);
+  if (strcmp(legend, "20-32C") == 0) {
+    for (int i = 0; i < 96; ++i) {
+      int c = 3200 - (i * 12);
+      uint16_t col = OwlHeatColor(c);
+      tft.drawFastHLine(SIDE_X + 12, MAP_Y + 14 + i, 20, col);
+    }
+    tft.setTextSize(1);
+    tft.setTextColor(0xFFFF, 0x1082);
+    tft.setCursor(SIDE_X + 38, MAP_Y + 12); tft.print("32C");
+    tft.setCursor(SIDE_X + 38, MAP_Y + 58); tft.print("26C");
+    tft.setCursor(SIDE_X + 38, MAP_Y + 102); tft.print("20C");
+  } else {
+    tft.setTextSize(1);
+    tft.setTextColor(0xFD20, 0x1082);
+    tft.setCursor(SIDE_X + 10, MAP_Y + 48);
+    tft.print(legend);
   }
+
   tft.setTextSize(1);
   tft.setTextColor(0xFFFF, 0x1082);
-  tft.setCursor(SIDE_X + 38, MAP_Y + 12); tft.print("32C");
-  tft.setCursor(SIDE_X + 38, MAP_Y + 60); tft.print("26C");
-  tft.setCursor(SIDE_X + 38, MAP_Y + 106); tft.print("20C");
-
-  tft.setCursor(SIDE_X + 8, MAP_Y + 132);
-  tft.print("MAX");
+  tft.setCursor(SIDE_X + 8, MAP_Y + 122);
+  tft.print(console_st.is_simulated ? "MAX (SIM)" : "MAX");
   OwlTftConsoleFormatCentiC(console_st.max_centi_c, console_st.has_field, v, sizeof(v));
-  tft.setCursor(SIDE_X + 8, MAP_Y + 146); tft.setTextColor(0xFBE0, 0x1082); tft.print(v);
+  tft.setCursor(SIDE_X + 8, MAP_Y + 136); tft.setTextColor(0xFBE0, 0x1082); tft.print(v);
 
   tft.setTextColor(0xFFFF, 0x1082);
-  tft.setCursor(SIDE_X + 8, MAP_Y + 170); tft.print("MIN");
+  tft.setCursor(SIDE_X + 8, MAP_Y + 158);
+  tft.print(console_st.is_simulated ? "MIN (SIM)" : "MIN");
   OwlTftConsoleFormatCentiC(console_st.min_centi_c, console_st.has_field, v, sizeof(v));
-  tft.setCursor(SIDE_X + 8, MAP_Y + 184); tft.setTextColor(0x07FF, 0x1082); tft.print(v);
+  tft.setCursor(SIDE_X + 8, MAP_Y + 172); tft.setTextColor(0x07FF, 0x1082); tft.print(v);
 
   tft.setTextColor(0xFFFF, 0x1082);
-  tft.setCursor(SIDE_X + 8, MAP_Y + 208); tft.print("AIR");
+  tft.setCursor(SIDE_X + 8, MAP_Y + 194); tft.print("AIR");
   OwlTftConsoleFormatCentiC(console_st.air_centi_c, console_st.env_valid, v, sizeof(v));
-  tft.setCursor(SIDE_X + 8, MAP_Y + 222); tft.setTextColor(0x07E0, 0x1082); tft.print(v);
+  tft.setCursor(SIDE_X + 8, MAP_Y + 208); tft.setTextColor(0x07E0, 0x1082); tft.print(v);
 
   tft.setTextColor(0xFFFF, 0x1082);
-  tft.setCursor(SIDE_X + 8, MAP_Y + 246);
+  tft.setCursor(SIDE_X + 8, MAP_Y + 232);
   snprintf(buf, sizeof(buf), "COV %u%%", (unsigned)console_st.coverage_pct);
+  tft.print(buf);
+  tft.setCursor(SIDE_X + 8, MAP_Y + 248);
+  snprintf(buf, sizeof(buf), "PRG %u%%", (unsigned)console_st.sample_progress_pct);
   tft.print(buf);
 }
 
 static void drawHeatmapView() {
+  if (!console_st.has_field) {
+    tft.fillRect(MAP_X, MAP_Y, MAP_W, MAP_H, 0x0000);
+    tft.setTextSize(2);
+    tft.setTextColor(0xFFE0, 0x0000);
+    tft.setCursor(28, 150);
+    tft.print("WAITING FOR LIVE SCAN DATA");
+    drawSidebar();
+    return;
+  }
   OwlTftLayer layer = static_cast<OwlTftLayer>(console_st.layer);
   for (unsigned y = MAP_Y; y < OWL_TFT_HEIGHT; y += OWL_TFT_TILE_ROWS) {
     unsigned rows = OWL_TFT_TILE_ROWS;
     if (y + rows > OWL_TFT_HEIGHT) rows = OWL_TFT_HEIGHT - y;
     if (OwlRenderLayerRows(&field, layer, y, rows,
-                           reinterpret_cast<uint8_t *>(tile), sizeof(tile)) == 0) {
-      tft.pushImage(MAP_X, y, MAP_W, rows, tile);
+                           reinterpret_cast<uint8_t *>(tile), sizeof(tile)) == 0 &&
+        OwlTftExtractMapTile(reinterpret_cast<const uint8_t *>(tile), rows,
+                             reinterpret_cast<uint8_t *>(map_tile), sizeof(map_tile))) {
+      tft.pushImage(MAP_X, y, OWL_CONSOLE_MAP_WIDTH, rows, map_tile);
     }
   }
   drawSidebar();
 }
 
 static void handleCommand(const char *cmd, bool from_uart2) {
-  if (strncmp(cmd, "PING ", 5) == 0) {
-    unsigned seq = 0, rh = 0;
-    float temp = 0.0f;
-    unsigned long lux = 0;
-    if (sscanf(cmd, "PING %u T=%f RH=%u LUX=%lu", &seq, &temp, &rh, &lux) == 4) {
-      OwlTftConsoleUpdateEnv(&console_st, millis(), (int32_t)(temp * 100.0f), (int32_t)rh, lux);
-      char ir_str[12];
-      if (console_st.ir_valid) {
-        snprintf(ir_str, sizeof(ir_str), "%.1f", console_st.ir_centi_c / 100.0f);
-      } else {
-        snprintf(ir_str, sizeof(ir_str), "ERR");
-      }
-      if (from_uart2) {
-        Serial2.printf("PONG %u IR=%s %s\n", seq, ir_str, console_st.ir_valid ? "OK" : "ERR");
-      }
-      ui_dirty = true;
+  uint32_t seq = 0;
+  OwlTftCmdAction act = OwlTftConsoleParseCommand(&console_st, cmd, millis(), from_uart2, &seq);
+  if (act == OWL_CMD_PONG_REPLY) {
+    char ir_str[16];
+    if (console_st.ir_valid) {
+      snprintf(ir_str, sizeof(ir_str), "%.1f", console_st.ir_centi_c / 100.0f);
+    } else {
+      snprintf(ir_str, sizeof(ir_str), "ERR");
     }
-  } else if (strncmp(cmd, "LAYER ", 6) == 0) {
-    unsigned idx = 0;
-    if (sscanf(cmd + 6, "%u", &idx) == 1 && OwlTftConsoleSetLayer(&console_st, (uint8_t)idx)) {
-      ui_dirty = true;
-    }
-  } else if (strcmp(cmd, "NEXT") == 0) {
-    OwlTftConsoleNextLayer(&console_st);
+    Serial2.printf("PONG %lu IR=%s %s\n", (unsigned long)seq, ir_str,
+                   console_st.ir_valid ? "OK" : "ERR");
     ui_dirty = true;
-  } else if (strncmp(cmd, "CAL ", 4) == 0) {
-    unsigned long id = 1;
-    (void)sscanf(cmd + 4, "%lu", &id);
-    OwlTftConsoleSetCalibration(&console_st, 1u, id);
-    ui_dirty = true;
-  } else if (strcmp(cmd, "UNCAL") == 0) {
-    OwlTftConsoleSetCalibration(&console_st, 0u, 0u);
-    ui_dirty = true;
-  } else if (strcmp(cmd, "START") == 0) {
-    if (OwlTftConsoleRequestStart(&console_st)) {
-      OwlGenerateField(&field, demo_phase++);
-      OwlTftConsoleOnFieldReady(&console_st, 3050, 2210, 100u, 100u);
-    }
-    ui_dirty = true;
-  } else if (strcmp(cmd, "STOP") == 0) {
-    OwlTftConsoleStop(&console_st);
-    ui_dirty = true;
-  } else if (strcmp(cmd, "STANDBY") == 0) {
-    OwlTftConsoleReturnStandby(&console_st);
-    ui_dirty = true;
-  } else if (strcmp(cmd, "DEMO") == 0) {
+  } else if (act == OWL_CMD_RUN_DEMO) {
+    OwlTftFieldStats fs;
     OwlGenerateField(&field, demo_phase++);
-    OwlTftConsoleOnFieldReady(&console_st, 3050, 2210, 100u, 100u);
+    if (OwlTftConsoleComputeFieldStats(&field, &fs)) {
+      OwlTftConsoleApplyFieldStats(&console_st, &fs);
+    }
+    ui_dirty = true;
+  } else if (act == OWL_CMD_REDRAW) {
     ui_dirty = true;
   }
 }
 
-static void pollSerial(Stream &s, char *buf, size_t *len, size_t cap, bool from_uart2) {
+static void pollSerial(Stream &s, char *buf, size_t *len, size_t cap,
+                       bool *overflow, bool from_uart2) {
   while (s.available() > 0) {
     char c = (char)s.read();
     if (c == '\r') continue;
     if (c == '\n') {
-      buf[*len] = '\0';
-      if (*len > 0) handleCommand(buf, from_uart2);
+      if (!*overflow && *len > 0) {
+        buf[*len] = '\0';
+        handleCommand(buf, from_uart2);
+      }
       *len = 0;
+      *overflow = false;
+    } else if (*overflow) {
+      continue;
     } else if (*len + 1 < cap) {
       buf[(*len)++] = c;
+    } else {
+      *overflow = true;
+      *len = 0;
     }
   }
 }
@@ -306,8 +322,8 @@ void setup() {
 
 void loop() {
   uint32_t now = millis();
-  pollSerial(Serial, usb_buf, &usb_len, sizeof(usb_buf), false);
-  pollSerial(Serial2, u2_buf, &u2_len, sizeof(u2_buf), true);
+  pollSerial(Serial, usb_buf, &usb_len, sizeof(usb_buf), &usb_overflow, false);
+  pollSerial(Serial2, u2_buf, &u2_len, sizeof(u2_buf), &u2_overflow, true);
   OwlTftConsoleTick(&console_st, now);
 
   if (now - last_ir_ms >= 500u) {
