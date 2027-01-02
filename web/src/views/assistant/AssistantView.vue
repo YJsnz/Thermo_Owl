@@ -39,10 +39,10 @@
                 @click="proactiveOn = !proactiveOn"
               >
                 <i class="pro-dot"></i>
-                <span>{{ proactiveOn ? '主动洞察开' : '静默' }}</span>
+                <span>{{ proactiveOn ? '总管巡检 · 各项平稳' : '巡检已静默' }}</span>
               </button>
-              <button type="button" class="nudge-btn" @click="triggerProactiveGift">
-                触发洞察
+              <button type="button" class="nudge-btn" @click="triggerProactiveGift('功率模块温度骤升 +3.8°C')">
+                模拟突发
               </button>
             </div>
           </div>
@@ -65,6 +65,31 @@
                     <button type="button" class="ac-btn" @click="sendPrompt('生成实验体检报告')">
                       导出报告
                     </button>
+                  </div>
+                  <div class="tapback-wrap">
+                    <div v-if="msg.reactions && msg.reactions.length" class="react-pills">
+                      <button
+                        v-for="em in msg.reactions"
+                        :key="em"
+                        type="button"
+                        class="react-pill"
+                        @click="toggleReaction(msg, em)"
+                      >
+                        {{ em }}
+                      </button>
+                    </div>
+                    <div class="tapback-bar glass3d" role="group" aria-label="表情回应">
+                      <button
+                        v-for="em in reactionPalette"
+                        :key="em"
+                        type="button"
+                        class="tb-btn"
+                        :class="{ 'is-on': msg.reactions?.includes(em) }"
+                        @click="toggleReaction(msg, em)"
+                      >
+                        {{ em }}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -146,6 +171,32 @@
                       </button>
                       <button type="button" class="ac-btn ac-btn--danger" @click="resolveGate(msg.actionGate, false)">
                         拒绝
+                      </button>
+                    </div>
+                  </div>
+                  <!-- Inline Reaction Bar (appears on hover) -->
+                  <div class="tapback-wrap" :class="{ 'is-user': msg.role === 'user' }">
+                    <div v-if="msg.reactions && msg.reactions.length" class="react-pills">
+                      <button
+                        v-for="em in msg.reactions"
+                        :key="em"
+                        type="button"
+                        class="react-pill"
+                        @click="toggleReaction(msg, em)"
+                      >
+                        {{ em }}
+                      </button>
+                    </div>
+                    <div v-if="msg.role === 'assistant'" class="tapback-bar glass3d" role="group" aria-label="表情回应">
+                      <button
+                        v-for="em in reactionPalette"
+                        :key="em"
+                        type="button"
+                        class="tb-btn"
+                        :class="{ 'is-on': msg.reactions?.includes(em) }"
+                        @click="toggleReaction(msg, em)"
+                      >
+                        {{ em }}
                       </button>
                     </div>
                   </div>
@@ -357,8 +408,11 @@ const promptItems = [
   { key: 'chat', label: '今天调课设有点累，答辩时我打算切深色模式演示' },
 ]
 
+const reactionPalette = ['💗', '👍', '👎', '‼️', '😂', '✅']
+
 let nextId = 20
 let giftTimer = null
+const lastPatrolCheck = ref(nowStr())
 
 const messages = ref([
   {
@@ -457,15 +511,33 @@ function styleText(warm, witty, precision) {
   return warm
 }
 
-function triggerProactiveGift() {
-  const pinned = memories.value.find((m) => m.pinned)?.text || '你的课设演示'
+function toggleReaction(msg, emoji) {
+  if (!Array.isArray(msg.reactions)) msg.reactions = []
+  const idx = msg.reactions.indexOf(emoji)
+  if (idx >= 0) {
+    msg.reactions.splice(idx, 1)
+  } else {
+    msg.reactions.push(emoji)
+    addChronicle(`对消息回应了表情 ${emoji}`)
+  }
+}
+
+function pickBotReaction(prompt) {
+  if (/累|熬夜|困|休息|压力/.test(prompt)) return '💗'
+  if (/急停|异常|告警|突发|过热|危险/.test(prompt)) return '‼️'
+  if (/规则|报告|导出|会诊|创建|生成/.test(prompt)) return '✅'
+  if (/哈哈|笑|逗|毒舌/.test(prompt)) return '😂'
+  return '👍'
+}
+
+function triggerProactiveGift(reason = '功率模块温度骤升 +3.8°C') {
   const text = styleText(
-    `我刚顺手帮你看了一眼：功率模块 39.2°C、ADS 抖动只有 1.2ms，比一小时前稳多了。既然你快准备「${pinned.slice(0, 14)}…」，要不要我先帮你导出最新体检报告？`,
-    `后台扫了一圈：9 线程零超时，功率模块 39.2°C 稳如老狗，连 OledUi 都没拖后腿。别光顾着刷 UI 了，点下面先把报告导出备着吧。`,
-    `主动巡检触发（周期 25s）：Miss=0，p99=1.2ms，U(t)=63%，Tmax=39.2°C（cal_id=#3 RMSE=14.2mm）。建议发起联合会诊或导出基准报告留档。`,
+    `刚在后台巡检发现突发情况：${reason}。平时我都静默帮你盯着，只有真有大波动才喊你——要不要立刻发起联合会诊？`,
+    `警报拉响：${reason}。平时我不烦你，这次真有突发状况了，点下面直接会诊或导出报告。`,
+    `突发异常触发主动提醒：${reason}。当前为静默总管巡检模式（仅突发变化推送），建议立即核验。`,
   )
-  messages.value.push({ id: nextId++, role: 'assistant', isGift: true, time: nowStr(), content: text })
-  addChronicle(`主动洞察（${activePersonaMeta.value.label}）推送`)
+  messages.value.push({ id: nextId++, role: 'assistant', isGift: true, time: nowStr(), content: text, reactions: [] })
+  addChronicle(`突发主动提醒：${reason}`)
   scrollBottom()
 }
 
@@ -535,7 +607,8 @@ function buildPersonaReply(prompt) {
 async function sendPrompt(text) {
   const prompt = String(text || '').trim()
   if (!prompt || loading.value) return
-  messages.value.push({ id: nextId++, role: 'user', content: prompt })
+  const userMsg = { id: nextId++, role: 'user', content: prompt, reactions: [pickBotReaction(prompt)] }
+  messages.value.push(userMsg)
   await scrollBottom()
 
   loading.value = true
@@ -565,12 +638,22 @@ function onSubmit(val) {
   sendPrompt(text)
 }
 
-onMounted(() => {
-  giftTimer = setInterval(() => {
-    if (proactiveOn.value && !loading.value && messages.value.length < 10) {
-      triggerProactiveGift()
+watch(
+  () => workbenchStore.emergencyStopSeq,
+  () => {
+    if (proactiveOn.value) {
+      triggerProactiveGift('检测到全局 STOP 急停抢占')
     }
-  }, 25000)
+  },
+)
+
+onMounted(() => {
+  // Silent 10s steward patrol: only updates status, never spams unless a sudden anomaly occurs
+  giftTimer = setInterval(() => {
+    if (proactiveOn.value) {
+      lastPatrolCheck.value = nowStr()
+    }
+  }, 10000)
 })
 
 onBeforeUnmount(() => {
@@ -586,10 +669,12 @@ onBeforeUnmount(() => {
   grid-template-columns: minmax(0, 1fr) 312px;
   gap: 14px;
   align-items: stretch;
-  min-height: calc(100vh - 170px);
+  height: calc(100vh - 160px);
+  min-height: 540px;
+  max-height: 760px;
 }
 
-.bot-stage { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.bot-stage { padding: 0; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
 
 .stage-head {
   display: flex;
@@ -695,7 +780,59 @@ onBeforeUnmount(() => {
 .composer-dock { padding: 12px 18px 16px; border-top: 1px solid var(--border); background: var(--surface); }
 .composer-inner { max-width: 700px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
 
-.rail-right { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.rail-right { padding: 14px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; min-height: 0; }
+.tapback-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+}
+.tapback-wrap.is-user {
+  justify-content: flex-end;
+}
+.react-pills {
+  display: inline-flex;
+  gap: 4px;
+}
+.react-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.72rem;
+  cursor: pointer;
+  box-shadow: var(--shadow-soft);
+}
+.tapback-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.msg-block:hover .tapback-bar,
+.gift-card:hover .tapback-bar {
+  opacity: 1;
+  transform: translateY(0);
+}
+.tb-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 50%;
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+.tb-btn:hover {
+  transform: scale(1.22);
+}
+.tb-btn.is-on {
+  background: rgba(255, 255, 255, 0.2);
+}
 .mini-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; border-radius: 999px; background: var(--surface-muted); border: 1px solid var(--border); }
 .mini-seg-btn { border: none; background: transparent; color: var(--muted); font-size: 0.68rem; font-weight: 600; padding: 5px 4px; border-radius: 999px; cursor: pointer; }
 .mini-seg-btn.is-active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1); }
