@@ -23,6 +23,8 @@ typedef struct {
     uint32_t overruns;         /* 累计超预算事件数 */
     uint32_t misses;           /* 累计截止违约事件数 */
     uint32_t expired_waiters;  /* 等待许可期间被核心丢弃并唤醒否决的次数 */
+    uint32_t permit_send_failures; /* 许可队列发送失败次数（将由重试/有界等待兜底） */
+    uint32_t permit_recv_failures; /* 许可队列接收异常次数 */
 } ads_bridge_diag_t;
 
 typedef struct {
@@ -40,6 +42,7 @@ typedef struct {
     osal_queue_t *permit_q[SCHED_MAX_TASKS];
     uint8_t waiting[SCHED_MAX_TASKS];
     uint8_t pending_reject[SCHED_MAX_TASKS];
+    uint8_t pending_go[SCHED_MAX_TASKS];
     scheduler_t *sched;
     const scheduler_ops_t *ops;
     osal_mutex_t *lock;

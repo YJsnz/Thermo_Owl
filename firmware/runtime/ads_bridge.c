@@ -9,9 +9,11 @@
 #include "ads_bridge.h"
 #include <string.h>
 
-#define PERMIT_STOP   0u
-#define PERMIT_GO     1u
-#define PERMIT_REJECT 2u
+#define PERMIT_STOP             0u
+#define PERMIT_GO               1u
+#define PERMIT_REJECT           2u
+#define BRIDGE_PERMIT_POLL_MS   10u
+#define BRIDGE_DEINIT_RETRY_MAX 20u
 
 static const ads_params_t k_bridge_default_params = {
     1u, 200u, 70u, 150u, 50u, 800u, 20u, 8u, 3u, 110u, 0u, 0u
@@ -62,12 +64,16 @@ static void flush_pending_rejects_locked(ads_bridge_t *b)
     uint8_t rej_tok = PERMIT_REJECT;
     for (i = 0; i < b->task_count; ++i) {
         if (b->pending_reject[i] == 0u) continue;
-        b->pending_reject[i] = 0u;
-        if (b->waiting[i] != 0u && b->permit_q[i] != NULL) {
+        if (b->waiting[i] == 0u || b->permit_q[i] == NULL) {
+            b->pending_reject[i] = 0u;
+            continue;
+        }
+        if (osal_queue_send(b->permit_q[i], &rej_tok, 0u) == OWL_OK) {
+            b->pending_reject[i] = 0u;
             b->waiting[i] = 0u;
-            if (osal_queue_send(b->permit_q[i], &rej_tok, 0u) == OWL_OK) {
-                b->diag.expired_waiters++;
-            }
+            b->diag.expired_waiters++;
+        } else {
+            b->diag.permit_send_failures++;
         }
     }
 }
@@ -88,17 +94,28 @@ static void maybe_feedback_locked(ads_bridge_t *b, uint32_t now_ms)
     } while (time_reached(now_ms, b->next_feedback_ms));
 }
 
-static void wake_all_waiters_locked(ads_bridge_t *b)
+static int wake_all_waiters_locked(ads_bridge_t *b)
 {
     int i;
+    int remaining = 0;
     uint8_t stop_tok = PERMIT_STOP;
     for (i = 0; i < b->task_count; ++i) {
-        b->pending_reject[i] = 0u;
-        if (b->waiting[i] != 0u && b->permit_q[i] != NULL) {
+        if (b->waiting[i] == 0u) {
+            b->pending_reject[i] = 0u;
+            b->pending_go[i] = 0u;
+            continue;
+        }
+        if (b->permit_q[i] != NULL &&
+            osal_queue_send(b->permit_q[i], &stop_tok, 0u) == OWL_OK) {
+            b->pending_reject[i] = 0u;
+            b->pending_go[i] = 0u;
             b->waiting[i] = 0u;
-            (void)osal_queue_send(b->permit_q[i], &stop_tok, 0u);
+        } else {
+            b->diag.permit_send_failures++;
+            remaining++;
         }
     }
+    return remaining;
 }
 
 static void dispatch_next_locked(ads_bridge_t *b, uint32_t now_ms)
@@ -106,6 +123,7 @@ static void dispatch_next_locked(ads_bridge_t *b, uint32_t now_ms)
     int picked;
     int slot;
     uint8_t go_tok = PERMIT_GO;
+    flush_pending_rejects_locked(b);
     if (b->active_running != 0u || b->stopping != 0u) return;
 
     picked = b->ops->pick_next(b->sched, now_ms);
@@ -116,14 +134,15 @@ static void dispatch_next_locked(ads_bridge_t *b, uint32_t now_ms)
     if (slot < 0 || b->waiting[slot] == 0u || b->permit_q[slot] == NULL) {
         return;
     }
-    b->waiting[slot] = 0u;
     b->active_running = 1u;
     b->active_task_id = (uint16_t)picked;
     if (osal_queue_send(b->permit_q[slot], &go_tok, 0u) == OWL_OK) {
+        b->waiting[slot] = 0u;
+        b->pending_go[slot] = 0u;
         b->diag.admitted++;
     } else {
-        b->active_running = 0u;
-        b->active_task_id = 0u;
+        b->pending_go[slot] = 1u;
+        b->diag.permit_send_failures++;
     }
 }
 
@@ -160,6 +179,7 @@ static int bridge_on_task_ready(uint16_t task_id, void *ctx)
         /* drain any leftover token from an earlier cycle */
     }
     b->pending_reject[slot] = 0u;
+    b->pending_go[slot] = 0u;
 
     b->release_task_id = task_id;
     b->in_release = 1u;
@@ -179,14 +199,74 @@ static int bridge_on_task_ready(uint16_t task_id, void *ctx)
     dispatch_next_locked(b, now_ms);
     (void)osal_mutex_unlock(b->lock);
 
-    rc = osal_queue_recv(pq, &tok, OSAL_WAIT_FOREVER);
-    if (rc == OWL_OK && tok == PERMIT_GO) {
-        return OWL_OK;
+    for (;;) {
+        rc = osal_queue_recv(pq, &tok, BRIDGE_PERMIT_POLL_MS);
+        if (rc == OWL_OK) {
+            if (tok == PERMIT_GO) return OWL_OK;
+            if (tok == PERMIT_REJECT) return OWL_ERR_TIMEOUT;
+            return OWL_ERR_STATE;
+        }
+        if (osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER) != OWL_OK) {
+            return OWL_ERR_STATE;
+        }
+        if (osal_queue_recv(pq, &tok, 0u) == OWL_OK) {
+            if (b->stopping != 0u && tok == PERMIT_GO) {
+                if (b->active_running != 0u && b->active_task_id == task_id) {
+                    b->active_running = 0u;
+                    b->active_task_id = 0u;
+                }
+                (void)osal_mutex_unlock(b->lock);
+                return OWL_ERR_STATE;
+            }
+            (void)osal_mutex_unlock(b->lock);
+            if (tok == PERMIT_GO) return OWL_OK;
+            if (tok == PERMIT_REJECT) return OWL_ERR_TIMEOUT;
+            return OWL_ERR_STATE;
+        }
+        if (b->stopping != 0u) {
+            b->waiting[slot] = 0u;
+            b->pending_reject[slot] = 0u;
+            if (b->pending_go[slot] != 0u) {
+                b->pending_go[slot] = 0u;
+                if (b->active_running != 0u && b->active_task_id == task_id) {
+                    b->active_running = 0u;
+                    b->active_task_id = 0u;
+                }
+            }
+            (void)osal_mutex_unlock(b->lock);
+            return OWL_ERR_STATE;
+        }
+        if (b->pending_reject[slot] != 0u) {
+            b->pending_reject[slot] = 0u;
+            b->waiting[slot] = 0u;
+            b->diag.expired_waiters++;
+            (void)osal_mutex_unlock(b->lock);
+            return OWL_ERR_TIMEOUT;
+        }
+        if (b->pending_go[slot] != 0u) {
+            b->pending_go[slot] = 0u;
+            b->waiting[slot] = 0u;
+            b->diag.admitted++;
+            (void)osal_mutex_unlock(b->lock);
+            return OWL_OK;
+        }
+        if (rc != OWL_ERR_TIMEOUT) {
+            uint32_t err_now = osal_time_now_ms();
+            b->waiting[slot] = 0u;
+            b->diag.permit_recv_failures++;
+            b->ops->on_slice_end(b->sched, task_id, UINT32_MAX, err_now);
+            flush_pending_rejects_locked(b);
+            dispatch_next_locked(b, err_now);
+            (void)osal_mutex_unlock(b->lock);
+            return rc;
+        }
+        {
+            uint32_t poll_now = osal_time_now_ms();
+            maybe_feedback_locked(b, poll_now);
+            dispatch_next_locked(b, poll_now);
+        }
+        (void)osal_mutex_unlock(b->lock);
     }
-    if (rc == OWL_OK && tok == PERMIT_REJECT) {
-        return OWL_ERR_TIMEOUT;
-    }
-    return OWL_ERR_STATE;
 }
 
 static void bridge_on_task_done(uint16_t task_id, uint32_t exec_ms, void *ctx)
@@ -308,20 +388,35 @@ void ads_bridge_shutdown(ads_bridge_t *b)
     if (b == NULL || b->initialized == 0u || b->lock == NULL) return;
     if (osal_mutex_lock(b->lock, OSAL_WAIT_FOREVER) != OWL_OK) return;
     b->stopping = 1u;
-    wake_all_waiters_locked(b);
+    (void)wake_all_waiters_locked(b);
     (void)osal_mutex_unlock(b->lock);
 }
 
 void ads_bridge_deinit(ads_bridge_t *b)
 {
     osal_mutex_t *lk;
+    int remaining;
+    uint32_t retries;
     if (b == NULL || b->initialized == 0u) return;
     lk = b->lock;
     if (lk != NULL && osal_mutex_lock(lk, OSAL_WAIT_FOREVER) != OWL_OK) {
         return;
     }
     b->stopping = 1u;
-    wake_all_waiters_locked(b);
+    remaining = wake_all_waiters_locked(b);
+    for (retries = 0u; remaining > 0 && retries < BRIDGE_DEINIT_RETRY_MAX; ++retries) {
+        if (lk != NULL) (void)osal_mutex_unlock(lk);
+        osal_sleep_ms(BRIDGE_PERMIT_POLL_MS);
+        if (lk != NULL && osal_mutex_lock(lk, OSAL_WAIT_FOREVER) != OWL_OK) {
+            return;
+        }
+        remaining = wake_all_waiters_locked(b);
+    }
+    if (remaining > 0) {
+        /* 仍有等待者未能确认退出，不销毁许可队列和互斥锁以避免悬空访问。 */
+        if (lk != NULL) (void)osal_mutex_unlock(lk);
+        return;
+    }
     if (b->sched != NULL) {
         (void)scheduler_set_event_sink(b->sched, NULL, NULL);
         scheduler_destroy(b->sched);

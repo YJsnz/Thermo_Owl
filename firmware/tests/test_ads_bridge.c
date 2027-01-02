@@ -388,6 +388,88 @@ static void test_waiting_miss_recovery(void)
     check_waiting_miss_policy(SCHED_ADS,        "ADS");
 }
 
+static void test_bounded_wait_fault_recovery(void)
+{
+    static const ads_task_param_t tasks[2] = {
+        { TASK_ID_SENSOR,    200u, 200u, 80u, 24, CRIT_HIGH },
+        { TASK_ID_ALGORITHM, 200u, 200u, 40u, 26, CRIT_HIGH }
+    };
+    ads_params_t cfg = { 1u, 10000u, 70u, 150u, 50u, 800u, 20u, 8u, 3u, 110u, 0u, 0u };
+    ads_bridge_t bridge;
+    const task_sched_ops_t *ops;
+    osal_mutex_t *log_lock = osal_mutex_create();
+    uint16_t order[2] = { 0u, 0u };
+    int order_len = 0;
+    waiter_ctx_t w;
+    osal_thread_t *t;
+    ads_bridge_diag_t diag;
+
+    printf("-- B08 bounded-wait recovery on undelivered REJECT/GO/STOP --\n");
+
+    /* Case 1: undelivered PERMIT_REJECT (simulates queue_send failure) */
+    memset(&bridge, 0, sizeof(bridge));
+    CHECK(ads_bridge_init(&bridge, SCHED_ADS, tasks, 2, &cfg) == OWL_OK, "B08 init reject");
+    ops = ads_bridge_ops(&bridge);
+    CHECK(ops->on_task_ready(TASK_ID_SENSOR, ops->ctx) == OWL_OK, "B08 holder lock");
+    memset(&w, 0, sizeof(w));
+    w.ops = ops; w.task_id = TASK_ID_ALGORITHM; w.log_lock = log_lock;
+    w.order = order; w.order_len = &order_len; w.exec_ms = 2u; w.rc = 123;
+    t = osal_thread_create("w_rej_f", waiter_thread_entry, &w, 4096u, 16);
+    (void)osal_thread_start(t);
+    osal_sleep_ms(15u);
+    CHECK(osal_mutex_lock(bridge.lock, OSAL_WAIT_FOREVER) == OWL_OK, "B08 lock rej");
+    bridge.pending_reject[1] = 1u; /* simulate failed PERMIT_REJECT enqueue */
+    (void)osal_mutex_unlock(bridge.lock);
+    CHECK(osal_thread_join(t, 1000u) == OWL_OK && w.rc == OWL_ERR_TIMEOUT,
+          "B08 undelivered REJECT wakes via bounded wait");
+    CHECK(ads_bridge_get_diag(&bridge, &diag) == OWL_OK && diag.expired_waiters == 1u,
+          "B08 expired_waiters counted on fallback");
+    ops->on_task_done(TASK_ID_SENSOR, 20u, ops->ctx);
+    ads_bridge_deinit(&bridge);
+
+    /* Case 2: undelivered PERMIT_GO (simulates queue_send failure) */
+    memset(&bridge, 0, sizeof(bridge));
+    CHECK(ads_bridge_init(&bridge, SCHED_ADS, tasks, 2, &cfg) == OWL_OK, "B08 init go");
+    ops = ads_bridge_ops(&bridge);
+    CHECK(ops->on_task_ready(TASK_ID_SENSOR, ops->ctx) == OWL_OK, "B08 holder lock go");
+    memset(&w, 0, sizeof(w));
+    w.ops = ops; w.task_id = TASK_ID_ALGORITHM; w.log_lock = log_lock;
+    w.order = order; w.order_len = &order_len; w.exec_ms = 2u; w.rc = 123;
+    t = osal_thread_create("w_go_f", waiter_thread_entry, &w, 4096u, 16);
+    (void)osal_thread_start(t);
+    osal_sleep_ms(15u);
+    CHECK(osal_mutex_lock(bridge.lock, OSAL_WAIT_FOREVER) == OWL_OK, "B08 lock go");
+    bridge.active_task_id = TASK_ID_ALGORITHM;
+    bridge.pending_go[1] = 1u; /* simulate failed PERMIT_GO enqueue */
+    (void)osal_mutex_unlock(bridge.lock);
+    CHECK(osal_thread_join(t, 1000u) == OWL_OK && w.rc == OWL_OK,
+          "B08 undelivered GO wakes via bounded wait");
+    CHECK(ads_bridge_get_diag(&bridge, &diag) == OWL_OK && diag.admitted >= 2u,
+          "B08 admitted counted on fallback");
+    ads_bridge_deinit(&bridge);
+
+    /* Case 3: undelivered PERMIT_STOP (simulates queue_send failure during shutdown) */
+    memset(&bridge, 0, sizeof(bridge));
+    CHECK(ads_bridge_init(&bridge, SCHED_ADS, tasks, 2, &cfg) == OWL_OK, "B08 init stop");
+    ops = ads_bridge_ops(&bridge);
+    CHECK(ops->on_task_ready(TASK_ID_SENSOR, ops->ctx) == OWL_OK, "B08 holder lock stop");
+    memset(&w, 0, sizeof(w));
+    w.ops = ops; w.task_id = TASK_ID_ALGORITHM; w.log_lock = log_lock;
+    w.order = order; w.order_len = &order_len; w.exec_ms = 2u; w.rc = 123;
+    t = osal_thread_create("w_stp_f", waiter_thread_entry, &w, 4096u, 16);
+    (void)osal_thread_start(t);
+    osal_sleep_ms(15u);
+    CHECK(osal_mutex_lock(bridge.lock, OSAL_WAIT_FOREVER) == OWL_OK, "B08 lock stop");
+    bridge.stopping = 1u; /* simulate stopping without delivered PERMIT_STOP */
+    (void)osal_mutex_unlock(bridge.lock);
+    CHECK(osal_thread_join(t, 1000u) == OWL_OK && w.rc == OWL_ERR_STATE,
+          "B08 undelivered STOP wakes via bounded wait");
+    ads_bridge_deinit(&bridge);
+    CHECK(bridge.initialized == 0u, "B08 deinit cleans up after waiter exits");
+
+    osal_mutex_destroy(log_lock);
+}
+
 int main(void)
 {
     test_nine_threads_with_ads();
@@ -395,6 +477,7 @@ int main(void)
     test_four_policy_execution_order();
     test_completion_and_window_accounting();
     test_waiting_miss_recovery();
+    test_bounded_wait_fault_recovery();
     test_m1_positional_compat();
     test_boundaries();
     printf("ads_bridge checks=%u failures=%u\n", g_checks, g_fails);

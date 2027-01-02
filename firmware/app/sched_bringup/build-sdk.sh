@@ -14,12 +14,14 @@ if [[ ! -f "$build_gn" ]]; then
 fi
 
 lock_file="$sdk/.thermo_sched_bringup.lock"
-if command -v flock >/dev/null 2>&1; then
-  exec 9>"$lock_file"
-  if ! flock -n 9; then
-    echo "ERROR: another build-sdk.sh run holds $lock_file" >&2
-    exit 1
-  fi
+if ! command -v flock >/dev/null 2>&1; then
+  echo "ERROR: flock is required to serialize SDK builds safely" >&2
+  exit 1
+fi
+exec 9>"$lock_file"
+if ! flock -n 9; then
+  echo "ERROR: another build-sdk.sh run holds $lock_file" >&2
+  exit 1
 fi
 
 backup="$(mktemp)"
@@ -31,7 +33,7 @@ cp "$build_gn" "$backup"
 cleanup() {
   cp "$backup" "$build_gn"
   rm -rf "$demo"
-  rm -f "$backup" "$stamp" "$lock_file"
+  rm -f "$backup" "$stamp"
 }
 trap cleanup EXIT
 
