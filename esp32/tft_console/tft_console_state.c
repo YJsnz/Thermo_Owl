@@ -17,6 +17,12 @@ static const char *skip_spaces(const char *p)
     return p;
 }
 
+static const char *require_space(const char *p)
+{
+    if (!p || (*p != ' ' && *p != '\t')) return NULL;
+    return skip_spaces(p);
+}
+
 static bool parse_u32_token(const char *s, uint32_t *out, const char **end_out)
 {
     char *end = NULL;
@@ -51,12 +57,12 @@ static bool parse_centi_c_token(const char *s, int32_t *out, const char **end_ou
     if (*p == '.') {
         p++;
         while (*p >= '0' && *p <= '9') {
-            if (frac_digits < 2) {
-                frac = frac * 10 + (*p - '0');
-                frac_digits++;
-            }
+            frac_digits++;
+            if (frac_digits > 2) return false;
+            frac = frac * 10 + (*p - '0');
             p++;
         }
+        if (frac_digits == 0) return false;
         if (frac_digits == 1) frac *= 10;
     }
     int64_t val = whole * 100 + frac;
@@ -67,6 +73,50 @@ static bool parse_centi_c_token(const char *s, int32_t *out, const char **end_ou
     *out = (int32_t)val;
     if (end_out) *end_out = p;
     return true;
+}
+
+void OwlTftLineFramerInit(OwlTftLineFramer *f)
+{
+    if (!f) return;
+    memset(f, 0, sizeof(*f));
+}
+
+bool OwlTftLineFramerFeed(OwlTftLineFramer *f, uint8_t byte)
+{
+    if (!f) return false;
+    if (byte == '\n') {
+        bool ok = (!f->discard && f->len > 0u);
+        if (ok) {
+            f->buf[f->len] = '\0';
+        }
+        f->len = 0u;
+        f->saw_cr = 0u;
+        f->discard = 0u;
+        return ok;
+    }
+    if (f->saw_cr) {
+        f->discard = 1u;
+        return false;
+    }
+    if (byte == '\r') {
+        f->saw_cr = 1u;
+        return false;
+    }
+    if (f->discard) {
+        return false;
+    }
+    if ((byte < 0x20u && byte != '\t') || byte >= 0x7Fu) {
+        f->discard = 1u;
+        f->len = 0u;
+        return false;
+    }
+    if (f->len + 1u >= OWL_CONSOLE_LINE_MAX) {
+        f->discard = 1u;
+        f->len = 0u;
+        return false;
+    }
+    f->buf[f->len++] = (char)byte;
+    return false;
 }
 
 void OwlTftConsoleInit(OwlTftConsoleState *st)
@@ -102,6 +152,8 @@ bool OwlTftConsoleUpdateEnv(OwlTftConsoleState *st, uint32_t now_ms,
     st->air_centi_c = air_centi_c;
     st->rh_percent = rh_percent;
     st->lux = lux;
+    st->last_env_ms = now_ms;
+    st->env_from_uart2 = from_uart2 ? 1u : 0u;
     if (from_uart2) {
         st->uart_seen = 1u;
         st->uart_online = 1u;
@@ -151,9 +203,14 @@ bool OwlTftConsoleRequestStart(OwlTftConsoleState *st)
 {
     if (!st || !st->calibrated) return false;
     st->scan_active = 1u;
+    st->has_field = 0u;
+    st->is_simulated = 0u;
+    st->has_cells = 0u;
+    st->coverage_pct = 0u;
+    st->min_centi_c = 0;
+    st->max_centi_c = 0;
     st->scan_progress_pct = 0u;
     st->sample_progress_pct = 0u;
-    st->is_simulated = 0u;
     st->mode = OWL_TFT_MODE_HEATMAP;
     return true;
 }
@@ -267,16 +324,16 @@ OwlTftCmdAction OwlTftConsoleParseCommand(OwlTftConsoleState *st, const char *li
         int32_t temp_cc = 0;
         const char *p = skip_spaces(line + 5);
         if (!parse_u32_token(p, &seq, &p)) return OWL_CMD_REJECTED;
-        p = skip_spaces(p);
-        if (strncmp(p, "T=", 2) != 0 || !parse_centi_c_token(p + 2, &temp_cc, &p)) {
+        p = require_space(p);
+        if (!p || strncmp(p, "T=", 2) != 0 || !parse_centi_c_token(p + 2, &temp_cc, &p)) {
             return OWL_CMD_REJECTED;
         }
-        p = skip_spaces(p);
-        if (strncmp(p, "RH=", 3) != 0 || !parse_u32_token(p + 3, &rh, &p)) {
+        p = require_space(p);
+        if (!p || strncmp(p, "RH=", 3) != 0 || !parse_u32_token(p + 3, &rh, &p)) {
             return OWL_CMD_REJECTED;
         }
-        p = skip_spaces(p);
-        if (strncmp(p, "LUX=", 4) != 0 || !parse_u32_token(p + 4, &lux, &p)) {
+        p = require_space(p);
+        if (!p || strncmp(p, "LUX=", 4) != 0 || !parse_u32_token(p + 4, &lux, &p)) {
             return OWL_CMD_REJECTED;
         }
         p = skip_spaces(p);
@@ -343,12 +400,20 @@ void OwlTftConsoleReturnStandby(OwlTftConsoleState *st)
 
 void OwlTftConsoleTick(OwlTftConsoleState *st, uint32_t now_ms)
 {
-    if (!st || !st->uart_seen) return;
-    if ((uint32_t)(now_ms - st->last_uart_ms) <= OWL_CONSOLE_UART_TIMEOUT_MS) {
-        st->uart_online = 1u;
-    } else {
-        st->uart_online = 0u;
-        st->env_valid = 0u;
+    if (!st) return;
+    if (st->uart_seen) {
+        int32_t dt = (int32_t)(now_ms - st->last_uart_ms);
+        if (dt < 0 || (uint32_t)dt <= OWL_CONSOLE_UART_TIMEOUT_MS) {
+            st->uart_online = 1u;
+        } else {
+            st->uart_online = 0u;
+        }
+    }
+    if (st->env_valid) {
+        int32_t edt = (int32_t)(now_ms - st->last_env_ms);
+        if (edt >= 0 && (uint32_t)edt > OWL_CONSOLE_UART_TIMEOUT_MS) {
+            st->env_valid = 0u;
+        }
     }
 }
 

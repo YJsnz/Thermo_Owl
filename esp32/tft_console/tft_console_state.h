@@ -18,6 +18,14 @@ extern "C" {
 #define OWL_CONSOLE_TEMP_MAX_CENTI_C  (12500)
 #define OWL_CONSOLE_RH_MAX_PCT        100
 #define OWL_CONSOLE_LUX_MAX           100000u
+#define OWL_CONSOLE_LINE_MAX          128u
+
+typedef struct {
+    char buf[OWL_CONSOLE_LINE_MAX];
+    size_t len;
+    uint8_t saw_cr;
+    uint8_t discard;
+} OwlTftLineFramer;
 
 typedef enum {
     OWL_TFT_MODE_STANDBY = 0,
@@ -69,7 +77,13 @@ typedef struct {
     uint8_t uart_seen;
     uint8_t uart_online;
     uint32_t last_uart_ms;
+    uint32_t last_env_ms;
+    uint8_t env_from_uart2;
 } OwlTftConsoleState;
+
+void OwlTftLineFramerInit(OwlTftLineFramer *f);
+/* Feed one raw byte; returns true when a complete, valid NUL-terminated line is ready in f->buf. */
+bool OwlTftLineFramerFeed(OwlTftLineFramer *f, uint8_t byte);
 
 void OwlTftConsoleInit(OwlTftConsoleState *st);
 void OwlTftConsoleUpdateIr(OwlTftConsoleState *st, uint8_t valid, int32_t centi_c);

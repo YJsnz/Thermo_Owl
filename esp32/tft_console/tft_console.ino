@@ -76,12 +76,8 @@ static bool ui_dirty = true;
 static uint32_t last_ir_ms = 0;
 static uint32_t last_draw_ms = 0;
 static uint32_t demo_phase = 0;
-static char usb_buf[128];
-static size_t usb_len = 0;
-static bool usb_overflow = false;
-static char u2_buf[128];
-static size_t u2_len = 0;
-static bool u2_overflow = false;
+static OwlTftLineFramer usb_framer;
+static OwlTftLineFramer u2_framer;
 
 static bool readIrObjectTemp(int32_t *out_centi_c) {
   Wire.beginTransmission(IR_I2C_ADDR);
@@ -276,25 +272,12 @@ static void handleCommand(const char *cmd, bool from_uart2) {
   }
 }
 
-static void pollSerial(Stream &s, char *buf, size_t *len, size_t cap,
-                       bool *overflow, bool from_uart2) {
+static void pollSerial(Stream &s, OwlTftLineFramer *f, bool from_uart2) {
   while (s.available() > 0) {
-    char c = (char)s.read();
-    if (c == '\r') continue;
-    if (c == '\n') {
-      if (!*overflow && *len > 0) {
-        buf[*len] = '\0';
-        handleCommand(buf, from_uart2);
-      }
-      *len = 0;
-      *overflow = false;
-    } else if (*overflow) {
-      continue;
-    } else if (*len + 1 < cap) {
-      buf[(*len)++] = c;
-    } else {
-      *overflow = true;
-      *len = 0;
+    int c = s.read();
+    if (c < 0) break;
+    if (OwlTftLineFramerFeed(f, (uint8_t)c)) {
+      handleCommand(f->buf, from_uart2);
     }
   }
 }
@@ -311,6 +294,8 @@ void setup() {
   pinMode(OWL_TFT_PIN_CS, OUTPUT);
   digitalWrite(OWL_TFT_PIN_CS, HIGH);
 
+  OwlTftLineFramerInit(&usb_framer);
+  OwlTftLineFramerInit(&u2_framer);
   OwlTftConsoleInit(&console_st);
   display_ready = tft.init();
   if (display_ready) {
@@ -321,9 +306,9 @@ void setup() {
 }
 
 void loop() {
+  pollSerial(Serial, &usb_framer, false);
+  pollSerial(Serial2, &u2_framer, true);
   uint32_t now = millis();
-  pollSerial(Serial, usb_buf, &usb_len, sizeof(usb_buf), &usb_overflow, false);
-  pollSerial(Serial2, u2_buf, &u2_len, sizeof(u2_buf), &u2_overflow, true);
   OwlTftConsoleTick(&console_st, now);
 
   if (now - last_ir_ms >= 500u) {

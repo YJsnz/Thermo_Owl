@@ -98,6 +98,50 @@ int main(void)
         }
     }
 
+    /* Re-review 1: DEMO -> CAL 17 -> START must clear stale simulated field & stats */
+    assert(OwlTftConsoleParseCommand(&st, "CAL 17", 6000u, false, &seq) == OWL_CMD_REDRAW);
+    assert(OwlTftConsoleParseCommand(&st, "START", 6001u, false, &seq) == OWL_CMD_REDRAW);
+    assert(st.scan_active && !st.has_field && !st.is_simulated && !st.has_cells);
+    assert(st.coverage_pct == 0u && st.sample_progress_pct == 0u &&
+           st.min_centi_c == 0 && st.max_centi_c == 0);
+
+    /* Re-review 2: cross-ms jitter & USB env expiry */
+    OwlTftConsoleInit(&st);
+    assert(OwlTftConsoleParseCommand(&st, "PING 1 T=23.8 RH=42 LUX=103", 101u, true, &seq) == OWL_CMD_PONG_REPLY);
+    OwlTftConsoleTick(&st, 100u); /* 1ms earlier timestamp must NOT false-expire */
+    assert(st.uart_online && st.env_valid);
+    OwlTftConsoleInit(&st);
+    assert(OwlTftConsoleParseCommand(&st, "PING 2 T=23.8 RH=42 LUX=103", 1000u, false, &seq) == OWL_CMD_REDRAW);
+    assert(!st.uart_online && st.env_valid);
+    OwlTftConsoleTick(&st, 6001u); /* USB env expires after 5000 ms */
+    assert(!st.env_valid);
+
+    /* Re-review 3: strict line framer (embedded NUL/CR) & PING separator/precision */
+    {
+        OwlTftLineFramer f;
+        OwlTftLineFramerInit(&f);
+        const char bad_nul[] = "CAL 17\0garbage\n";
+        bool got = false;
+        for (size_t i = 0; i < sizeof(bad_nul) - 1u; ++i) {
+            got |= OwlTftLineFramerFeed(&f, (uint8_t)bad_nul[i]);
+        }
+        assert(!got);
+        const char bad_cr[] = "CA\rL 17\n";
+        got = false;
+        for (size_t i = 0; i < sizeof(bad_cr) - 1u; ++i) {
+            got |= OwlTftLineFramerFeed(&f, (uint8_t)bad_cr[i]);
+        }
+        assert(!got);
+        const char ok_crlf[] = "CAL 17\r\n";
+        got = false;
+        for (size_t i = 0; i < sizeof(ok_crlf) - 1u; ++i) {
+            got |= OwlTftLineFramerFeed(&f, (uint8_t)ok_crlf[i]);
+        }
+        assert(got && strcmp(f.buf, "CAL 17") == 0);
+        assert(OwlTftConsoleParseCommand(&st, "PING 1T=23.8RH=42LUX=103", 100u, true, &seq) == OWL_CMD_REJECTED);
+        assert(OwlTftConsoleParseCommand(&st, "PING 1 T=125.009 RH=42 LUX=103", 100u, true, &seq) == OWL_CMD_REJECTED);
+    }
+
     puts("TFT console state: OK");
     return 0;
 }
