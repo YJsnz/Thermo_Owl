@@ -196,85 +196,61 @@
           </div>
         </div>
 
-        <div class="hig-card ai-chat-card">
+        <div class="hig-card ai-chat-card matechat-wrap">
           <div class="ai-chat-head">
-            <div class="ai-title-wrap">
-              <span class="ai-orb" aria-hidden="true">
-                <LucideIcon name="sparkles" :size="12" :stroke-width="2.2" />
-              </span>
-              <span class="ai-chat-name">DeepSeek 顾问</span>
-              <span class="ai-pill-status" :class="{ 'is-live': aiOnline }">
-                {{ aiOnline ? '在线' : '本地预演' }}
-              </span>
-            </div>
-            <button
-              type="button"
-              class="ai-icon-refresh"
-              title="重新分析当前环境"
-              aria-label="重新分析当前环境"
-              :disabled="aiLoading"
-              @click="sendChatPrompt('请综合分析当前温湿度、光照与 +30s 预测趋势')"
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                <polyline points="21 3 21 9 15 9" />
-              </svg>
-            </button>
+            <McHeader
+              class="mc-owl-header"
+              logo-img="/branding/product-symbol.png"
+              title="DeepSeek 顾问"
+            />
+            <span class="ai-pill-status" :class="{ 'is-live': aiOnline }">
+              {{ aiOnline ? '在线' : '本地预演' }}
+            </span>
           </div>
 
           <div ref="chatFeedRef" class="ai-chat-feed" aria-live="polite">
             <div
               v-for="msg in chatMessages"
               :key="msg.id"
-              class="ai-msg"
-              :class="msg.role === 'user' ? 'ai-msg--user' : 'ai-msg--assistant'"
+              class="mc-msg-row"
+              :class="{ 'is-proactive': msg.proactive }"
             >
-              <div class="ai-bubble" :class="{ 'ai-bubble--alert': msg.proactive }">
-                <span v-if="msg.proactive" class="ai-alert-tag">主动提醒</span>
-                {{ msg.text }}
-              </div>
-              <span class="ai-time tabular">{{ msg.time }}</span>
+              <McBubble
+                :content="msg.proactive ? `【主动提醒】${msg.text}` : msg.text"
+                :align="msg.role === 'user' ? 'right' : 'left'"
+                :variant="msg.role === 'user' ? 'filled' : 'bordered'"
+                :avatar-config="msg.role === 'user' ? userAvatar : aiAvatar"
+              />
             </div>
-            <div v-if="aiLoading" class="ai-msg ai-msg--assistant">
-              <div class="ai-bubble ai-typing" aria-label="思考中">
-                <span></span><span></span><span></span>
-              </div>
+            <div v-if="aiLoading" class="mc-msg-row">
+              <McBubble
+                content=""
+                align="left"
+                variant="bordered"
+                :loading="true"
+                :avatar-config="aiAvatar"
+              />
             </div>
           </div>
 
-          <div class="ai-chips">
-            <button
-              v-for="chip in quickChips"
-              :key="chip"
-              type="button"
-              class="ai-chip"
-              :disabled="aiLoading"
-              @click="sendChatPrompt(chip)"
-            >
-              {{ chip }}
-            </button>
-          </div>
+          <McPrompt
+            class="mc-owl-prompt"
+            :list="promptList"
+            direction="horizontal"
+            variant="transparent"
+            @item-click="(item) => sendChatPrompt(item.label)"
+          />
 
-          <form class="ai-composer" @submit.prevent="submitChatInput">
-            <input
-              v-model="chatInput"
-              type="text"
-              class="ai-input"
-              placeholder="问问 DeepSeek 当前环境…"
-              :disabled="aiLoading"
-            />
-            <button
-              type="submit"
-              class="ai-send-btn"
-              aria-label="发送"
-              :disabled="aiLoading || !chatInput.trim()"
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 19V5" />
-                <polyline points="5 12 12 5 19 12" />
-              </svg>
-            </button>
-          </form>
+          <McInput
+            class="mc-owl-input"
+            :value="chatInput"
+            :loading="aiLoading"
+            display-type="simple"
+            variant="bordered"
+            placeholder="问问 DeepSeek 当前环境…"
+            @change="(val) => (chatInput = val)"
+            @submit="onMcSubmit"
+          />
         </div>
       </aside>
     </div>
@@ -283,7 +259,6 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import LucideIcon from '../../components/LucideIcon.vue'
 import { requestEnvironmentAdvice } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
@@ -294,7 +269,24 @@ const aiOnline = ref(false)
 const aiLoading = ref(false)
 const chatInput = ref('')
 const chatFeedRef = ref(null)
-const quickChips = ['穿衣体感', '通风除湿', '护眼照明', '预测解读']
+const promptList = [
+  { value: 'comfort', label: '穿衣体感' },
+  { value: 'humidity', label: '通风除湿' },
+  { value: 'lighting', label: '护眼照明' },
+  { value: 'forecast', label: '预测解读' },
+]
+const aiAvatar = {
+  imgSrc: '/branding/product-symbol.png',
+  width: 24,
+  height: 24,
+  isRound: true,
+}
+const userAvatar = {
+  displayName: '我',
+  width: 24,
+  height: 24,
+  isRound: true,
+}
 let nextMsgId = 2
 
 function nowTimeLabel() {
@@ -511,10 +503,10 @@ async function sendChatPrompt(text) {
   }
 }
 
-function submitChatInput() {
-  const val = chatInput.value
+function onMcSubmit(val) {
+  const text = typeof val === 'string' && val.trim() ? val : chatInput.value
   chatInput.value = ''
-  sendChatPrompt(val)
+  sendChatPrompt(text)
 }
 
 function captureBaseline() {
@@ -1521,10 +1513,80 @@ onBeforeUnmount(() => {
 }
 
 .ai-chat-card {
-  padding: 14px;
+  padding: 12px 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+
+.matechat-wrap :deep(.mc-header) {
+  padding: 0;
+  min-height: 26px;
+}
+
+.matechat-wrap :deep(.mc-header-title) {
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.matechat-wrap :deep(.mc-header-logo) {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+
+.mc-msg-row {
+  width: 100%;
+}
+
+.mc-msg-row :deep(.mc-bubble) {
+  gap: 6px;
+}
+
+.mc-msg-row :deep(.mc-bubble-content) {
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  line-height: 1.5;
+  padding: 7px 11px;
+  border-radius: 12px;
+}
+
+.mc-msg-row.is-proactive :deep(.mc-bubble-content) {
+  border-color: rgba(255, 149, 0, 0.45);
+  background: rgba(255, 149, 0, 0.09);
+}
+
+.mc-owl-prompt :deep(.mc-list) {
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.mc-owl-prompt :deep(.mc-prompt-item) {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+}
+
+.mc-owl-prompt :deep(.mc-prompt-item:hover) {
+  border-color: rgba(0, 122, 255, 0.35);
+  color: var(--ios-blue);
+}
+
+.mc-owl-input :deep(.mc-input) {
+  border-radius: 14px;
+  background: var(--surface-muted);
+  border-color: var(--border);
+}
+
+.mc-owl-input :deep(textarea) {
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  color: var(--ink);
 }
 
 .ai-chat-head {
@@ -1532,30 +1594,6 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-
-.ai-title-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.ai-orb {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: #ffffff;
-  background: linear-gradient(135deg, #007aff, #af52de);
-  box-shadow: 0 2px 8px rgba(0, 122, 255, 0.25);
-}
-
-.ai-chat-name {
-  font-size: 0.84rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  color: var(--ink);
 }
 
 .ai-pill-status {
@@ -1566,30 +1604,13 @@ onBeforeUnmount(() => {
   color: var(--muted);
   background: var(--surface-muted);
   border: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .ai-pill-status.is-live {
   color: var(--success);
   background: var(--success-soft);
   border-color: rgba(52, 199, 89, 0.28);
-}
-
-.ai-icon-refresh {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 1px solid var(--border);
-  background: var(--surface-muted);
-  color: var(--ink-soft);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  transition: transform 180ms ease, color 160ms ease;
-}
-
-.ai-icon-refresh:hover:not(:disabled) {
-  color: var(--ios-blue);
-  transform: rotate(35deg);
 }
 
 .ai-chat-feed {
