@@ -12,6 +12,10 @@ extern "C" {
 #define OWL_DHT11_DEFAULT_MIN_INTERVAL_MS 2000u
 #define OWL_DHT11_HARD_MIN_INTERVAL_MS 1500u
 #define OWL_DHT11_DEFAULT_START_LOW_MS 20u
+#define OWL_DHT11_DEFAULT_ZERO_MIN_US 16u
+#define OWL_DHT11_HI3861_ZERO_MIN_US 10u
+#define OWL_DHT11_MIN_ZERO_MIN_US 10u
+#define OWL_DHT11_MAX_ZERO_MIN_US 40u
 
 typedef enum {
     OWL_DHT11_OK = 0,
@@ -57,6 +61,7 @@ typedef struct {
     uint32_t seq;
     uint32_t min_interval_ms;
     uint32_t start_low_ms;
+    uint32_t bit_zero_min_us;
     bool has_triggered;
     uint32_t last_trigger_ms;
     OwlDht11Stats stats;
@@ -64,8 +69,18 @@ typedef struct {
 
 int OwlDht11Init(OwlDht11 *dev, const OwlDht11Hal *hal,
                  uint32_t boot_id, uint32_t min_interval_ms);
+/*
+ * Overrides the minimum logic-0 high-pulse width (default 16 us).
+ * Only verified polling HALs with measured edge-capture lag (e.g. Hi3861
+ * LOS_GetCpuCycle using OWL_DHT11_HI3861_ZERO_MIN_US = 10 us) should lower it.
+ * Returns 0 on success, -1 if dev is NULL or min_us is outside [10, 40] us.
+ */
+int OwlDht11SetBitZeroMinUs(OwlDht11 *dev, uint32_t min_us);
 
 OwlDht11Status OwlDht11DecodePulses(const uint32_t high_us[40], uint8_t out_raw[5]);
+OwlDht11Status OwlDht11DecodePulsesWithMin(const uint32_t high_us[40],
+                                           uint32_t zero_min_us,
+                                           uint8_t out_raw[5]);
 OwlDht11Status OwlDht11DecodeFrame(const uint8_t raw[5], OwlDht11Reading *out);
 
 /*
