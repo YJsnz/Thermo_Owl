@@ -45,141 +45,10 @@
       <span>常亮激光头由外部电源独立供电：<strong>STOP / 超时 / 断开仅撤去舵机 PWM 并解除授权，不会熄灭激光</strong>，实物操作请保留独立物理开关并做好眼部防护。</span>
     </div>
 
-    <!-- Main 3-Column Standard Calibration & Thermal-Scan Workbench -->
-    <div class="bench-grid">
-      <!-- Left Column: 2-Step Calibration & Aiming Wizard -->
-      <aside class="hig-card wizard-card">
-        <div class="mini-seg seg-full" role="tablist">
-          <button
-            type="button"
-            class="mini-seg-btn"
-            :class="{ 'is-active': step === 1 }"
-            @click="step = 1"
-          >
-            01 瞄准与 4+1 标定
-          </button>
-          <button
-            type="button"
-            class="mini-seg-btn"
-            :class="{ 'is-active': step === 2 }"
-            @click="step = 2"
-          >
-            02 验收与入库
-          </button>
-        </div>
-
-        <!-- Step 1 -->
-        <div v-if="step === 1" class="step-pane">
-          <!-- IR-Laser Offset -->
-          <div class="sub-box">
-            <div class="sub-box-head">
-              <span class="sub-title">红外-激光视差补偿</span>
-              <span class="sub-meta">Δpan {{ irOffset.pan.toFixed(2) }}° · Δtilt {{ irOffset.tilt.toFixed(2) }}°</span>
-            </div>
-            <div class="btn-row-4">
-              <button type="button" class="xs-btn" @click="markLaserRef">① 记激光</button>
-              <button type="button" class="xs-btn" @click="markPeakRef">② 记峰值</button>
-              <button type="button" class="xs-btn xs-btn--accent" @click="applyIrOffset">③ 应用</button>
-              <button type="button" class="xs-btn" @click="irPeak = irObj">清峰值</button>
-            </div>
-          </div>
-
-          <!-- Virtual Joystick + Speed Modes -->
-          <div class="joy-dock">
-            <div
-              ref="joyPadRef"
-              class="joy-pad"
-              title="按住拖动控制云台连续转动，松手即停"
-              @pointerdown="startJoy"
-            >
-              <div class="joy-ring"></div>
-              <span class="joy-dir j-n">远/抬</span>
-              <span class="joy-dir j-s">近/压</span>
-              <span class="joy-dir j-w">左</span>
-              <span class="joy-dir j-e">右</span>
-              <div
-                class="joy-knob"
-                :style="{ transform: `translate(${joyOffset.x}px, ${joyOffset.y}px)` }"
-              ></div>
-            </div>
-            <div class="joy-side">
-              <span class="sub-title">瞄准速度档位</span>
-              <button
-                v-for="m in speedModes"
-                :key="m.scale"
-                type="button"
-                class="spd-btn"
-                :class="{ 'is-active': joyScale === m.scale }"
-                @click="joyScale = m.scale"
-              >
-                {{ m.label }}
-              </button>
-              <button type="button" class="xs-btn xs-btn--primary" @click="goHome">⌂ 回原点 HOME</button>
-            </div>
-          </div>
-
-          <!-- Clockwise 4+1 Point Homography Calibration -->
-          <div class="sub-box">
-            <div class="sub-box-head">
-              <span class="sub-title">顺时针 4 角点 + 中心点</span>
-              <span class="sub-meta">按 空格 录点</span>
-            </div>
-            <div class="cp-grid">
-              <div
-                v-for="(cp, i) in controlPoints"
-                :key="cp.key"
-                class="cp-chip"
-                :class="{ 'is-done': cp.recorded, 'is-next': nextCpIndex === i }"
-                @click="selectAndRecordHint(i)"
-              >
-                <span class="cp-k">{{ cp.badge }}</span>
-                <span class="cp-v">{{ cp.recorded ? `${cp.pan.toFixed(0)}°/${cp.tilt.toFixed(0)}°` : '待录' }}</span>
-              </div>
-            </div>
-            <button type="button" class="xs-btn xs-btn--primary btn-block" @click="recordNextPoint">
-              ● 记录当前点（{{ nextCpLabel }}）
-            </button>
-            <div class="btn-row-2">
-              <button type="button" class="xs-btn xs-btn--accent" @click="applyHomography">✓ 下发单应标定</button>
-              <button type="button" class="xs-btn" @click="drawSquare">□ 立即画正方形</button>
-            </div>
-            <div class="fit-note">
-              {{ recordedCount >= 4 ? `已录 ${recordedCount}/5 点 · 3×3 单应矩阵就绪（SQHOMOG）` : '录满 4 角点自动求解 3×3 射线单应矩阵' }}
-            </div>
-          </div>
-        </div>
-
-        <!-- Step 2: Validation & Save -->
-        <div v-else class="step-pane">
-          <div class="sub-box">
-            <span class="sub-title">2 个独立验证点验收</span>
-            <div v-for="vp in validationPoints" :key="vp.id" class="vp-row">
-              <span class="vp-name">{{ vp.label }}</span>
-              <button type="button" class="xs-btn" @click="gotoValidation(vp)">前往</button>
-              <input v-model.number="vp.errMm" type="number" min="0" max="200" step="1" class="vp-inp" />
-              <span class="sub-meta">mm</span>
-            </div>
-          </div>
-
-          <label class="chk-row">
-            <input v-model="clearanceVerified" type="checkbox" />
-            <span>已现场确认机械限位与运动包络无干涉（<code>clearance_verified=true</code>）</span>
-          </label>
-
-          <div class="btn-row-2">
-            <button type="button" class="xs-btn" @click="calcValidation">计算误差</button>
-            <button type="button" class="xs-btn xs-btn--accent" @click="saveCalibration">保存并激活 cal_id</button>
-          </div>
-          <button type="button" class="xs-btn btn-block" @click="exportJson">导出标定 JSON</button>
-
-          <div class="fit-note" :class="valResult.pass ? 'is-ok' : ''">
-            {{ valResult.text }}
-          </div>
-        </div>
-      </aside>
-
-      <!-- Center Column: Dual Stage (31x21 IDW Thermal Map + Optical Target Pad) -->
-      <div class="center-col">
+    <!-- Main 2-Column Stage-First Layout -->
+    <div class="bench-layout">
+      <!-- Left Column: Spacious Primary Stage + Lower Dual Deck -->
+      <div class="map-main-col">
         <div class="hig-card stage-card">
           <div class="stage-head">
             <div class="mini-seg" role="tablist">
@@ -363,63 +232,208 @@
             </div>
           </div>
         </div>
+
+        <!-- Lower Dual Deck: Quick Demo / SQLite History + Serial Terminal -->
+        <div class="lower-deck">
+          <div class="hig-card deck-card">
+            <div class="deck-head">
+              <div class="mini-seg" role="tablist">
+                <button
+                  type="button"
+                  class="mini-seg-btn"
+                  :class="{ 'is-active': deckTab === 'quick' }"
+                  @click="deckTab = 'quick'"
+                >
+                  快捷演示与调速
+                </button>
+                <button
+                  type="button"
+                  class="mini-seg-btn"
+                  :class="{ 'is-active': deckTab === 'history' }"
+                  @click="deckTab = 'history'"
+                >
+                  SQLite 版本库
+                </button>
+              </div>
+              <button v-if="deckTab === 'history'" type="button" class="xs-btn" @click="refreshHistory">刷新</button>
+            </div>
+
+            <div v-if="deckTab === 'quick'" class="deck-pane">
+              <div class="quick-grid">
+                <button type="button" class="xs-btn" @click="goHome">⌂ HOME</button>
+                <button type="button" class="xs-btn xs-btn--primary" @click="drawSquare">□ 画正方形 1 圈</button>
+                <button type="button" class="xs-btn" @click="fivePointCheck">◈ 五点校验</button>
+                <button type="button" class="xs-btn" @click="startThermalScan">▦ 7×7 扫描</button>
+              </div>
+              <div class="speed-box">
+                <div class="speed-head">
+                  <span>梯形参考角速度</span>
+                  <strong>{{ speedDegS }} °/s</strong>
+                </div>
+                <input v-model.number="speedDegS" type="range" min="20" max="120" step="5" class="ios-range" />
+                <button type="button" class="xs-btn btn-block" @click="applySpeed">应用 SQSPEED</button>
+              </div>
+            </div>
+
+            <div v-else class="hist-list">
+              <div v-for="v in calVersions" :key="v.id" class="hist-item" :class="{ 'is-active': v.active }">
+                <div class="hist-meta">
+                  <strong>#{{ v.id }} · {{ v.name }}</strong>
+                  <span>RMSE {{ v.rmse }}mm · {{ v.time }}</span>
+                </div>
+                <button type="button" class="xs-btn" @click="activateVersion(v)">
+                  {{ v.active ? '已激活' : '激活' }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="term-card">
+            <div class="term-head">
+              <span class="term-title">SERIAL TELEMETRY · 115200 8N1</span>
+              <span class="term-count">{{ termLogs.length }} 行</span>
+            </div>
+            <div ref="termBodyRef" class="term-body">
+              <div v-for="(line, i) in termLogs" :key="i" class="term-line">{{ line }}</div>
+            </div>
+            <form class="term-form" @submit.prevent="sendRawCmd">
+              <input v-model="rawCmd" class="raw-inp" placeholder="输入原生指令：STATUS / HOME / SQSPEED 95" />
+              <button type="submit" class="xs-btn xs-btn--primary">发送</button>
+            </form>
+          </div>
+        </div>
       </div>
 
-      <!-- Right Column: Quick Demo & Speed + SQLite Calibration History -->
-      <aside class="right-col">
-        <div class="hig-card quick-card">
-          <h2 class="panel-title">快捷演示与调速</h2>
-          <div class="quick-grid">
-            <button type="button" class="xs-btn" @click="goHome">⌂ HOME</button>
-            <button type="button" class="xs-btn xs-btn--primary" @click="drawSquare">□ 画正方形 1 圈</button>
-            <button type="button" class="xs-btn" @click="fivePointCheck">◈ 五点校验</button>
-            <button type="button" class="xs-btn" @click="startThermalScan">▦ 7×7 扫描</button>
-          </div>
-          <div class="speed-box">
-            <div class="speed-head">
-              <span>梯形参考角速度</span>
-              <strong>{{ speedDegS }} °/s</strong>
+      <!-- Right Column (340px): 2-Step Calibration & Aiming Wizard -->
+      <aside class="hig-card wizard-card">
+        <div class="mini-seg seg-full" role="tablist">
+          <button
+            type="button"
+            class="mini-seg-btn"
+            :class="{ 'is-active': step === 1 }"
+            @click="step = 1"
+          >
+            01 瞄准与 4+1 标定
+          </button>
+          <button
+            type="button"
+            class="mini-seg-btn"
+            :class="{ 'is-active': step === 2 }"
+            @click="step = 2"
+          >
+            02 验收与入库
+          </button>
+        </div>
+
+        <!-- Step 1 -->
+        <div v-if="step === 1" class="step-pane">
+          <!-- IR-Laser Offset -->
+          <div class="sub-box">
+            <div class="sub-box-head">
+              <span class="sub-title">红外-激光视差补偿</span>
+              <span class="sub-meta">Δpan {{ irOffset.pan.toFixed(2) }}° · Δtilt {{ irOffset.tilt.toFixed(2) }}°</span>
             </div>
-            <input v-model.number="speedDegS" type="range" min="20" max="120" step="5" class="ios-range" />
-            <button type="button" class="xs-btn btn-block" @click="applySpeed">应用 SQSPEED</button>
+            <div class="btn-row-4">
+              <button type="button" class="xs-btn" @click="markLaserRef">① 记激光</button>
+              <button type="button" class="xs-btn" @click="markPeakRef">② 记峰值</button>
+              <button type="button" class="xs-btn xs-btn--accent" @click="applyIrOffset">③ 应用</button>
+              <button type="button" class="xs-btn" @click="irPeak = irObj">清峰值</button>
+            </div>
+          </div>
+
+          <!-- Virtual Joystick + Speed Modes -->
+          <div class="joy-dock">
+            <div
+              ref="joyPadRef"
+              class="joy-pad"
+              title="按住拖动控制云台连续转动，松手即停"
+              @pointerdown="startJoy"
+            >
+              <div class="joy-ring"></div>
+              <span class="joy-dir j-n">远/抬</span>
+              <span class="joy-dir j-s">近/压</span>
+              <span class="joy-dir j-w">左</span>
+              <span class="joy-dir j-e">右</span>
+              <div
+                class="joy-knob"
+                :style="{ transform: `translate(${joyOffset.x}px, ${joyOffset.y}px)` }"
+              ></div>
+            </div>
+            <div class="joy-side">
+              <span class="sub-title">瞄准速度档位</span>
+              <button
+                v-for="m in speedModes"
+                :key="m.scale"
+                type="button"
+                class="spd-btn"
+                :class="{ 'is-active': joyScale === m.scale }"
+                @click="joyScale = m.scale"
+              >
+                {{ m.label }}
+              </button>
+              <button type="button" class="xs-btn xs-btn--primary" @click="goHome">⌂ 回原点 HOME</button>
+            </div>
+          </div>
+
+          <!-- Clockwise 4+1 Point Homography Calibration -->
+          <div class="sub-box">
+            <div class="sub-box-head">
+              <span class="sub-title">顺时针 4 角点 + 中心点</span>
+              <span class="sub-meta">按 空格 录点</span>
+            </div>
+            <div class="cp-grid">
+              <div
+                v-for="(cp, i) in controlPoints"
+                :key="cp.key"
+                class="cp-chip"
+                :class="{ 'is-done': cp.recorded, 'is-next': nextCpIndex === i }"
+                @click="selectAndRecordHint(i)"
+              >
+                <span class="cp-k">{{ cp.badge }}</span>
+                <span class="cp-v">{{ cp.recorded ? `${cp.pan.toFixed(0)}°/${cp.tilt.toFixed(0)}°` : '待录' }}</span>
+              </div>
+            </div>
+            <button type="button" class="xs-btn xs-btn--primary btn-block" @click="recordNextPoint">
+              ● 记录当前点（{{ nextCpLabel }}）
+            </button>
+            <div class="btn-row-2">
+              <button type="button" class="xs-btn xs-btn--accent" @click="applyHomography">✓ 下发单应标定</button>
+              <button type="button" class="xs-btn" @click="drawSquare">□ 立即画正方形</button>
+            </div>
+            <div class="fit-note">
+              {{ recordedCount >= 4 ? `已录 ${recordedCount}/5 点 · 3×3 单应矩阵就绪（SQHOMOG）` : '录满 4 角点自动求解 3×3 射线单应矩阵' }}
+            </div>
           </div>
         </div>
 
-        <div class="hig-card hist-card">
-          <div class="sub-box-head">
-            <h2 class="panel-title">标定版本库（SQLite）</h2>
-            <button type="button" class="xs-btn" @click="refreshHistory">刷新</button>
-          </div>
-          <div class="hist-list">
-            <div v-for="v in calVersions" :key="v.id" class="hist-item" :class="{ 'is-active': v.active }">
-              <div class="hist-meta">
-                <strong>#{{ v.id }} · {{ v.name }}</strong>
-                <span>RMSE {{ v.rmse }}mm · {{ v.time }}</span>
-              </div>
-              <button type="button" class="xs-btn" @click="activateVersion(v)">
-                {{ v.active ? '已激活' : '激活' }}
-              </button>
+        <!-- Step 2: Validation & Save -->
+        <div v-else class="step-pane">
+          <div class="sub-box">
+            <span class="sub-title">2 个独立验证点验收</span>
+            <div v-for="vp in validationPoints" :key="vp.id" class="vp-row">
+              <span class="vp-name">{{ vp.label }}</span>
+              <button type="button" class="xs-btn" @click="gotoValidation(vp)">前往</button>
+              <input v-model.number="vp.errMm" type="number" min="0" max="200" step="1" class="vp-inp" />
+              <span class="sub-meta">mm</span>
             </div>
+          </div>
+
+          <label class="chk-row">
+            <input v-model="clearanceVerified" type="checkbox" />
+            <span>已现场确认机械限位与运动包络无干涉（<code>clearance_verified=true</code>）</span>
+          </label>
+
+          <div class="btn-row-2">
+            <button type="button" class="xs-btn" @click="calcValidation">计算误差</button>
+            <button type="button" class="xs-btn xs-btn--accent" @click="saveCalibration">保存并激活 cal_id</button>
+          </div>
+          <button type="button" class="xs-btn btn-block" @click="exportJson">导出标定 JSON</button>
+
+          <div class="fit-note" :class="valResult.pass ? 'is-ok' : ''">
+            {{ valResult.text }}
           </div>
         </div>
       </aside>
-    </div>
-
-    <!-- Bottom Collapsible Serial Telemetry Terminal -->
-    <div class="term-card">
-      <div class="term-head">
-        <button type="button" class="term-toggle" @click="termOpen = !termOpen">
-          <span>{{ termOpen ? '▾' : '▸' }} SERIAL TELEMETRY · 115200 8N1</span>
-          <span class="term-count">{{ termLogs.length }} 行</span>
-        </button>
-        <form class="term-form" @submit.prevent="sendRawCmd">
-          <input v-model="rawCmd" class="raw-inp" placeholder="输入原生指令，如 STATUS / HOME / SQSPEED 95" />
-          <button type="submit" class="xs-btn">发送</button>
-        </form>
-      </div>
-      <div v-if="termOpen" ref="termBodyRef" class="term-body">
-        <div v-for="(line, i) in termLogs" :key="i" class="term-line">{{ line }}</div>
-      </div>
     </div>
   </section>
 </template>
@@ -430,8 +444,8 @@ import { fetchJson } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 
 const step = ref(1)
-const stageView = ref('dual')
-const termOpen = ref(true)
+const stageView = ref('thermal')
+const deckTab = ref('quick')
 
 const ports = ref(['COM6 (SIM)', 'COM3 (SIM)'])
 const selectedPort = ref('COM6 (SIM)')
@@ -1080,29 +1094,117 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.bench-grid {
+.bench-layout {
   display: grid;
-  grid-template-columns: 296px minmax(0, 1fr) 256px;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 14px;
   align-items: stretch;
 }
 
-.wizard-card,
-.stage-card,
-.quick-card,
-.hist-card {
+.map-main-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.lower-deck {
+  display: grid;
+  grid-template-columns: 0.92fr 1.08fr;
+  gap: 14px;
+  align-items: stretch;
+}
+
+.deck-card {
   padding: 13px;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.right-col {
+.deck-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.deck-pane {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
-.hist-card { flex: 1; }
+
+.wizard-card,
+.stage-card {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.term-card {
+  border-radius: 18px;
+  overflow: hidden;
+  background: #0d1422;
+  border: 1px solid rgba(148, 179, 255, 0.18);
+  color: #cbd5e1;
+  display: flex;
+  flex-direction: column;
+}
+
+.term-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.term-title {
+  color: #93c5fd;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.term-body {
+  flex: 1;
+  min-height: 92px;
+  max-height: 120px;
+  overflow-y: auto;
+  padding: 6px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  line-height: 1.5;
+}
+
+.term-form {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid rgba(148, 179, 255, 0.12);
+}
+
+.raw-inp {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 179, 255, 0.25);
+  background: rgba(0, 0, 0, 0.35);
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+}
+
+@media (max-width: 1120px) {
+  .bench-layout,
+  .lower-deck,
+  .viewports.is-dual {
+    grid-template-columns: 1fr;
+  }
+}
 
 .mini-seg {
   display: inline-flex;
