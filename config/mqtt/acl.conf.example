@@ -1,0 +1,13 @@
+# Device-level MQTT v1 ACL for Thermo_Owl
+
+# Server backend: read all telemetry, publish commands
+user thermo-owl-server
+topic readwrite ts/v1/#
+
+# BearPi Hi3861 node: publish telemetry & ack, subscribe only to its own cmd
+user bearpi-01
+topic write ts/v1/bearpi-01/env
+topic write ts/v1/bearpi-01/point
+topic write ts/v1/bearpi-01/os
+topic write ts/v1/bearpi-01/ack
+topic read ts/v1/bearpi-01/cmd

@@ -11,6 +11,7 @@ static osal_mutex_t *g_snap_lock = NULL;
 static osal_mutex_t *g_bus_lock = NULL;
 static owl_sensor_snapshot_t g_sensor;
 static owl_algo_snapshot_t g_algo;
+static owl_os_trace_snapshot_t g_os_trace;
 
 int owl_shared_state_init(void)
 {
@@ -25,6 +26,7 @@ int owl_shared_state_init(void)
     }
     memset(&g_sensor, 0, sizeof(g_sensor));
     memset(&g_algo, 0, sizeof(g_algo));
+    memset(&g_os_trace, 0, sizeof(g_os_trace));
     g_inited = 1;
     return OWL_OK;
 }
@@ -42,6 +44,7 @@ void owl_shared_state_deinit(void)
     }
     memset(&g_sensor, 0, sizeof(g_sensor));
     memset(&g_algo, 0, sizeof(g_algo));
+    memset(&g_os_trace, 0, sizeof(g_os_trace));
     g_inited = 0;
 }
 
@@ -89,6 +92,30 @@ int owl_shared_read_algo(owl_algo_snapshot_t *out)
     rc = osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
     if (rc != OWL_OK) return rc;
     *out = g_algo;
+    (void)osal_mutex_unlock(g_snap_lock);
+    return OWL_OK;
+}
+
+int owl_shared_write_os_trace(const owl_os_trace_snapshot_t *trace)
+{
+    int rc;
+    if (trace == NULL) return OWL_ERR_PARAM;
+    if (!g_inited) return OWL_ERR_STATE;
+    rc = osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
+    g_os_trace = *trace;
+    (void)osal_mutex_unlock(g_snap_lock);
+    return OWL_OK;
+}
+
+int owl_shared_read_os_trace(owl_os_trace_snapshot_t *out)
+{
+    int rc;
+    if (out == NULL) return OWL_ERR_PARAM;
+    if (!g_inited) return OWL_ERR_STATE;
+    rc = osal_mutex_lock(g_snap_lock, OSAL_WAIT_FOREVER);
+    if (rc != OWL_OK) return rc;
+    *out = g_os_trace;
     (void)osal_mutex_unlock(g_snap_lock);
     return OWL_OK;
 }
