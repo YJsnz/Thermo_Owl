@@ -196,40 +196,82 @@
           </div>
         </div>
 
-        <div class="hig-card ai-advisor-card">
-          <div class="ai-head">
+        <div class="hig-card ai-chat-card">
+          <div class="ai-chat-head">
             <div class="ai-title-wrap">
-              <span class="ai-icon">
-                <LucideIcon name="sparkles" :size="15" :stroke-width="2.2" />
+              <span class="ai-orb" aria-hidden="true">
+                <LucideIcon name="sparkles" :size="12" :stroke-width="2.2" />
               </span>
-              <h2 class="panel-title">DeepSeek 环境顾问</h2>
+              <span class="ai-chat-name">DeepSeek 顾问</span>
+              <span class="ai-pill-status" :class="{ 'is-live': aiOnline }">
+                {{ aiOnline ? '在线' : '本地预演' }}
+              </span>
             </div>
-            <button type="button" class="mini-toggle mini-toggle--on" :disabled="aiLoading" @click="refreshAiAdvice">
-              {{ aiLoading ? '分析中…' : '刷新建议' }}
+            <button
+              type="button"
+              class="ai-icon-refresh"
+              title="重新分析当前环境"
+              aria-label="重新分析当前环境"
+              :disabled="aiLoading"
+              @click="sendChatPrompt('请综合分析当前温湿度、光照与 +30s 预测趋势')"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
             </button>
           </div>
 
-          <div class="ai-status-row">
-            <span class="hig-badge" :class="aiOnline ? 'hig-badge--live' : 'hig-badge--sim'">
-              {{ aiOnline ? 'DeepSeek 在线' : '待接 API · 规则预演' }}
-            </span>
-            <span class="ai-snapshot tabular">
-              {{ fmtTemp(analysis.summary.latestTemp) }} ·
-              {{ analysis.summary.latestHumidity === null ? '--' : `${analysis.summary.latestHumidity.toFixed(0)}%` }} ·
-              {{ analysis.summary.latestLux === null ? '--' : `${analysis.summary.latestLux}lx` }}
-            </span>
-          </div>
-
-          <div class="ai-advice-list">
-            <div v-for="item in displayedAdvice" :key="item.category" class="ai-advice-item">
-              <span class="ai-cat">{{ item.category }}</span>
-              <p class="ai-text">{{ item.text }}</p>
+          <div ref="chatFeedRef" class="ai-chat-feed" aria-live="polite">
+            <div
+              v-for="msg in chatMessages"
+              :key="msg.id"
+              class="ai-msg"
+              :class="msg.role === 'user' ? 'ai-msg--user' : 'ai-msg--assistant'"
+            >
+              <div class="ai-bubble">{{ msg.text }}</div>
+              <span class="ai-time tabular">{{ msg.time }}</span>
+            </div>
+            <div v-if="aiLoading" class="ai-msg ai-msg--assistant">
+              <div class="ai-bubble ai-typing" aria-label="思考中">
+                <span></span><span></span><span></span>
+              </div>
             </div>
           </div>
 
-          <p class="ai-footnote">
-            已预留接口 <code>/api/v1/assistant/environment-advice</code>，接入 DeepSeek Key 后将实时解读采集与 +30s 预测数据。
-          </p>
+          <div class="ai-chips">
+            <button
+              v-for="chip in quickChips"
+              :key="chip"
+              type="button"
+              class="ai-chip"
+              :disabled="aiLoading"
+              @click="sendChatPrompt(chip)"
+            >
+              {{ chip }}
+            </button>
+          </div>
+
+          <form class="ai-composer" @submit.prevent="submitChatInput">
+            <input
+              v-model="chatInput"
+              type="text"
+              class="ai-input"
+              placeholder="问问 DeepSeek 当前环境…"
+              :disabled="aiLoading"
+            />
+            <button
+              type="submit"
+              class="ai-send-btn"
+              aria-label="发送"
+              :disabled="aiLoading || !chatInput.trim()"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 19V5" />
+                <polyline points="5 12 12 5 19 12" />
+              </svg>
+            </button>
+          </form>
         </div>
       </aside>
     </div>
@@ -237,7 +279,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import LucideIcon from '../../components/LucideIcon.vue'
 import { requestEnvironmentAdvice } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
@@ -247,7 +289,24 @@ const rawBuffer = ref(seedEnvHistory(120))
 const useRtsSmooth = ref(true)
 const aiOnline = ref(false)
 const aiLoading = ref(false)
-const remoteAdvice = ref(null)
+const chatInput = ref('')
+const chatFeedRef = ref(null)
+const quickChips = ['穿衣体感', '通风除湿', '护眼照明', '预测解读']
+let nextMsgId = 2
+
+function nowTimeLabel() {
+  const d = new Date()
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+const chatMessages = ref([
+  {
+    id: 1,
+    role: 'assistant',
+    time: nowTimeLabel(),
+    text: '已接入当前实时流与 +30s 预测数据。你可以直接问我穿衣、通风、照明或趋势变化。',
+  },
+])
 const showHindcast = ref(true)
 const showResiduals = ref(true)
 const params = reactive({
@@ -329,69 +388,77 @@ function fmtTemp(v) {
   return `${v.toFixed(2)} °C`
 }
 
-const localAdvice = computed(() => {
+function buildLocalReply(prompt) {
   const s = analysis.value.summary
   const t = s.latestTemp ?? 23
   const fc = s.forecastEndMean ?? t
   const rh = s.latestHumidity ?? 52
   const lux = s.latestLux ?? 400
   const vel = s.latestVelocity ?? 0
+  const q = prompt.trim()
 
-  let comfortText
-  if (t >= 27 || fc >= 28) {
-    comfortText = `当前偏暖（预测 +30s 至 ${fc.toFixed(1)}°C），建议穿着轻薄透气衣物并适度开启散热或风扇。`
-  } else if (t <= 18 || fc <= 17) {
-    comfortText = `当前偏凉（预测 +30s 至 ${fc.toFixed(1)}°C），建议添置薄外套并避免冷风直吹。`
-  } else {
-    comfortText = `体感舒适（${t.toFixed(1)}°C，预测稳定在 ${fc.toFixed(1)}°C 附近），适合日常办公或学习。`
+  if (/穿衣|冷|热|体感|温度/.test(q)) {
+    if (t >= 27 || fc >= 28) {
+      return `当前 ${t.toFixed(1)}°C，+30s 预计到 ${fc.toFixed(1)}°C，偏暖。建议穿轻薄透气衣物，可适度开启散热或微风。`
+    }
+    if (t <= 18 || fc <= 17) {
+      return `当前 ${t.toFixed(1)}°C，+30s 预计到 ${fc.toFixed(1)}°C，偏凉。建议添置薄外套并避免冷风直吹。`
+    }
+    return `当前 ${t.toFixed(1)}°C，预测稳定在 ${fc.toFixed(1)}°C 附近，体感舒适，保持常规穿着即可。`
   }
 
-  let humidityText
-  if (rh >= 68) {
-    humidityText = `湿度偏高（${rh.toFixed(0)}%），建议开窗通风或开启除湿，防止桌面与电子器件结露。`
-  } else if (rh <= 38) {
-    humidityText = `空气偏干（${rh.toFixed(0)}%），建议适当补水并使用加湿器，减少呼吸道不适。`
-  } else {
-    humidityText = `湿度适宜（${rh.toFixed(0)}%），当前处于人体舒适区间（40%–65%），无需额外干预。`
+  if (/通风|湿|干|除湿|加湿|空气/.test(q)) {
+    if (rh >= 68) {
+      return `当前相对湿度 ${rh.toFixed(0)}%，偏潮湿。建议短时开窗通风或除湿，避免电子设备受潮。`
+    }
+    if (rh <= 38) {
+      return `当前相对湿度 ${rh.toFixed(0)}%，空气偏干。建议补充饮水并开启加湿。`
+    }
+    return `当前湿度 ${rh.toFixed(0)}%，处于 40%–65% 舒适区间，暂无需除湿或加湿。`
   }
 
-  let lightText
-  if (lux >= 750) {
-    lightText = `光照充足偏强（${lux} lx），注意避免屏幕反光，长时间阅读可略微拉合百叶窗。`
-  } else if (lux < 200) {
-    lightText = `光照偏弱（${lux} lx），建议开启台灯补光至 300–500 lx，减轻眼部疲劳。`
-  } else {
-    lightText = `照度理想（${lux} lx），符合桌面阅读与屏幕办公的护眼亮度区间。`
+  if (/灯|光|亮|护眼|照明|屏幕/.test(q)) {
+    if (lux >= 750) {
+      return `当前光照 ${lux} lx，偏强。长时间看屏幕建议略微遮光，减少眩光。`
+    }
+    if (lux < 200) {
+      return `当前光照 ${lux} lx，偏暗。建议补光至 300–500 lx，保护视力。`
+    }
+    return `当前光照 ${lux} lx，属于适合阅读与办公的柔和亮度区间。`
   }
 
-  let safetyText
-  if (Math.abs(vel) >= 0.08 || s.alertCount > 0) {
-    safetyText = `检测到 ${s.alertCount} 次 CUSUM 漂移告警（当前斜率 ${vel >= 0 ? '+' : ''}${vel.toFixed(3)}°C/s），建议关注热源变化。`
-  } else if (s.missingCount > 0) {
-    safetyText = `历史窗口含 ${s.missingCount}s 信号中断，系统已按断线处理不补零，建议检查传感器供电与通信。`
-  } else {
-    safetyText = '环境温度与趋势平稳，暂未发现异常漂移或通信中断。'
+  if (/预测|趋势|告警|漂移|异常|cusum/.test(q)) {
+    const dir = vel >= 0.02 ? '缓慢升温' : vel <= -0.02 ? '缓慢降温' : '基本平稳'
+    return `趋势呈${dir}（斜率 ${vel >= 0 ? '+' : ''}${vel.toFixed(3)}°C/s），+30s 预计 ${fc.toFixed(1)}°C；窗口内共触发 ${s.alertCount} 次 CUSUM 漂移告警、${s.missingCount}s 缺测。`
   }
 
-  return [
-    { category: '体感穿衣', text: comfortText },
-    { category: '通风湿度', text: humidityText },
-    { category: '照明护眼', text: lightText },
-    { category: '安全看护', text: safetyText },
-  ]
-})
+  return `当前 ${t.toFixed(1)}°C · 湿度 ${rh.toFixed(0)}% · 光照 ${lux} lx（+30s 预计 ${fc.toFixed(1)}°C）。整体环境平稳；接入 DeepSeek API 后可获得更细致的个性化生活建议。`
+}
 
-const displayedAdvice = computed(() =>
-  Array.isArray(remoteAdvice.value) && remoteAdvice.value.length > 0
-    ? remoteAdvice.value
-    : localAdvice.value,
-)
+async function scrollChatToBottom() {
+  await nextTick()
+  if (chatFeedRef.value) {
+    chatFeedRef.value.scrollTop = chatFeedRef.value.scrollHeight
+  }
+}
 
-async function refreshAiAdvice() {
+async function sendChatPrompt(text) {
+  const prompt = String(text || '').trim()
+  if (!prompt || aiLoading.value) return
+
+  chatMessages.value.push({
+    id: nextMsgId++,
+    role: 'user',
+    time: nowTimeLabel(),
+    text: prompt,
+  })
+  await scrollChatToBottom()
+
   aiLoading.value = true
   const s = analysis.value.summary
   try {
     const data = await requestEnvironmentAdvice({
+      prompt,
       temp: s.latestTemp,
       humidity: s.latestHumidity,
       lux: s.latestLux,
@@ -400,22 +467,49 @@ async function refreshAiAdvice() {
       cusumAlerts: s.alertCount,
       missingSeconds: s.missingCount,
     })
-    if (Array.isArray(data?.items) && data.items.length > 0) {
-      remoteAdvice.value = data.items
+    if (typeof data?.reply === 'string' && data.reply.trim()) {
       aiOnline.value = true
-      workbenchStore.showToast('DeepSeek 环境建议已更新')
+      chatMessages.value.push({
+        id: nextMsgId++,
+        role: 'assistant',
+        time: nowTimeLabel(),
+        text: data.reply.trim(),
+      })
+    } else if (Array.isArray(data?.items) && data.items.length > 0) {
+      aiOnline.value = true
+      chatMessages.value.push({
+        id: nextMsgId++,
+        role: 'assistant',
+        time: nowTimeLabel(),
+        text: data.items.map((i) => `${i.category}：${i.text}`).join(' '),
+      })
     } else {
       aiOnline.value = false
-      remoteAdvice.value = null
-      workbenchStore.showToast('后端暂未返回 DeepSeek 建议，已切换本地规则预演')
+      chatMessages.value.push({
+        id: nextMsgId++,
+        role: 'assistant',
+        time: nowTimeLabel(),
+        text: buildLocalReply(prompt),
+      })
     }
   } catch {
     aiOnline.value = false
-    remoteAdvice.value = null
-    workbenchStore.showToast('DeepSeek API 尚未接入，当前展示本地动态预演建议')
+    chatMessages.value.push({
+      id: nextMsgId++,
+      role: 'assistant',
+      time: nowTimeLabel(),
+      text: buildLocalReply(prompt),
+    })
   } finally {
     aiLoading.value = false
+    await scrollChatToBottom()
   }
+}
+
+function submitChatInput() {
+  const val = chatInput.value
+  chatInput.value = ''
+  sendChatPrompt(val)
 }
 
 function pushNextSample() {
@@ -1131,21 +1225,22 @@ onBeforeUnmount(() => {
 }
 
 .env-kpi {
-  padding: 15px 16px;
+  padding: 13px 15px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .env-kpi-label {
-  font-size: 0.78rem;
+  font-size: 0.72rem;
   color: var(--muted);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .env-kpi-val {
-  font-size: 1.45rem;
-  letter-spacing: -0.025em;
+  font-size: 1.22rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
   color: var(--ink);
 }
 
@@ -1159,8 +1254,8 @@ onBeforeUnmount(() => {
 
 .sub-dot {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 2px;
   margin-right: 5px;
   vertical-align: middle;
@@ -1169,14 +1264,14 @@ onBeforeUnmount(() => {
 .sub-dot--rh { background: #0ea5e9; }
 
 .env-kpi-sub {
-  font-size: 0.76rem;
+  font-size: 0.69rem;
   color: var(--muted);
 }
 
 .env-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 290px;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) 316px;
+  gap: 14px;
   align-items: start;
 }
 
@@ -1309,18 +1404,20 @@ onBeforeUnmount(() => {
 }
 
 .env-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.ai-advisor-card {
+  padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.ai-head {
+.ai-chat-card {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-chat-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1333,108 +1430,248 @@ onBeforeUnmount(() => {
   gap: 7px;
 }
 
-.ai-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
+.ai-orb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
   color: #ffffff;
   background: linear-gradient(135deg, #007aff, #af52de);
+  box-shadow: 0 2px 8px rgba(0, 122, 255, 0.25);
 }
 
-.ai-status-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
+.ai-chat-name {
+  font-size: 0.84rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ink);
 }
 
-.ai-snapshot {
-  font-size: 0.72rem;
+.ai-pill-status {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 600;
   color: var(--muted);
-}
-
-.ai-advice-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ai-advice-item {
-  padding: 8px 10px;
-  border-radius: 12px;
   background: var(--surface-muted);
   border: 1px solid var(--border);
 }
 
-.ai-cat {
-  display: inline-block;
-  font-size: 0.7rem;
-  font-weight: 700;
-  color: var(--ios-blue);
-  margin-bottom: 2px;
+.ai-pill-status.is-live {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: rgba(52, 199, 89, 0.28);
 }
 
-.ai-text {
-  margin: 0;
-  font-size: 0.75rem;
-  line-height: 1.48;
+.ai-icon-refresh {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
   color: var(--ink-soft);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 180ms ease, color 160ms ease;
 }
 
-.ai-footnote {
-  margin: 0;
-  font-size: 0.69rem;
-  line-height: 1.4;
-  color: var(--muted);
+.ai-icon-refresh:hover:not(:disabled) {
+  color: var(--ios-blue);
+  transform: rotate(35deg);
 }
 
-.ai-footnote code {
-  font-family: var(--font-mono);
-  font-size: 0.67rem;
+.ai-chat-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 218px;
+  overflow-y: auto;
+  padding: 2px 2px 4px;
+  scrollbar-width: thin;
+}
+
+.ai-msg {
+  display: flex;
+  flex-direction: column;
+  max-width: 88%;
+  gap: 2px;
+}
+
+.ai-msg--assistant {
+  align-self: flex-start;
+}
+
+.ai-msg--user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.ai-bubble {
+  padding: 7px 11px;
+  font-size: 0.75rem;
+  line-height: 1.52;
+  color: var(--ink);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 14px 14px 14px 4px;
+}
+
+.ai-msg--user .ai-bubble {
+  color: #ffffff;
+  background: linear-gradient(135deg, #007aff, #0a84ff);
+  border-color: transparent;
+  border-radius: 14px 14px 4px 14px;
+}
+
+.ai-time {
+  font-size: 0.62rem;
+  color: var(--muted-light);
+  padding: 0 4px;
+}
+
+.ai-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 9px 12px;
+}
+
+.ai-typing span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: ai-dot 1.1s infinite ease-in-out;
+}
+
+.ai-typing span:nth-child(2) { animation-delay: 0.16s; }
+.ai-typing span:nth-child(3) { animation-delay: 0.32s; }
+
+@keyframes ai-dot {
+  0%, 80%, 100% { opacity: 0.35; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2.5px); }
+}
+
+.ai-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ai-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 0.68rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+
+.ai-chip:hover:not(:disabled) {
+  border-color: rgba(0, 122, 255, 0.35);
+  color: var(--ios-blue);
+  background: var(--accent-soft);
+}
+
+.ai-composer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.ai-composer:focus-within {
+  border-color: rgba(0, 122, 255, 0.45);
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.1);
+}
+
+.ai-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.74rem;
+  outline: none;
+}
+
+.ai-input::placeholder {
+  color: var(--muted-light);
+}
+
+.ai-send-btn {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: none;
+  background: var(--ios-blue);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.ai-send-btn:hover:not(:disabled) {
+  transform: scale(1.05);
+}
+
+.ai-send-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
 }
 
 .panel-title {
   margin: 0;
-  font-size: 1rem;
-  font-weight: 700;
+  font-size: 0.86rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
 }
 
 .slider-group {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .slider-label {
   display: flex;
   justify-content: space-between;
-  font-size: 0.82rem;
+  font-size: 0.75rem;
 }
 
 .slider-hint {
-  font-size: 0.73rem;
+  font-size: 0.68rem;
   color: var(--muted);
 }
 
 .cusum-meters {
-  margin-top: 6px;
-  padding-top: 12px;
+  margin-top: 4px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
 }
 
 .meter-head {
-  margin: 0 0 8px;
-  font-size: 0.84rem;
-  font-weight: 700;
+  margin: 0 0 6px;
+  font-size: 0.76rem;
+  font-weight: 650;
 }
 
 .meter-row {
   display: flex;
   justify-content: space-between;
-  font-size: 0.76rem;
+  font-size: 0.72rem;
   margin-bottom: 4px;
 }
 
