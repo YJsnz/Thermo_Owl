@@ -1,1221 +1,1338 @@
 <template>
-  <section class="map-page">
-    <!-- Top 5-Card KPI Strip -->
-    <div class="map-kpis">
-      <article class="hig-card map-kpi">
-        <span class="kpi-label">最高热点 Tmax</span>
-        <strong class="kpi-val is-hot">{{ fieldStats.max.toFixed(1) }} °C</strong>
-        <span class="kpi-sub">({{ panOf(hotspot.x) }}°, {{ tiltOf(hotspot.y) }}°)</span>
-      </article>
-      <article class="hig-card map-kpi">
-        <span class="kpi-label">平均场温 Tavg</span>
-        <strong class="kpi-val">{{ fieldStats.avg.toFixed(1) }} °C</strong>
-        <span class="kpi-sub">温差 Δ {{ (fieldStats.max - fieldStats.min).toFixed(1) }}°C</span>
-      </article>
-      <article class="hig-card map-kpi">
-        <span class="kpi-label">最低冷点 Tmin</span>
-        <strong class="kpi-val is-cool">{{ fieldStats.min.toFixed(1) }} °C</strong>
-        <span class="kpi-sub">({{ panOf(coldspot.x) }}°, {{ tiltOf(coldspot.y) }}°)</span>
-      </article>
-      <article class="hig-card map-kpi">
-        <span class="kpi-label">扫描覆盖率</span>
-        <strong class="kpi-val">{{ Math.round(scanProgress * 100) }}%</strong>
-        <span class="kpi-sub">
-          <span class="state-dot" :class="scanning ? 'is-live' : ''"></span>
-          {{ scanning ? '蛇形扫描中' : '已暂停就绪' }}
-        </span>
-      </article>
-      <article class="hig-card map-kpi">
-        <span class="kpi-label">云台姿态 Pan/Tilt</span>
-        <strong class="kpi-val">{{ panDeg }}° / {{ tiltDeg }}°</strong>
-        <span class="kpi-sub">激光瞄准：{{ laserOn ? '已开启' : '关闭' }}</span>
-      </article>
+  <section class="bench-page">
+    <!-- Top Instrument Connection & Telemetry Bar -->
+    <div class="hig-card conn-bar">
+      <div class="conn-left">
+        <select v-model="selectedPort" class="ctrl-select" aria-label="串口选择">
+          <option v-for="p in ports" :key="p" :value="p">{{ p }}</option>
+        </select>
+        <button type="button" class="mini-btn" @click="refreshPorts">↻ 刷新</button>
+        <button
+          type="button"
+          class="mini-btn"
+          :class="connected ? 'mini-btn--ghost' : 'mini-btn--primary'"
+          @click="toggleConnect"
+        >
+          {{ connected ? '断开' : '连接' }}
+        </button>
+        <button type="button" class="mini-btn mini-btn--accent" @click="initAndArm">
+          ⚡ INIT &amp; ARM
+        </button>
+        <button type="button" class="mini-btn" title="急停或断连后重新授权" @click="reArm">
+          🔓 ARM
+        </button>
+      </div>
+
+      <div class="status-pills">
+        <span class="sp" :class="connected ? 'is-ok' : 'is-sim'"><i></i>{{ connected ? 'ONLINE' : 'SIM' }}</span>
+        <span class="sp" :class="calApplied ? 'is-ok' : ''"><i></i>CAL</span>
+        <span class="sp" :class="armed ? 'is-ok' : ''"><i></i>ARM</span>
+        <span class="sp" :class="pwmOn ? 'is-ok' : ''"><i></i>PWM</span>
+      </div>
+
+      <div class="readout-strip">
+        <div class="ro"><span>PAN</span><strong>{{ fmtDeg(panDeg) }}</strong></div>
+        <div class="ro"><span>TILT</span><strong>{{ fmtDeg(tiltDeg) }}</strong></div>
+        <div class="ro"><span>IR 物温</span><strong class="is-obj">{{ irObj.toFixed(1) }}°C</strong></div>
+        <div class="ro"><span>PEAK</span><strong class="is-peak">{{ irPeak.toFixed(1) }}°C</strong></div>
+        <div class="ro"><span>AMB</span><strong class="is-amb">{{ irAmb.toFixed(1) }}°C</strong></div>
+      </div>
     </div>
 
-    <!-- Main 2-Column Flush Layout -->
-    <div class="map-layout">
-      <!-- Left Column: Thermal Stage + Cross-Section Profile -->
-      <div class="map-main">
-        <div
-          ref="stageRef"
-          class="map-stage hig-card"
-          @pointermove="onStageMove"
-          @pointerleave="probe = null"
-          @click="onStageClick"
-        >
-          <canvas ref="mapCanvasRef" class="map-canvas"></canvas>
+    <!-- Compact Laser Safety Notice -->
+    <div class="safety-strip">
+      <span class="safety-tag">LASER SAFETY</span>
+      <span>常亮激光头由外部电源独立供电：<strong>STOP / 超时 / 断开仅撤去舵机 PWM 并解除授权，不会熄灭激光</strong>，实物操作请保留独立物理开关并做好眼部防护。</span>
+    </div>
 
-          <!-- Floating Glass Top-Left HUD -->
-          <div class="hud-top glass3d" @click.stop @pointerdown.stop>
-            <div class="hud-seg" role="tablist" aria-label="对比模式">
+    <!-- Main 3-Column Standard Calibration & Thermal-Scan Workbench -->
+    <div class="bench-grid">
+      <!-- Left Column: 2-Step Calibration & Aiming Wizard -->
+      <aside class="hig-card wizard-card">
+        <div class="mini-seg seg-full" role="tablist">
+          <button
+            type="button"
+            class="mini-seg-btn"
+            :class="{ 'is-active': step === 1 }"
+            @click="step = 1"
+          >
+            01 瞄准与 4+1 标定
+          </button>
+          <button
+            type="button"
+            class="mini-seg-btn"
+            :class="{ 'is-active': step === 2 }"
+            @click="step = 2"
+          >
+            02 验收与入库
+          </button>
+        </div>
+
+        <!-- Step 1 -->
+        <div v-if="step === 1" class="step-pane">
+          <!-- IR-Laser Offset -->
+          <div class="sub-box">
+            <div class="sub-box-head">
+              <span class="sub-title">红外-激光视差补偿</span>
+              <span class="sub-meta">Δpan {{ irOffset.pan.toFixed(2) }}° · Δtilt {{ irOffset.tilt.toFixed(2) }}°</span>
+            </div>
+            <div class="btn-row-4">
+              <button type="button" class="xs-btn" @click="markLaserRef">① 记激光</button>
+              <button type="button" class="xs-btn" @click="markPeakRef">② 记峰值</button>
+              <button type="button" class="xs-btn xs-btn--accent" @click="applyIrOffset">③ 应用</button>
+              <button type="button" class="xs-btn" @click="irPeak = irObj">清峰值</button>
+            </div>
+          </div>
+
+          <!-- Virtual Joystick + Speed Modes -->
+          <div class="joy-dock">
+            <div
+              ref="joyPadRef"
+              class="joy-pad"
+              title="按住拖动控制云台连续转动，松手即停"
+              @pointerdown="startJoy"
+            >
+              <div class="joy-ring"></div>
+              <span class="joy-dir j-n">远/抬</span>
+              <span class="joy-dir j-s">近/压</span>
+              <span class="joy-dir j-w">左</span>
+              <span class="joy-dir j-e">右</span>
+              <div
+                class="joy-knob"
+                :style="{ transform: `translate(${joyOffset.x}px, ${joyOffset.y}px)` }"
+              ></div>
+            </div>
+            <div class="joy-side">
+              <span class="sub-title">瞄准速度档位</span>
               <button
-                v-for="c in compareModes"
-                :key="c.id"
+                v-for="m in speedModes"
+                :key="m.scale"
                 type="button"
-                class="hud-seg-btn"
-                :class="{ 'is-active': compareMode === c.id }"
-                @click="compareMode = c.id"
+                class="spd-btn"
+                :class="{ 'is-active': joyScale === m.scale }"
+                @click="joyScale = m.scale"
               >
-                {{ c.label }}
+                {{ m.label }}
+              </button>
+              <button type="button" class="xs-btn xs-btn--primary" @click="goHome">⌂ 回原点 HOME</button>
+            </div>
+          </div>
+
+          <!-- Clockwise 4+1 Point Homography Calibration -->
+          <div class="sub-box">
+            <div class="sub-box-head">
+              <span class="sub-title">顺时针 4 角点 + 中心点</span>
+              <span class="sub-meta">按 空格 录点</span>
+            </div>
+            <div class="cp-grid">
+              <div
+                v-for="(cp, i) in controlPoints"
+                :key="cp.key"
+                class="cp-chip"
+                :class="{ 'is-done': cp.recorded, 'is-next': nextCpIndex === i }"
+                @click="selectAndRecordHint(i)"
+              >
+                <span class="cp-k">{{ cp.badge }}</span>
+                <span class="cp-v">{{ cp.recorded ? `${cp.pan.toFixed(0)}°/${cp.tilt.toFixed(0)}°` : '待录' }}</span>
+              </div>
+            </div>
+            <button type="button" class="xs-btn xs-btn--primary btn-block" @click="recordNextPoint">
+              ● 记录当前点（{{ nextCpLabel }}）
+            </button>
+            <div class="btn-row-2">
+              <button type="button" class="xs-btn xs-btn--accent" @click="applyHomography">✓ 下发单应标定</button>
+              <button type="button" class="xs-btn" @click="drawSquare">□ 立即画正方形</button>
+            </div>
+            <div class="fit-note">
+              {{ recordedCount >= 4 ? `已录 ${recordedCount}/5 点 · 3×3 单应矩阵就绪（SQHOMOG）` : '录满 4 角点自动求解 3×3 射线单应矩阵' }}
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2: Validation & Save -->
+        <div v-else class="step-pane">
+          <div class="sub-box">
+            <span class="sub-title">2 个独立验证点验收</span>
+            <div v-for="vp in validationPoints" :key="vp.id" class="vp-row">
+              <span class="vp-name">{{ vp.label }}</span>
+              <button type="button" class="xs-btn" @click="gotoValidation(vp)">前往</button>
+              <input v-model.number="vp.errMm" type="number" min="0" max="200" step="1" class="vp-inp" />
+              <span class="sub-meta">mm</span>
+            </div>
+          </div>
+
+          <label class="chk-row">
+            <input v-model="clearanceVerified" type="checkbox" />
+            <span>已现场确认机械限位与运动包络无干涉（<code>clearance_verified=true</code>）</span>
+          </label>
+
+          <div class="btn-row-2">
+            <button type="button" class="xs-btn" @click="calcValidation">计算误差</button>
+            <button type="button" class="xs-btn xs-btn--accent" @click="saveCalibration">保存并激活 cal_id</button>
+          </div>
+          <button type="button" class="xs-btn btn-block" @click="exportJson">导出标定 JSON</button>
+
+          <div class="fit-note" :class="valResult.pass ? 'is-ok' : ''">
+            {{ valResult.text }}
+          </div>
+        </div>
+      </aside>
+
+      <!-- Center Column: Dual Stage (31x21 IDW Thermal Map + Optical Target Pad) -->
+      <div class="center-col">
+        <div class="hig-card stage-card">
+          <div class="stage-head">
+            <div class="mini-seg" role="tablist">
+              <button
+                type="button"
+                class="mini-seg-btn"
+                :class="{ 'is-active': stageView === 'thermal' }"
+                @click="stageView = 'thermal'"
+              >
+                实时红外热场
+              </button>
+              <button
+                type="button"
+                class="mini-seg-btn"
+                :class="{ 'is-active': stageView === 'arena' }"
+                @click="stageView = 'arena'"
+              >
+                光学靶场 (拖拽瞄准)
+              </button>
+              <button
+                type="button"
+                class="mini-seg-btn"
+                :class="{ 'is-active': stageView === 'dual' }"
+                @click="stageView = 'dual'"
+              >
+                双视口同屏
               </button>
             </div>
-            <span class="hud-divider"></span>
-            <div class="hud-palettes" role="group" aria-label="伪彩调色板">
+
+            <div class="scan-controls">
+              <button
+                type="button"
+                class="mini-btn mini-btn--primary"
+                :disabled="scanning"
+                @click="startThermalScan"
+              >
+                ▶ 7×7 红外扫描
+              </button>
+              <button type="button" class="mini-btn" :disabled="!scanning" @click="stopThermalScan">
+                ■ 停止
+              </button>
+            </div>
+          </div>
+
+          <!-- Thermal Options Toolbar -->
+          <div class="opt-bar">
+            <label class="opt-chk"><input v-model="opts.irOffset" type="checkbox" />红外补偿</label>
+            <label class="opt-chk"><input v-model="opts.useMpc" type="checkbox" />MPC 规划</label>
+            <label class="opt-chk"><input v-model="opts.contours" type="checkbox" />等温线</label>
+            <label class="opt-chk"><input v-model="opts.pointLabels" type="checkbox" />测点数值</label>
+            <div class="pal-group">
               <button
                 v-for="p in palettes"
                 :key="p.id"
                 type="button"
-                class="pal-chip"
+                class="pal-btn"
                 :class="{ 'is-active': palette === p.id }"
-                :title="p.label"
                 @click="palette = p.id"
               >
-                <span class="pal-swatch" :style="{ background: p.swatch }"></span>
-                <span>{{ p.short }}</span>
+                <i :style="{ background: p.swatch }"></i>{{ p.short }}
               </button>
             </div>
+            <select v-model="selectedHistory" class="ctrl-select ctrl-select--sm" aria-label="历史热场记录" @change="replayHistory">
+              <option value="live">当前实时帧</option>
+              <option v-for="h in thermalHistory" :key="h.id" :value="h.id">{{ h.label }}</option>
+            </select>
           </div>
 
-          <!-- A vs B Interactive Split Curtain Handle -->
-          <div
-            v-if="compareMode === 'ab'"
-            class="split-handle"
-            :style="{ left: `${splitRatio * 100}%` }"
-            title="左右拖拽对比 A/B 帧"
-            @pointerdown.stop="startSplitDrag"
-            @click.stop
-          >
-            <span class="split-knob glass3d">↔</span>
-            <span class="split-lbl split-lbl--a">帧 A</span>
-            <span class="split-lbl split-lbl--b">帧 B</span>
-          </div>
-
-          <!-- Floating Glass Right Colorbar -->
-          <div class="colorbar glass3d" aria-label="色标范围" @click.stop @pointerdown.stop>
-            <span class="cb-tick">{{ compareMode === 'diff' ? '+6.0°' : `${fieldStats.max.toFixed(0)}°` }}</span>
-            <div class="colorbar-grad" :style="{ background: activeColorbarBg }"></div>
-            <span class="cb-tick">{{ compareMode === 'diff' ? '0.0°' : `${fieldStats.avg.toFixed(0)}°` }}</span>
-            <span class="cb-tick">{{ compareMode === 'diff' ? '-6.0°' : `${fieldStats.min.toFixed(0)}°` }}</span>
-          </div>
-
-          <!-- Hover Probe Glass Tooltip -->
-          <div
-            v-if="probe"
-            class="probe-tip glass3d"
-            :style="{ left: `${probe.tipX}px`, top: `${probe.tipY}px` }"
-          >
-            <strong class="probe-val">{{ compareMode === 'diff' ? `${probe.val >= 0 ? '+' : ''}${probe.val.toFixed(1)} Δ°C` : `${probe.val.toFixed(1)} °C` }}</strong>
-            <span class="probe-pos">Pan {{ panOf(probe.fx) }}° · Tilt {{ tiltOf(probe.fy) }}°</span>
-          </div>
-
-          <!-- Draggable Glass Bottom Pill Toolbar -->
-          <div
-            class="draggable-bar glass3d"
-            :style="{ left: `${barPos.x}px`, bottom: `${barPos.y}px` }"
-            title="按住拖拽工具栏"
-            @pointerdown.stop="startBarDrag"
-            @click.stop
-          >
-            <button type="button" class="pill-action" @pointerdown.stop @click="toggleScan">
-              <LucideIcon :name="scanning ? 'octagon-x' : 'play'" :size="13" />
-              <span>{{ scanning ? '暂停扫描' : '开始扫描' }}</span>
-            </button>
-            <button type="button" class="pill-action" @pointerdown.stop @click="homeScan">
-              <LucideIcon name="home" :size="13" />
-              <span>回零</span>
-            </button>
-            <button
-              type="button"
-              class="pill-action"
-              :class="{ 'is-on': laserOn }"
-              @pointerdown.stop
-              @click="toggleLaser"
-            >
-              <LucideIcon name="crosshair" :size="13" />
-              <span>激光</span>
-            </button>
-            <button type="button" class="pill-action" @pointerdown.stop @click="resetBar">
-              <span>复位</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Horizontal Thermal Cross-Section Profile Card -->
-        <div class="hig-card profile-card">
-          <div class="profile-head">
-            <div class="ph-left">
-              <h2 class="panel-title">水平热剖面切片</h2>
-              <span class="sub-meta">Tilt {{ tiltOf(activeSliceRow) }}° · 行 y = {{ activeSliceRow }}</span>
+          <!-- Viewports -->
+          <div class="viewports" :class="{ 'is-dual': stageView === 'dual' }">
+            <!-- 31x21 IDW Thermal Map Canvas -->
+            <div v-show="stageView === 'thermal' || stageView === 'dual'" class="vp-box">
+              <div class="vp-meta">
+                <span>GD60914F · 31×21 IDW + 等温线</span>
+                <span class="tabular">进度 {{ scanCount }}/49 · {{ scanning ? '扫描中' : scanCount === 49 ? '已完成' : '待命' }}</span>
+              </div>
+              <div class="thermal-row">
+                <div class="canvas-holder" @pointermove="onThermalMove" @pointerleave="probe = null">
+                  <canvas ref="thermalCanvasRef" width="520" height="310" class="thermal-canvas"></canvas>
+                  <div
+                    v-if="probe"
+                    class="probe-tip glass3d"
+                    :style="{ left: `${probe.tipX}px`, top: `${probe.tipY}px` }"
+                  >
+                    <strong>{{ probe.val.toFixed(1) }} °C</strong>
+                    <span>u={{ probe.u.toFixed(2) }}, v={{ probe.v.toFixed(2) }}</span>
+                  </div>
+                </div>
+                <div class="cb-col">
+                  <span>{{ tStats.max.toFixed(1) }}°</span>
+                  <div class="cb-bar" :style="{ background: activeColorbarBg }"></div>
+                  <span>{{ tStats.mid.toFixed(1) }}°</span>
+                  <span>{{ tStats.min.toFixed(1) }}°</span>
+                </div>
+              </div>
             </div>
-            <span class="sub-meta">
-              {{ probe ? '跟随鼠标悬停行' : '锁定当前热点行（悬停热场可实时切换）' }}
-            </span>
+
+            <!-- Optical Target Pad SVG (Drag to Aim) -->
+            <div v-show="stageView === 'arena' || stageView === 'dual'" class="vp-box">
+              <div class="vp-meta">
+                <span>OPTICAL TARGET PAD · DRAG TO AIM</span>
+                <span>Shift 精细 · 单击/拖曳瞄准</span>
+              </div>
+              <svg
+                ref="arenaSvgRef"
+                class="arena-svg"
+                viewBox="0 0 600 360"
+                @pointerdown="startArenaAim"
+                @pointermove="moveArenaAim"
+                @pointerup="endArenaAim"
+                @pointerleave="endArenaAim"
+              >
+                <defs>
+                  <pattern id="gMin" width="20" height="20" patternUnits="userSpaceOnUse">
+                    <path d="M 20 0 L 0 0 0 20" fill="none" stroke="rgba(148,179,255,0.08)" stroke-width="1" />
+                  </pattern>
+                  <pattern id="gMaj" width="80" height="80" patternUnits="userSpaceOnUse">
+                    <rect width="80" height="80" fill="url(#gMin)" />
+                    <path d="M 80 0 L 0 0 0 80" fill="none" stroke="rgba(148,179,255,0.18)" stroke-width="1" />
+                  </pattern>
+                  <radialGradient id="lgGlow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#ff5e7e" stop-opacity="0.95" />
+                    <stop offset="40%" stop-color="#ff3358" stop-opacity="0.4" />
+                    <stop offset="100%" stop-color="#ff3358" stop-opacity="0" />
+                  </radialGradient>
+                </defs>
+                <rect x="0" y="0" width="600" height="360" fill="#0b1322" />
+                <rect x="36" y="24" width="528" height="312" fill="url(#gMaj)" stroke="rgba(148,179,255,0.25)" />
+                <text x="300" y="16" text-anchor="middle" fill="#6b83ad" font-size="10" font-family="monospace">▲ 远边 FAR（抬头）</text>
+                <text x="300" y="350" text-anchor="middle" fill="#6b83ad" font-size="10" font-family="monospace">▼ 近边 NEAR（低头）</text>
+
+                <!-- Recorded calibration polygon -->
+                <polygon
+                  v-if="recordedPoly"
+                  :points="recordedPoly"
+                  fill="rgba(0,122,255,0.08)"
+                  stroke="rgba(56,189,248,0.65)"
+                  stroke-width="1.4"
+                  stroke-dasharray="4 3"
+                />
+
+                <!-- 4+1 Control points -->
+                <g v-for="cp in controlPoints" :key="cp.key">
+                  <circle
+                    :cx="36 + cp.u * 528"
+                    :cy="24 + cp.v * 312"
+                    r="6"
+                    :fill="cp.recorded ? '#30d158' : 'rgba(148,179,255,0.22)'"
+                    stroke="#ffffff"
+                    stroke-width="1.3"
+                  />
+                  <text
+                    :x="36 + cp.u * 528"
+                    :y="24 + cp.v * 312 - 10"
+                    text-anchor="middle"
+                    fill="#cbd5e1"
+                    font-size="9.5"
+                    font-family="sans-serif"
+                  >
+                    {{ cp.badge }}
+                  </text>
+                </g>
+
+                <!-- Validation points -->
+                <g v-for="vp in validationPoints" :key="vp.id">
+                  <rect
+                    :x="36 + vp.u * 528 - 4.5"
+                    :y="24 + vp.v * 312 - 4.5"
+                    width="9"
+                    height="9"
+                    fill="#ff9f0a"
+                    stroke="#ffffff"
+                    stroke-width="1.2"
+                  />
+                </g>
+
+                <!-- Live laser spot -->
+                <circle :cx="laserX" :cy="laserY" r="18" fill="url(#lgGlow)" />
+                <circle :cx="laserX" :cy="laserY" r="4" fill="#ff3358" stroke="#ffffff" stroke-width="1.4" />
+              </svg>
+            </div>
           </div>
-          <svg class="profile-svg" viewBox="0 0 600 84" preserveAspectRatio="none" aria-label="水平温度剖面曲线">
-            <defs>
-              <linearGradient id="prof-grad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#ff5e22" stop-opacity="0.34" />
-                <stop offset="100%" stop-color="#007aff" stop-opacity="0.02" />
-              </linearGradient>
-            </defs>
-            <line
-              x1="0"
-              :y1="profileAvgY"
-              x2="600"
-              :y2="profileAvgY"
-              stroke="rgba(120,120,128,0.45)"
-              stroke-width="1"
-              stroke-dasharray="4 3"
-            />
-            <path :d="profileAreaPath" fill="url(#prof-grad)" />
-            <path :d="profileLinePath" fill="none" stroke="#ff5e22" stroke-width="2" />
-          </svg>
         </div>
       </div>
 
-      <!-- Right Sidebar: Layer Controls + Hotspots & Gimbal -->
-      <aside class="map-sidebar">
-        <div class="hig-card map-controls">
-          <h2 class="panel-title">图层叠加与渲染</h2>
-
-          <label class="layer-row">
-            <span>热力场渲染</span>
-            <span class="ios-switch">
-              <input v-model="layers.heat" type="checkbox" />
-              <span class="ios-switch-track"></span>
-            </span>
-          </label>
-          <label class="layer-row">
-            <span>真实等温线 (Contour)</span>
-            <span class="ios-switch">
-              <input v-model="layers.contour" type="checkbox" />
-              <span class="ios-switch-track"></span>
-            </span>
-          </label>
-          <label class="layer-row">
-            <span>未覆盖掩码</span>
-            <span class="ios-switch">
-              <input v-model="layers.mask" type="checkbox" />
-              <span class="ios-switch-track"></span>
-            </span>
-          </label>
-          <label class="layer-row">
-            <span>热点与冷点标</span>
-            <span class="ios-switch">
-              <input v-model="layers.hotspot" type="checkbox" />
-              <span class="ios-switch-track"></span>
-            </span>
-          </label>
-          <label class="layer-row">
-            <span>蛇形扫描轨迹</span>
-            <span class="ios-switch">
-              <input v-model="layers.path" type="checkbox" />
-              <span class="ios-switch-track"></span>
-            </span>
-          </label>
-
-          <div class="opacity-block">
-            <div class="slider-label">
-              <span>热场不透明度</span>
-              <strong>{{ Math.round(opacity * 100) }}%</strong>
+      <!-- Right Column: Quick Demo & Speed + SQLite Calibration History -->
+      <aside class="right-col">
+        <div class="hig-card quick-card">
+          <h2 class="panel-title">快捷演示与调速</h2>
+          <div class="quick-grid">
+            <button type="button" class="xs-btn" @click="goHome">⌂ HOME</button>
+            <button type="button" class="xs-btn xs-btn--primary" @click="drawSquare">□ 画正方形 1 圈</button>
+            <button type="button" class="xs-btn" @click="fivePointCheck">◈ 五点校验</button>
+            <button type="button" class="xs-btn" @click="startThermalScan">▦ 7×7 扫描</button>
+          </div>
+          <div class="speed-box">
+            <div class="speed-head">
+              <span>梯形参考角速度</span>
+              <strong>{{ speedDegS }} °/s</strong>
             </div>
-            <input v-model.number="opacity" type="range" min="0.25" max="1" step="0.05" class="ios-range" />
+            <input v-model.number="speedDegS" type="range" min="20" max="120" step="5" class="ios-range" />
+            <button type="button" class="xs-btn btn-block" @click="applySpeed">应用 SQSPEED</button>
           </div>
         </div>
 
-        <div class="hig-card hotspot-card">
-          <h2 class="panel-title">热点目标与云台</h2>
-          <div class="hs-list">
-            <button
-              v-for="hs in topHotspots"
-              :key="hs.id"
-              type="button"
-              class="hs-row"
-              :class="{ 'is-selected': targetPoint && Math.hypot(targetPoint.x - hs.x, targetPoint.y - hs.y) < 6 }"
-              @click="aimAt(hs)"
-            >
-              <span class="hs-rank" :class="`r-${hs.id}`">#{{ hs.id }}</span>
-              <div class="hs-meta">
-                <span class="hs-name">{{ hs.label }}</span>
-                <span class="hs-pos">Pan {{ panOf(hs.x) }}° · Tilt {{ tiltOf(hs.y) }}°</span>
-              </div>
-              <strong class="hs-temp">{{ hs.temp.toFixed(1) }}°</strong>
-            </button>
+        <div class="hig-card hist-card">
+          <div class="sub-box-head">
+            <h2 class="panel-title">标定版本库（SQLite）</h2>
+            <button type="button" class="xs-btn" @click="refreshHistory">刷新</button>
           </div>
-
-          <div class="gimbal-actions">
-            <button type="button" class="ga-btn ga-btn--primary" @click="aimAt(topHotspots[0])">
-              追踪主热源
-            </button>
-            <button type="button" class="ga-btn" @click="homeScan">
-              云台归中
-            </button>
+          <div class="hist-list">
+            <div v-for="v in calVersions" :key="v.id" class="hist-item" :class="{ 'is-active': v.active }">
+              <div class="hist-meta">
+                <strong>#{{ v.id }} · {{ v.name }}</strong>
+                <span>RMSE {{ v.rmse }}mm · {{ v.time }}</span>
+              </div>
+              <button type="button" class="xs-btn" @click="activateVersion(v)">
+                {{ v.active ? '已激活' : '激活' }}
+              </button>
+            </div>
           </div>
         </div>
       </aside>
+    </div>
+
+    <!-- Bottom Collapsible Serial Telemetry Terminal -->
+    <div class="term-card">
+      <div class="term-head">
+        <button type="button" class="term-toggle" @click="termOpen = !termOpen">
+          <span>{{ termOpen ? '▾' : '▸' }} SERIAL TELEMETRY · 115200 8N1</span>
+          <span class="term-count">{{ termLogs.length }} 行</span>
+        </button>
+        <form class="term-form" @submit.prevent="sendRawCmd">
+          <input v-model="rawCmd" class="raw-inp" placeholder="输入原生指令，如 STATUS / HOME / SQSPEED 95" />
+          <button type="submit" class="xs-btn">发送</button>
+        </form>
+      </div>
+      <div v-if="termOpen" ref="termBodyRef" class="term-body">
+        <div v-for="(line, i) in termLogs" :key="i" class="term-line">{{ line }}</div>
+      </div>
     </div>
   </section>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import LucideIcon from '../../components/LucideIcon.vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { fetchJson } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 
-const compareModes = [
-  { id: 'single', label: '单帧' },
-  { id: 'ab', label: 'A vs B' },
-  { id: 'diff', label: '温差 Δ' },
+const step = ref(1)
+const stageView = ref('dual')
+const termOpen = ref(true)
+
+const ports = ref(['COM6 (SIM)', 'COM3 (SIM)'])
+const selectedPort = ref('COM6 (SIM)')
+const connected = ref(false)
+const calApplied = ref(true)
+const armed = ref(true)
+const pwmOn = ref(true)
+
+const panDeg = ref(0)
+const tiltDeg = ref(0)
+const irObj = ref(26.4)
+const irPeak = ref(38.9)
+const irAmb = ref(23.1)
+const irOffset = reactive({ pan: -1.0, tilt: 0.3 })
+let laserRef = null
+let peakRef = null
+
+const joyPadRef = ref(null)
+const joyOffset = reactive({ x: 0, y: 0 })
+const joyScale = ref(1.5)
+let joyDragging = false
+
+const speedModes = [
+  { scale: 0.5, label: '精细微调 (0.5×)' },
+  { scale: 1.5, label: '标准跟手 (1.5×)' },
+  { scale: 3.2, label: '快速大范围 (3.2×)' },
 ]
+const speedDegS = ref(95)
 
-const palettes = [
-  { id: 'ironbow', short: 'Ironbow', label: 'FLIR Ironbow 铁红', swatch: 'linear-gradient(90deg,#1a0b4a,#9b1c6f,#f97316,#fef9c3)' },
-  { id: 'inferno', short: 'Inferno', label: 'Inferno 熔岩', swatch: 'linear-gradient(90deg,#0b0426,#781c6d,#ed6925,#fcffa4)' },
-  { id: 'arctic', short: 'Arctic', label: 'Arctic 极光冷暖', swatch: 'linear-gradient(90deg,#082f49,#0284c7,#a5f3fc,#ff6b35)' },
-  { id: 'whitehot', short: '白热', label: 'White-Hot 红外白热', swatch: 'linear-gradient(90deg,#111827,#6b7280,#f9fafb)' },
-]
-
-const compareMode = ref('single')
-const palette = ref('ironbow')
-const opacity = ref(0.95)
-const scanning = ref(true)
-const scanProgress = ref(0.62)
-const laserOn = ref(true)
-const splitRatio = ref(0.52)
-
-const layers = reactive({
-  heat: true,
-  contour: true,
-  mask: true,
-  hotspot: true,
-  path: true,
-})
-
-const barPos = reactive({ x: 20, y: 16 })
-const stageRef = ref(null)
-const mapCanvasRef = ref(null)
-const probe = ref(null)
-const targetPoint = ref(null)
-
-let dragState = null
-let splitDragging = false
-let rafId = null
-let offscreen = null
-let offCtx = null
-
-const FW = 160
-const FH = 100
-const fieldA = new Float32Array(FW * FH)
-const fieldB = new Float32Array(FW * FH)
-const activeField = new Float32Array(FW * FH)
-
-const fieldStats = reactive({ min: 19.2, max: 39.8, avg: 24.4 })
-const hotspot = reactive({ x: 108, y: 42, temp: 39.8 })
-const coldspot = reactive({ x: 20, y: 18, temp: 19.2 })
-
-const topHotspots = computed(() => [
-  { id: 1, label: '主热源（功率模块）', x: hotspot.x, y: hotspot.y, temp: hotspot.temp },
-  { id: 2, label: '次热源（电感/驱动）', x: 45, y: 66, temp: tempA(45, 66) },
-  { id: 3, label: '局部温升（边缘反射）', x: 128, y: 74, temp: tempA(128, 74) },
+const controlPoints = reactive([
+  { key: 'TL', badge: '① TL', label: '① 远左 TL', u: 0.1, v: 0.12, pan: -28, tilt: 16, recorded: true },
+  { key: 'TR', badge: '② TR', label: '② 远右 TR', u: 0.9, v: 0.12, pan: 28, tilt: 16, recorded: true },
+  { key: 'BR', badge: '③ BR', label: '③ 近右 BR', u: 0.9, v: 0.88, pan: 28, tilt: -16, recorded: true },
+  { key: 'BL', badge: '④ BL', label: '④ 近左 BL', u: 0.1, v: 0.88, pan: -28, tilt: -16, recorded: true },
+  { key: 'C', badge: '⑤ C', label: '⑤ 中心 C', u: 0.5, v: 0.5, pan: 0, tilt: 0, recorded: false },
 ])
 
-function panOf(x) {
-  return (-45 + (x / FW) * 90).toFixed(1)
-}
-function tiltOf(y) {
-  return (24 - (y / FH) * 48).toFixed(1)
-}
+const validationPoints = reactive([
+  { id: 'V1', label: '验证点 V1', u: 0.3, v: 0.34, pan: -14, tilt: 8, errMm: 12 },
+  { id: 'V2', label: '验证点 V2', u: 0.72, v: 0.68, pan: 16, tilt: -10, errMm: 18 },
+])
 
-const panDeg = computed(() =>
-  targetPoint.value ? panOf(targetPoint.value.x) : (-45 + scanProgress.value * 90).toFixed(1),
+const clearanceVerified = ref(false)
+const valResult = reactive({ pass: true, text: '待计算：阈值 RMSE ≤ 35 mm 且单点 ≤ 50 mm' })
+
+const opts = reactive({
+  irOffset: true,
+  useMpc: false,
+  contours: true,
+  pointLabels: true,
+})
+
+const palettes = [
+  { id: 'ironbow', short: 'Ironbow', swatch: 'linear-gradient(90deg,#1a0b4a,#9b1c6f,#f97316,#fef9c3)' },
+  { id: 'inferno', short: 'Inferno', swatch: 'linear-gradient(90deg,#0b0426,#781c6d,#ed6925,#fcffa4)' },
+  { id: 'arctic', short: 'Arctic', swatch: 'linear-gradient(90deg,#082f49,#0284c7,#a5f3fc,#ff6b35)' },
+  { id: 'whitehot', short: '白热', swatch: 'linear-gradient(90deg,#111827,#6b7280,#f9fafb)' },
+]
+const palette = ref('ironbow')
+
+const thermalHistory = ref([
+  { id: 'h1', label: '15:20 · 功率模块基线' },
+  { id: 'h2', label: '14:48 · 温升复测 #2' },
+])
+const selectedHistory = ref('live')
+
+const calVersions = ref([
+  { id: 3, name: 'desktop_v3', rmse: 14.2, time: '14:30', active: true },
+  { id: 2, name: 'bench_4pt', rmse: 21.8, time: '12:10', active: false },
+])
+
+const rawCmd = ref('')
+const termBodyRef = ref(null)
+const termLogs = ref([
+  '[INFO] Thermo_Owl Calibration & Thermal-Scan Workbench ready (SIM fallback).',
+  '[TX] STATUS',
+  '[RX] OK PAN=+0.0 TILT=+0.0 CAL=HOMOG ARM=1 PWM=1 IR=26.4 AMB=23.1',
+])
+
+const thermalCanvasRef = ref(null)
+const arenaSvgRef = ref(null)
+const scanning = ref(false)
+const scanCount = ref(49)
+const probe = ref(null)
+let scanTimer = null
+let arenaDragging = false
+
+const GW = 31
+const GH = 21
+const grid = new Float32Array(GW * GH)
+const tStats = reactive({ min: 20.4, max: 39.2, mid: 29.8 })
+
+const nextCpIndex = computed(() => controlPoints.findIndex((c) => !c.recorded))
+const recordedCount = computed(() => controlPoints.filter((c) => c.recorded).length)
+const nextCpLabel = computed(() =>
+  nextCpIndex.value >= 0 ? controlPoints[nextCpIndex.value].label : '已完成 5/5 点',
 )
-const tiltDeg = computed(() =>
-  targetPoint.value ? tiltOf(targetPoint.value.y) : (-16 + Math.sin(scanProgress.value * Math.PI * 6) * 20).toFixed(1),
-)
 
-const activeSliceRow = computed(() => {
-  if (probe.value) return Math.max(0, Math.min(FH - 1, Math.round(probe.value.fy)))
-  if (targetPoint.value) return Math.max(0, Math.min(FH - 1, Math.round(targetPoint.value.y)))
-  return hotspot.y
+const recordedPoly = computed(() => {
+  const corners = controlPoints.slice(0, 4)
+  if (!corners.every((c) => c.recorded)) return ''
+  return corners.map((c) => `${36 + c.u * 528},${24 + c.v * 312}`).join(' ')
 })
 
-const profileLinePath = computed(() => {
-  const row = activeSliceRow.value
-  const pts = []
-  const minV = compareMode.value === 'diff' ? -6 : 18
-  const maxV = compareMode.value === 'diff' ? 6 : 42
-  for (let x = 0; x < FW; x += 2) {
-    const v = activeField[row * FW + x]
-    const px = (x / (FW - 1)) * 600
-    const py = 78 - ((Math.max(minV, Math.min(maxV, v)) - minV) / (maxV - minV)) * 68
-    pts.push(`${x === 0 ? 'M' : 'L'}${px.toFixed(1)},${py.toFixed(1)}`)
-  }
-  return pts.join(' ')
-})
-
-const profileAreaPath = computed(() => `${profileLinePath.value} L600,84 L0,84 Z`)
-const profileAvgY = computed(() => {
-  const minV = compareMode.value === 'diff' ? -6 : 18
-  const maxV = compareMode.value === 'diff' ? 6 : 42
-  const avg = compareMode.value === 'diff' ? 0 : fieldStats.avg
-  return 78 - ((avg - minV) / (maxV - minV)) * 68
-})
+const laserX = computed(() => 36 + ((panDeg.value + 45) / 90) * 528)
+const laserY = computed(() => 24 + ((24 - tiltDeg.value) / 48) * 312)
 
 const activeColorbarBg = computed(() => {
-  if (compareMode.value === 'diff') {
-    return 'linear-gradient(180deg, #ef4444 0%, #f8fafc 50%, #0284c7 100%)'
-  }
-  if (palette.value === 'inferno') {
-    return 'linear-gradient(180deg, #fcffa4 0%, #ed6925 35%, #781c6d 72%, #0b0426 100%)'
-  }
-  if (palette.value === 'arctic') {
-    return 'linear-gradient(180deg, #ff6b35 0%, #fef08a 26%, #67e8f9 58%, #082f49 100%)'
-  }
-  if (palette.value === 'whitehot') {
-    return 'linear-gradient(180deg, #f9fafb 0%, #9ca3af 52%, #111827 100%)'
-  }
-  return 'linear-gradient(180deg, #fef9c3 0%, #f97316 28%, #9b1c6f 64%, #1a0b4a 100%)'
+  if (palette.value === 'inferno') return 'linear-gradient(180deg,#fcffa4,#ed6925,#781c6d,#0b0426)'
+  if (palette.value === 'arctic') return 'linear-gradient(180deg,#ff6b35,#fef08a,#67e8f9,#082f49)'
+  if (palette.value === 'whitehot') return 'linear-gradient(180deg,#f9fafb,#9ca3af,#111827)'
+  return 'linear-gradient(180deg,#fef9c3,#f97316,#9b1c6f,#1a0b4a)'
 })
 
-function tempA(x, y) {
-  const nx = x / FW
-  const ny = y / FH
-  const g1 = Math.exp(-(((nx - 0.67) ** 2) / 0.02 + ((ny - 0.42) ** 2) / 0.028))
-  const g2 = Math.exp(-(((nx - 0.28) ** 2) / 0.036 + ((ny - 0.66) ** 2) / 0.042))
-  const g3 = Math.exp(-(((nx - 0.80) ** 2) / 0.018 + ((ny - 0.74) ** 2) / 0.022))
-  return 19.2 + g1 * 20.6 + g2 * 10.4 + g3 * 7.8 + Math.sin(nx * 10) * 0.35
+function fmtDeg(v) {
+  return `${v >= 0 ? '+' : ''}${Number(v).toFixed(1)}°`
 }
 
-function tempB(x, y) {
-  const nx = x / FW
-  const ny = y / FH
-  const g1 = Math.exp(-(((nx - 0.54) ** 2) / 0.026 + ((ny - 0.46) ** 2) / 0.03))
-  const g2 = Math.exp(-(((nx - 0.31) ** 2) / 0.038 + ((ny - 0.62) ** 2) / 0.04))
-  return 19.6 + g1 * 16.4 + g2 * 11.2 + Math.cos(ny * 8) * 0.3
+function logTerm(msg) {
+  termLogs.value.push(msg)
+  if (termLogs.value.length > 60) termLogs.value.shift()
+  nextTick(() => {
+    if (termBodyRef.value) termBodyRef.value.scrollTop = termBodyRef.value.scrollHeight
+  })
 }
 
-function buildFields() {
-  for (let y = 0; y < FH; y += 1) {
-    for (let x = 0; x < FW; x += 1) {
-      const i = y * FW + x
-      fieldA[i] = tempA(x, y)
-      fieldB[i] = tempB(x, y)
+function sampleField(u, v, shift = 0) {
+  const g1 = Math.exp(-(((u - (0.68 + shift)) ** 2) / 0.028 + ((v - 0.38) ** 2) / 0.04))
+  const g2 = Math.exp(-(((u - 0.28) ** 2) / 0.045 + ((v - 0.66) ** 2) / 0.05))
+  return 20.4 + g1 * 18.8 + g2 * 9.4 + Math.sin(u * 8) * 0.3
+}
+
+function buildGrid(limit = 49, shift = 0) {
+  let minV = Infinity
+  let maxV = -Infinity
+  const ratio = Math.max(0, Math.min(1, limit / 49))
+  for (let y = 0; y < GH; y += 1) {
+    for (let x = 0; x < GW; x += 1) {
+      const idx = y * GW + x
+      const rowRatio = (y * GW + x) / (GW * GH)
+      if (rowRatio <= ratio) {
+        const val = sampleField(x / (GW - 1), y / (GH - 1), shift)
+        grid[idx] = val
+        if (val < minV) minV = val
+        if (val > maxV) maxV = val
+      } else {
+        grid[idx] = NaN
+      }
     }
+  }
+  if (Number.isFinite(minV)) {
+    tStats.min = minV
+    tStats.max = maxV
+    tStats.mid = (minV + maxV) / 2
   }
 }
 
-function lerpStops(u, stops) {
+const PALETTE_STOPS = {
+  ironbow: [[0, [18, 10, 56]], [0.25, [76, 15, 110]], [0.5, [185, 36, 98]], [0.75, [249, 115, 22]], [1, [254, 249, 195]]],
+  inferno: [[0, [11, 4, 38]], [0.3, [120, 28, 109]], [0.62, [237, 105, 37]], [1, [252, 255, 164]]],
+  arctic: [[0, [8, 47, 73]], [0.35, [2, 132, 199]], [0.65, [165, 243, 252]], [0.85, [254, 240, 138]], [1, [255, 107, 53]]],
+  whitehot: [[0, [15, 23, 42]], [0.5, [120, 128, 142]], [1, [250, 250, 252]]],
+}
+
+function lerpColor(u) {
+  const stops = PALETTE_STOPS[palette.value] || PALETTE_STOPS.ironbow
   const t = Math.max(0, Math.min(1, u))
   for (let i = 0; i < stops.length - 1; i += 1) {
     const [p0, c0] = stops[i]
     const [p1, c1] = stops[i + 1]
     if (t >= p0 && t <= p1) {
       const f = (t - p0) / (p1 - p0 || 1)
-      return [
-        Math.round(c0[0] + (c1[0] - c0[0]) * f),
-        Math.round(c0[1] + (c1[1] - c0[1]) * f),
-        Math.round(c0[2] + (c1[2] - c0[2]) * f),
-      ]
+      return `rgb(${Math.round(c0[0] + (c1[0] - c0[0]) * f)},${Math.round(c0[1] + (c1[1] - c0[1]) * f)},${Math.round(c0[2] + (c1[2] - c0[2]) * f)})`
     }
   }
-  return stops[stops.length - 1][1]
+  return '#fef9c3'
 }
 
-const PALETTE_STOPS = {
-  ironbow: [
-    [0, [18, 10, 56]],
-    [0.25, [76, 15, 110]],
-    [0.5, [185, 36, 98]],
-    [0.75, [249, 115, 22]],
-    [1, [254, 249, 195]],
-  ],
-  inferno: [
-    [0, [11, 4, 38]],
-    [0.3, [120, 28, 109]],
-    [0.62, [237, 105, 37]],
-    [1, [252, 255, 164]],
-  ],
-  arctic: [
-    [0, [8, 47, 73]],
-    [0.35, [2, 132, 199]],
-    [0.65, [165, 243, 252]],
-    [0.85, [254, 240, 138]],
-    [1, [255, 107, 53]],
-  ],
-  whitehot: [
-    [0, [15, 23, 42]],
-    [0.5, [120, 128, 142]],
-    [1, [250, 250, 252]],
-  ],
-}
-
-function diffColor(d) {
-  const u = Math.max(-1, Math.min(1, d / 6))
-  if (u >= 0) {
-    return [Math.round(248 - u * 9), Math.round(250 - u * 182), Math.round(252 - u * 184)]
-  }
-  const v = -u
-  return [Math.round(248 - v * 246), Math.round(250 - v * 118), Math.round(252 - v * 53)]
-}
-
-function renderOffscreen() {
-  if (!offscreen) {
-    offscreen = document.createElement('canvas')
-    offscreen.width = FW
-    offscreen.height = FH
-    offCtx = offscreen.getContext('2d')
-  }
-  const img = offCtx.createImageData(FW, FH)
-  const d = img.data
-  const stops = PALETTE_STOPS[palette.value] || PALETTE_STOPS.ironbow
-
-  let minV = Infinity
-  let maxV = -Infinity
-  let sumV = 0
-  let mx = 0
-  let my = 0
-  let cx = 0
-  let cy = 0
-  const splitX = Math.round(FW * splitRatio.value)
-
-  for (let y = 0; y < FH; y += 1) {
-    for (let x = 0; x < FW; x += 1) {
-      const i = y * FW + x
-      const va = fieldA[i]
-      const vb = fieldB[i]
-      let val = va
-      let rgb
-
-      if (compareMode.value === 'ab') {
-        val = x >= splitX ? vb : va
-        rgb = lerpStops((val - 18.5) / 22.5, stops)
-      } else if (compareMode.value === 'diff') {
-        val = va - vb
-        rgb = diffColor(val)
-      } else {
-        rgb = lerpStops((va - 18.5) / 22.5, stops)
-      }
-
-      activeField[i] = val
-      sumV += va
-      if (va < minV) { minV = va; cx = x; cy = y }
-      if (va > maxV) { maxV = va; mx = x; my = y }
-
-      const idx = i * 4
-      d[idx] = rgb[0]
-      d[idx + 1] = rgb[1]
-      d[idx + 2] = rgb[2]
-      d[idx + 3] = Math.round(255 * opacity.value)
-    }
-  }
-  offCtx.putImageData(img, 0, 0)
-  fieldStats.min = minV
-  fieldStats.max = maxV
-  fieldStats.avg = sumV / (FW * FH)
-  hotspot.x = mx
-  hotspot.y = my
-  hotspot.temp = maxV
-  coldspot.x = cx
-  coldspot.y = cy
-  coldspot.temp = minV
-}
-
-function drawContours(ctx, w, h) {
-  const levels = compareMode.value === 'diff' ? [-3, -1.5, 1.5, 3] : [23, 27, 31, 35]
-  const sx = w / FW
-  const sy = h / FH
-  ctx.save()
-  ctx.lineWidth = 1.1
-  for (const lv of levels) {
-    ctx.strokeStyle = compareMode.value === 'diff'
-      ? (lv > 0 ? 'rgba(239,68,68,0.5)' : 'rgba(2,132,199,0.5)')
-      : 'rgba(255,255,255,0.28)'
-    ctx.beginPath()
-    for (let y = 0; y < FH - 1; y += 2) {
-      for (let x = 0; x < FW - 1; x += 2) {
-        const tl = activeField[y * FW + x] >= lv
-        const tr = activeField[y * FW + x + 1] >= lv
-        const br = activeField[(y + 1) * FW + x + 1] >= lv
-        const bl = activeField[(y + 1) * FW + x] >= lv
-        const code = (tl ? 8 : 0) | (tr ? 4 : 0) | (br ? 2 : 0) | (bl ? 1 : 0)
-        if (code === 0 || code === 15) continue
-        const cx = (x + 0.5) * sx
-        const cy = (y + 0.5) * sy
-        if (code === 1 || code === 14) { ctx.moveTo(cx - sx, cy); ctx.lineTo(cx, cy + sy) }
-        else if (code === 2 || code === 13) { ctx.moveTo(cx, cy + sy); ctx.lineTo(cx + sx, cy) }
-        else if (code === 3 || code === 12) { ctx.moveTo(cx - sx, cy); ctx.lineTo(cx + sx, cy) }
-        else if (code === 4 || code === 11) { ctx.moveTo(cx, cy - sy); ctx.lineTo(cx + sx, cy) }
-        else if (code === 6 || code === 9) { ctx.moveTo(cx, cy - sy); ctx.lineTo(cx, cy + sy) }
-        else if (code === 7 || code === 8) { ctx.moveTo(cx - sx, cy); ctx.lineTo(cx, cy - sy) }
-      }
-    }
-    ctx.stroke()
-  }
-  ctx.restore()
-}
-
-function draw() {
-  const canvas = mapCanvasRef.value
-  const stage = stageRef.value
-  if (!canvas || !stage) return
-  const rect = stage.getBoundingClientRect()
-  const dpr = window.devicePixelRatio || 1
-  const w = Math.max(320, Math.floor(rect.width))
-  const h = Math.max(300, Math.floor(rect.height))
-  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-    canvas.width = w * dpr
-    canvas.height = h * dpr
-  }
+function drawThermal() {
+  const canvas = thermalCanvasRef.value
+  if (!canvas) return
   const ctx = canvas.getContext('2d')
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, w, h)
-
-  ctx.fillStyle = '#0d111b'
+  const w = canvas.width
+  const h = canvas.height
+  ctx.fillStyle = '#0b1322'
   ctx.fillRect(0, 0, w, h)
 
-  if (layers.heat && offscreen) {
-    ctx.imageSmoothingEnabled = true
-    ctx.drawImage(offscreen, 0, 0, w, h)
-  }
+  const cw = w / GW
+  const ch = h / GH
+  const span = Math.max(1, tStats.max - tStats.min)
 
-  // Real marching-squares isotherm contours
-  if (layers.contour) {
-    drawContours(ctx, w, h)
-  }
-
-  // Subtle hatched uncovered scan mask
-  if (layers.mask) {
-    ctx.save()
-    const mw = w * 0.13
-    const mh = h * 0.2
-    ctx.fillStyle = 'rgba(13, 17, 27, 0.42)'
-    ctx.fillRect(0, 0, mw, mh)
-    ctx.beginPath()
-    ctx.rect(0, 0, mw, mh)
-    ctx.clip()
-    ctx.strokeStyle = 'rgba(255,255,255,0.18)'
-    for (let sx = -mh; sx < mw + mh; sx += 10) {
-      ctx.moveTo(sx, 0)
-      ctx.lineTo(sx + mh, mh)
+  for (let y = 0; y < GH; y += 1) {
+    for (let x = 0; x < GW; x += 1) {
+      const v = grid[y * GW + x]
+      if (Number.isNaN(v)) continue
+      ctx.fillStyle = lerpColor((v - tStats.min) / span)
+      ctx.fillRect(x * cw, y * ch, cw + 0.6, ch + 0.6)
     }
-    ctx.stroke()
-    ctx.restore()
   }
 
-  // Serpentine scan path
-  if (layers.path) {
-    const rows = 5
-    const padX = w * 0.08
-    const padY = h * 0.12
-    const spanW = w - padX * 2
-    const spanH = h - padY * 2
-    ctx.strokeStyle = 'rgba(255,255,255,0.42)'
-    ctx.lineWidth = 1.2
-    ctx.setLineDash([5, 5])
-    ctx.beginPath()
-    for (let r = 0; r < rows; r += 1) {
-      const y = padY + (r / (rows - 1)) * spanH
-      const x1 = r % 2 === 0 ? padX : padX + spanW
-      const x2 = r % 2 === 0 ? padX + spanW : padX
-      if (r === 0) ctx.moveTo(x1, y)
-      else ctx.lineTo(x1, y)
-      ctx.lineTo(x2, y)
+  // Contours
+  if (opts.contours) {
+    const levels = [tStats.min + span * 0.3, tStats.min + span * 0.55, tStats.min + span * 0.8]
+    ctx.strokeStyle = 'rgba(255,255,255,0.34)'
+    ctx.lineWidth = 1
+    for (const lv of levels) {
+      ctx.beginPath()
+      for (let y = 0; y < GH - 1; y += 1) {
+        for (let x = 0; x < GW - 1; x += 1) {
+          const a = grid[y * GW + x]
+          const b = grid[y * GW + x + 1]
+          const c = grid[(y + 1) * GW + x + 1]
+          const d = grid[(y + 1) * GW + x]
+          if (Number.isNaN(a) || Number.isNaN(b) || Number.isNaN(c) || Number.isNaN(d)) continue
+          const mask = (a >= lv ? 8 : 0) | (b >= lv ? 4 : 0) | (c >= lv ? 2 : 0) | (d >= lv ? 1 : 0)
+          if (mask === 0 || mask === 15) continue
+          const cx = (x + 0.5) * cw
+          const cy = (y + 0.5) * ch
+          ctx.moveTo(cx - cw * 0.4, cy)
+          ctx.lineTo(cx + cw * 0.4, cy)
+        }
+      }
+      ctx.stroke()
     }
-    ctx.stroke()
-    ctx.setLineDash([])
-
-    const rFloat = scanProgress.value * (rows - 1)
-    const rIdx = Math.min(rows - 1, Math.floor(rFloat))
-    const local = rFloat - rIdx
-    const yDot = padY + (rFloat / (rows - 1)) * spanH
-    const xDot = rIdx % 2 === 0 ? padX + local * spanW : padX + (1 - local) * spanW
-    ctx.fillStyle = '#30d158'
-    ctx.beginPath()
-    ctx.arc(xDot, yDot, 5.5, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.strokeStyle = '#ffffff'
-    ctx.lineWidth = 1.8
-    ctx.stroke()
   }
 
-  // Hotspot & coldspot markers
-  if (layers.hotspot) {
-    const hx = (hotspot.x / FW) * w
-    const hy = (hotspot.y / FH) * h
-    ctx.strokeStyle = '#ffffff'
-    ctx.lineWidth = 1.6
-    ctx.beginPath()
-    ctx.arc(hx, hy, 11, 0, Math.PI * 2)
-    ctx.moveTo(hx - 16, hy); ctx.lineTo(hx - 6, hy)
-    ctx.moveTo(hx + 6, hy); ctx.lineTo(hx + 16, hy)
-    ctx.moveTo(hx, hy - 16); ctx.lineTo(hx, hy - 6)
-    ctx.moveTo(hx, hy + 6); ctx.lineTo(hx, hy + 16)
-    ctx.stroke()
-
-    const cx = (coldspot.x / FW) * w
-    const cy = (coldspot.y / FH) * h
-    ctx.strokeStyle = '#38bdf8'
-    ctx.beginPath()
-    ctx.arc(cx, cy, 7, 0, Math.PI * 2)
-    ctx.stroke()
-  }
-
-  // Clicked laser aim target
-  if (targetPoint.value && laserOn.value) {
-    const tx = (targetPoint.value.x / FW) * w
-    const ty = (targetPoint.value.y / FH) * h
-    ctx.strokeStyle = '#ff3b30'
-    ctx.lineWidth = 1.8
-    ctx.beginPath()
-    ctx.arc(tx, ty, 9, 0, Math.PI * 2)
-    ctx.stroke()
-    ctx.fillStyle = '#ff3b30'
-    ctx.beginPath()
-    ctx.arc(tx, ty, 2.6, 0, Math.PI * 2)
-    ctx.fill()
+  // 7x7 measured point labels
+  if (opts.pointLabels) {
+    ctx.font = '600 9px monospace'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    for (let gy = 0; gy < 7; gy += 1) {
+      for (let gx = 0; gx < 7; gx += 1) {
+        const ix = Math.round((gx / 6) * (GW - 1))
+        const iy = Math.round((gy / 6) * (GH - 1))
+        const v = grid[iy * GW + ix]
+        if (Number.isNaN(v)) continue
+        const px = (ix + 0.5) * cw
+        const py = (iy + 0.5) * ch
+        ctx.fillStyle = 'rgba(0,0,0,0.45)'
+        ctx.fillRect(px - 14, py - 6, 28, 12)
+        ctx.fillStyle = '#ffffff'
+        ctx.fillText(v.toFixed(0), px, py + 0.5)
+      }
+    }
   }
 }
 
-function loop() {
-  if (scanning.value) {
-    scanProgress.value = (scanProgress.value + 0.0012) % 1
+function onThermalMove(ev) {
+  const canvas = thermalCanvasRef.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  const u = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width))
+  const v = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height))
+  const gx = Math.round(u * (GW - 1))
+  const gy = Math.round(v * (GH - 1))
+  const val = grid[gy * GW + gx]
+  if (Number.isNaN(val)) {
+    probe.value = null
+    return
   }
-  draw()
-  rafId = requestAnimationFrame(loop)
-}
-
-function onStageMove(ev) {
-  if (!stageRef.value || splitDragging || dragState) return
-  const rect = stageRef.value.getBoundingClientRect()
-  const mx = ev.clientX - rect.left
-  const my = ev.clientY - rect.top
-  const fx = Math.max(0, Math.min(FW - 1, (mx / rect.width) * FW))
-  const fy = Math.max(0, Math.min(FH - 1, (my / rect.height) * FH))
-  const val = activeField[Math.round(fy) * FW + Math.round(fx)]
   probe.value = {
-    fx,
-    fy,
+    u,
+    v,
     val,
-    tipX: Math.min(Math.max(12, mx + 14), rect.width - 148),
-    tipY: Math.max(62, my - 46),
+    tipX: Math.min(Math.max(8, ev.clientX - rect.left + 12), rect.width - 122),
+    tipY: Math.max(8, ev.clientY - rect.top - 42),
   }
 }
 
-function onStageClick(ev) {
-  if (!stageRef.value || splitDragging) return
-  const rect = stageRef.value.getBoundingClientRect()
-  const fx = Math.max(0, Math.min(FW - 1, ((ev.clientX - rect.left) / rect.width) * FW))
-  const fy = Math.max(0, Math.min(FH - 1, ((ev.clientY - rect.top) / rect.height) * FH))
-  targetPoint.value = { x: fx, y: fy }
-  workbenchStore.showToast(`已锁定目标 (${panOf(fx)}°, ${tiltOf(fy)}°)`)
+async function refreshPorts() {
+  try {
+    const data = await fetchJson('/api/v1/gimbal/ports', { timeoutMs: 1200 })
+    if (Array.isArray(data?.ports) && data.ports.length > 0) {
+      ports.value = data.ports
+      selectedPort.value = data.ports[0]
+      logTerm(`[RX] PORTS ${data.ports.join(', ')}`)
+      return
+    }
+  } catch {
+    // SIM fallback
+  }
+  logTerm('[INFO] 后端离线，使用本地模拟串口 COM6 (SIM)')
 }
 
-function aimAt(hs) {
-  targetPoint.value = { x: hs.x, y: hs.y }
-  laserOn.value = true
-  workbenchStore.showToast(`云台追踪：${hs.label}`)
+function toggleConnect() {
+  connected.value = !connected.value
+  logTerm(connected.value ? `[TX] CONNECT ${selectedPort.value}` : '[TX] DISCONNECT')
+  workbenchStore.showToast(connected.value ? `已连接 ${selectedPort.value}` : '已断开连接')
 }
 
-function toggleScan() {
-  scanning.value = !scanning.value
-  workbenchStore.showToast(scanning.value ? '已继续蛇形扫描' : '已暂停扫描')
+function initAndArm() {
+  armed.value = true
+  pwmOn.value = true
+  logTerm('[TX] INIT & ARM → OK')
+  workbenchStore.showToast('INIT & ARM 已就绪')
 }
 
-function toggleLaser() {
-  laserOn.value = !laserOn.value
-  workbenchStore.showToast(laserOn.value ? '激光瞄准已开启' : '激光瞄准已关闭')
+function reArm() {
+  armed.value = true
+  pwmOn.value = true
+  logTerm('[TX] ARM → OK')
+  workbenchStore.showToast('已重新授权 ARM')
 }
 
-function homeScan() {
-  scanProgress.value = 0
+function goHome() {
+  panDeg.value = 0
+  tiltDeg.value = 0
+  irObj.value = sampleField(0.5, 0.5)
+  logTerm('[TX] HOME → PAN=+0.0 TILT=+0.0')
+}
+
+function markLaserRef() {
+  laserRef = { pan: panDeg.value, tilt: tiltDeg.value }
+  logTerm(`[CAL] 记录激光参考点 (${fmtDeg(panDeg.value)}, ${fmtDeg(tiltDeg.value)})`)
+}
+
+function markPeakRef() {
+  peakRef = { pan: panDeg.value, tilt: tiltDeg.value }
+  logTerm(`[CAL] 记录红外峰值点 (${fmtDeg(panDeg.value)}, ${fmtDeg(tiltDeg.value)})`)
+}
+
+function applyIrOffset() {
+  if (laserRef && peakRef) {
+    irOffset.pan = Number((peakRef.pan - laserRef.pan).toFixed(2))
+    irOffset.tilt = Number((peakRef.tilt - laserRef.tilt).toFixed(2))
+  }
+  logTerm(`[TX] IROFFSET ${irOffset.pan} ${irOffset.tilt}`)
+  workbenchStore.showToast('已应用红外-激光视差补偿')
+}
+
+function recordNextPoint() {
+  const idx = nextCpIndex.value >= 0 ? nextCpIndex.value : 4
+  controlPoints[idx].pan = panDeg.value
+  controlPoints[idx].tilt = tiltDeg.value
+  controlPoints[idx].recorded = true
+  logTerm(`[CAL] 记录 ${controlPoints[idx].label}: (${fmtDeg(panDeg.value)}, ${fmtDeg(tiltDeg.value)})`)
+}
+
+function selectAndRecordHint(idx) {
+  const cp = controlPoints[idx]
+  panDeg.value = cp.pan
+  tiltDeg.value = cp.tilt
+}
+
+function applyHomography() {
+  calApplied.value = true
+  logTerm('[TX] SQHOMOG → OK (3×3 projective homography active)')
+  workbenchStore.showToast('单应标定矩阵已下发')
+}
+
+function drawSquare() {
+  logTerm('[TX] SQDRAW 1 → 正在绘制标定正方形 1 圈')
+  workbenchStore.showToast('正在执行正方形轨迹演示')
+}
+
+function fivePointCheck() {
+  logTerm('[TX] CHECK5 → 五点校验完成')
+  workbenchStore.showToast('五点校验完成（SIM）')
+}
+
+function applySpeed() {
+  logTerm(`[TX] SQSPEED ${speedDegS.value}`)
+  workbenchStore.showToast(`梯形参考角速度已设为 ${speedDegS.value} °/s`)
+}
+
+function gotoValidation(vp) {
+  panDeg.value = vp.pan
+  tiltDeg.value = vp.tilt
+  logTerm(`[TX] GOTO ${vp.id} (${fmtDeg(vp.pan)}, ${fmtDeg(vp.tilt)})`)
+}
+
+function calcValidation() {
+  const errs = validationPoints.map((v) => Number(v.errMm) || 0)
+  const rmse = Math.sqrt(errs.reduce((a, b) => a + b * b, 0) / errs.length)
+  const maxE = Math.max(...errs)
+  const pass = rmse <= 35 && maxE <= 50
+  valResult.pass = pass
+  valResult.text = `${pass ? '验收通过 ✓' : '超限 ✗'}：RMSE = ${rmse.toFixed(1)} mm，单点最大 = ${maxE.toFixed(1)} mm`
+}
+
+function saveCalibration() {
+  const id = calVersions.value.length + 1
+  calVersions.value.forEach((v) => { v.active = false })
+  calVersions.value.unshift({ id, name: `cal_v${id}`, rmse: 15.1, time: '刚刚', active: true })
+  workbenchStore.showToast(`已保存并激活 cal_id=#${id}`)
+}
+
+function exportJson() {
+  const blob = new Blob([JSON.stringify({ controlPoints, validationPoints, irOffset }, null, 2)], { type: 'application/json' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = 'thermo_owl_calibration.json'
+  a.click()
+}
+
+function refreshHistory() {
+  logTerm('[RX] CAL LIST refreshed (SQLite)')
+}
+
+function activateVersion(v) {
+  calVersions.value.forEach((x) => { x.active = x.id === v.id })
+  calApplied.value = true
+  workbenchStore.showToast(`已激活版本 #${v.id}`)
+}
+
+function startThermalScan() {
+  if (scanning.value) return
+  scanning.value = true
+  scanCount.value = 0
+  buildGrid(0)
+  drawThermal()
+  logTerm(`[TX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
+  scanTimer = setInterval(() => {
+    scanCount.value += 1
+    const r = Math.floor((scanCount.value - 1) / 7)
+    const c = (scanCount.value - 1) % 7
+    const sc = r % 2 === 0 ? c : 6 - c
+    const u = sc / 6
+    const v = r / 6
+    panDeg.value = -28 + u * 56
+    tiltDeg.value = 16 - v * 32
+    irObj.value = sampleField(u, v)
+    if (irObj.value > irPeak.value) irPeak.value = irObj.value
+    buildGrid(scanCount.value)
+    drawThermal()
+    if (scanCount.value >= 49) {
+      stopThermalScan()
+      logTerm('[RX] SCAN_DONE 49/49 points reconstructed')
+    }
+  }, 110)
+}
+
+function stopThermalScan() {
   scanning.value = false
-  targetPoint.value = null
-  workbenchStore.showToast('云台已归中回零')
+  if (scanTimer) {
+    clearInterval(scanTimer)
+    scanTimer = null
+  }
 }
 
-function resetBar() {
-  barPos.x = 20
-  barPos.y = 16
+function replayHistory() {
+  const shift = selectedHistory.value === 'h1' ? -0.06 : selectedHistory.value === 'h2' ? 0.05 : 0
+  scanCount.value = 49
+  buildGrid(49, shift)
+  drawThermal()
 }
 
-function startBarDrag(ev) {
-  dragState = { startX: ev.clientX, startY: ev.clientY, origX: barPos.x, origY: barPos.y }
-  window.addEventListener('pointermove', onBarDragMove)
-  window.addEventListener('pointerup', stopBarDrag)
+function sendRawCmd() {
+  const c = rawCmd.value.trim()
+  if (!c) return
+  rawCmd.value = ''
+  logTerm(`[TX] ${c}`)
+  logTerm(`[RX] OK (${c})`)
 }
 
-function onBarDragMove(ev) {
-  if (!dragState || !stageRef.value) return
-  const rect = stageRef.value.getBoundingClientRect()
-  barPos.x = Math.max(12, Math.min(rect.width - 280, dragState.origX + (ev.clientX - dragState.startX)))
-  barPos.y = Math.max(12, Math.min(rect.height - 60, dragState.origY + (dragState.startY - ev.clientY)))
+function startJoy(ev) {
+  joyDragging = true
+  updateJoy(ev)
+  window.addEventListener('pointermove', updateJoy)
+  window.addEventListener('pointerup', endJoy)
 }
 
-function stopBarDrag() {
-  dragState = null
-  window.removeEventListener('pointermove', onBarDragMove)
-  window.removeEventListener('pointerup', stopBarDrag)
+function updateJoy(ev) {
+  if (!joyDragging || !joyPadRef.value) return
+  const rect = joyPadRef.value.getBoundingClientRect()
+  const cx = rect.left + rect.width / 2
+  const cy = rect.top + rect.height / 2
+  const maxR = 34
+  const dx = ev.clientX - cx
+  const dy = ev.clientY - cy
+  const d = Math.hypot(dx, dy)
+  const k = d > maxR ? maxR / d : 1
+  joyOffset.x = dx * k
+  joyOffset.y = dy * k
+  panDeg.value = Math.max(-45, Math.min(45, panDeg.value + (joyOffset.x / maxR) * joyScale.value * 1.4))
+  tiltDeg.value = Math.max(-24, Math.min(24, tiltDeg.value - (joyOffset.y / maxR) * joyScale.value * 1.1))
+  irObj.value = sampleField((panDeg.value + 45) / 90, (24 - tiltDeg.value) / 48)
 }
 
-function startSplitDrag() {
-  splitDragging = true
-  window.addEventListener('pointermove', onSplitMove)
-  window.addEventListener('pointerup', stopSplitDrag)
+function endJoy() {
+  joyDragging = false
+  joyOffset.x = 0
+  joyOffset.y = 0
+  window.removeEventListener('pointermove', updateJoy)
+  window.removeEventListener('pointerup', endJoy)
 }
 
-function onSplitMove(ev) {
-  if (!splitDragging || !stageRef.value) return
-  const rect = stageRef.value.getBoundingClientRect()
-  splitRatio.value = Math.max(0.1, Math.min(0.9, (ev.clientX - rect.left) / rect.width))
+function aimArena(ev) {
+  const svg = arenaSvgRef.value
+  if (!svg) return
+  const rect = svg.getBoundingClientRect()
+  const x = ((ev.clientX - rect.left) / rect.width) * 600
+  const y = ((ev.clientY - rect.top) / rect.height) * 360
+  const u = Math.max(0, Math.min(1, (x - 36) / 528))
+  const v = Math.max(0, Math.min(1, (y - 24) / 312))
+  panDeg.value = -45 + u * 90
+  tiltDeg.value = 24 - v * 48
+  irObj.value = sampleField(u, v)
 }
 
-function stopSplitDrag() {
-  splitDragging = false
-  window.removeEventListener('pointermove', onSplitMove)
-  window.removeEventListener('pointerup', stopSplitDrag)
+function startArenaAim(ev) {
+  arenaDragging = true
+  aimArena(ev)
+}
+function moveArenaAim(ev) {
+  if (arenaDragging) aimArena(ev)
+}
+function endArenaAim() {
+  arenaDragging = false
 }
 
-watch([compareMode, palette, opacity, splitRatio], () => {
-  renderOffscreen()
-  draw()
+watch([palette, () => opts.contours, () => opts.pointLabels], () => {
+  drawThermal()
 })
 
 watch(
   () => workbenchStore.emergencyStopSeq,
   () => {
-    scanning.value = false
-    laserOn.value = false
+    stopThermalScan()
+    armed.value = false
+    pwmOn.value = false
+    logTerm('[ESTOP] STOP triggered → PWM=0 ARM=0 (激光保持独立供电)')
   },
 )
 
 onMounted(() => {
-  buildFields()
-  renderOffscreen()
-  rafId = requestAnimationFrame(loop)
+  buildGrid(49)
+  drawThermal()
 })
 
 onBeforeUnmount(() => {
-  stopBarDrag()
-  stopSplitDrag()
-  if (rafId !== null) {
-    cancelAnimationFrame(rafId)
-    rafId = null
-  }
+  stopThermalScan()
+  endJoy()
 })
 </script>
 
 <style scoped>
-.map-page {
+.bench-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-
-.map-kpis {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
 }
 
-.map-kpi {
-  padding: 13px 15px;
+.conn-bar {
+  padding: 10px 14px;
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
-.kpi-label { font-size: 0.72rem; color: var(--muted); font-weight: 500; }
-.kpi-val {
-  font-family: var(--font-pixel);
-  font-size: 1.7rem;
-  font-weight: 400;
-  letter-spacing: 0.02em;
-  line-height: 1.05;
-  color: var(--ink);
-}
-.kpi-val.is-hot { color: var(--ios-orange); }
-.kpi-val.is-cool { color: #0ea5e9; }
-.kpi-sub {
+.conn-left {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ctrl-select {
+  padding: 5px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 0.74rem;
+}
+.ctrl-select--sm {
+  padding: 3px 6px;
+  font-size: 0.68rem;
+}
+
+.mini-btn {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mini-btn--primary { background: var(--ios-blue); border-color: transparent; color: #fff; }
+.mini-btn--accent { background: var(--ios-orange); border-color: transparent; color: #fff; }
+.mini-btn:disabled { opacity: 0.45; cursor: default; }
+
+.status-pills {
+  display: inline-flex;
   gap: 5px;
-  font-size: 0.69rem;
+}
+
+.sp {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-family: var(--font-pixel);
+  font-size: 0.78rem;
   color: var(--muted);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+.sp i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.sp.is-ok { color: var(--success); }
+.sp.is-ok i { background: var(--ios-green); }
+.sp.is-sim { color: var(--warning); }
+.sp.is-sim i { background: var(--ios-orange); }
+
+.readout-strip {
+  display: inline-flex;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
-.state-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--muted);
+.ro {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.05;
 }
-.state-dot.is-live { background: var(--ios-green); }
+.ro span { font-size: 0.62rem; color: var(--muted); }
+.ro strong { font-family: var(--font-pixel); font-size: 1.08rem; color: var(--ink); }
+.ro strong.is-obj { color: var(--ios-orange); }
+.ro strong.is-peak { color: var(--ios-red); }
+.ro strong.is-amb { color: var(--ios-green); }
 
-.map-layout {
+.safety-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: rgba(255, 149, 0, 0.12);
+  border: 1px solid rgba(255, 149, 0, 0.28);
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+}
+.safety-tag {
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-family: var(--font-pixel);
+  font-size: 0.76rem;
+  background: var(--ios-orange);
+  color: #fff;
+  flex-shrink: 0;
+}
+
+.bench-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 14px;
+  grid-template-columns: 296px minmax(0, 1fr) 256px;
+  gap: 12px;
   align-items: stretch;
 }
 
-.map-main {
+.wizard-card,
+.stage-card,
+.quick-card,
+.hist-card {
+  padding: 13px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
-.map-stage {
-  position: relative;
-  height: 446px;
-  padding: 0;
-  overflow: hidden;
-  background: #0d111b;
-  cursor: crosshair;
+.right-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
+.hist-card { flex: 1; }
 
-.map-canvas {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.hud-top {
-  position: absolute;
-  top: 14px;
-  left: 14px;
+.mini-seg {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
+  padding: 2px;
   border-radius: 999px;
-  color: #f5f5f7;
-  z-index: 10;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
 }
-
-.hud-seg {
-  display: inline-flex;
-  gap: 2px;
-}
-
-.hud-seg-btn {
+.seg-full { display: grid; grid-template-columns: 1fr 1fr; }
+.mini-seg-btn {
   border: none;
   background: transparent;
-  color: rgba(245, 245, 247, 0.72);
-  font-size: 0.72rem;
+  color: var(--muted);
+  font-size: 0.7rem;
   font-weight: 600;
   padding: 4px 10px;
   border-radius: 999px;
   cursor: pointer;
 }
-
-.hud-seg-btn.is-active {
-  background: rgba(255, 255, 255, 0.22);
-  color: #ffffff;
+.mini-seg-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
 }
 
-.hud-divider {
-  width: 1px;
-  height: 16px;
-  background: rgba(255, 255, 255, 0.22);
-}
-
-.hud-palettes {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.pal-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 7px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: rgba(245, 245, 247, 0.8);
-  font-size: 0.68rem;
-  cursor: pointer;
-}
-
-.pal-chip.is-active {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.35);
-  color: #ffffff;
-}
-
-.pal-swatch {
-  width: 12px;
-  height: 8px;
-  border-radius: 3px;
-}
-
-.split-handle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  background: rgba(255, 255, 255, 0.85);
-  cursor: ew-resize;
-  z-index: 9;
-}
-
-.split-knob {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: #ffffff;
-  font-size: 0.85rem;
-}
-
-.split-lbl {
-  position: absolute;
-  bottom: 70px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.52);
-  color: #fff;
-  font-size: 0.66rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.split-lbl--a { right: 8px; }
-.split-lbl--b { left: 8px; }
-
-.colorbar {
-  position: absolute;
-  top: 14px;
-  right: 14px;
+.step-pane { display: flex; flex-direction: column; gap: 10px; }
+.sub-box {
+  padding: 9px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
+  gap: 7px;
+}
+.sub-box-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.sub-title { font-size: 0.74rem; font-weight: 600; color: var(--ink); }
+.sub-meta { font-size: 0.65rem; color: var(--muted); }
+.panel-title { margin: 0; font-size: 0.84rem; font-weight: 600; }
+
+.btn-row-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.btn-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.btn-block { width: 100%; }
+
+.xs-btn {
+  padding: 4px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.xs-btn--primary { background: var(--ios-blue); border-color: transparent; color: #fff; }
+.xs-btn--accent { background: var(--ios-orange); border-color: transparent; color: #fff; }
+
+.joy-dock { display: grid; grid-template-columns: 108px 1fr; gap: 10px; align-items: center; }
+.joy-pad {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(0, 122, 255, 0.12), rgba(15, 23, 42, 0.08));
+  border: 1px solid var(--border-strong);
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  cursor: grab;
+}
+.joy-ring { width: 58px; height: 58px; border-radius: 50%; border: 1px dashed var(--border-strong); }
+.joy-dir { position: absolute; font-size: 0.58rem; color: var(--muted); }
+.j-n { top: 4px; }
+.j-s { bottom: 4px; }
+.j-w { left: 6px; }
+.j-e { right: 6px; }
+.joy-knob {
+  position: absolute;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #0a84ff, #007aff);
+  box-shadow: 0 4px 12px rgba(0, 122, 255, 0.4);
+}
+.joy-side { display: flex; flex-direction: column; gap: 4px; }
+.spd-btn {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+  font-size: 0.66rem;
+  cursor: pointer;
+  text-align: left;
+}
+.spd-btn.is-active { background: var(--accent-soft); border-color: rgba(0, 122, 255, 0.4); color: var(--ios-blue); font-weight: 600; }
+
+.cp-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+.cp-chip {
+  padding: 4px 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  text-align: center;
+  cursor: pointer;
+}
+.cp-chip.is-done { border-color: rgba(52, 199, 89, 0.45); background: var(--success-soft); }
+.cp-chip.is-next { border-color: var(--ios-blue); }
+.cp-k { display: block; font-size: 0.6rem; font-weight: 700; }
+.cp-v { display: block; font-size: 0.56rem; color: var(--muted); }
+.fit-note { font-size: 0.66rem; color: var(--muted); line-height: 1.4; }
+.fit-note.is-ok { color: var(--success); font-weight: 600; }
+
+.vp-row { display: grid; grid-template-columns: 1fr auto 52px auto; align-items: center; gap: 6px; font-size: 0.72rem; }
+.vp-inp { padding: 3px 5px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); font-size: 0.7rem; }
+.chk-row { display: flex; gap: 6px; font-size: 0.68rem; color: var(--ink-soft); line-height: 1.4; }
+
+.stage-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.scan-controls { display: inline-flex; gap: 6px; }
+.opt-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 0.68rem; color: var(--ink-soft); }
+.opt-chk { display: inline-flex; align-items: center; gap: 3px; }
+.pal-group { display: inline-flex; gap: 4px; }
+.pal-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 9px 7px;
-  border-radius: 12px;
-  color: #f5f5f7;
-  z-index: 10;
-}
-
-.cb-tick {
-  font-family: var(--font-pixel);
-  font-size: 0.78rem;
-  line-height: 1;
-}
-
-.colorbar-grad {
-  width: 10px;
-  height: 124px;
+  gap: 3px;
+  padding: 2px 6px;
   border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+  font-size: 0.64rem;
+  cursor: pointer;
 }
+.pal-btn.is-active { border-color: var(--ios-blue); color: var(--ios-blue); }
+.pal-btn i { width: 10px; height: 7px; border-radius: 2px; }
+
+.viewports { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.viewports.is-dual { grid-template-columns: 1fr 1fr; }
+.vp-box { display: flex; flex-direction: column; gap: 5px; }
+.vp-meta { display: flex; justify-content: space-between; font-size: 0.65rem; color: var(--muted); }
+.thermal-row { display: flex; gap: 8px; align-items: stretch; }
+.canvas-holder { position: relative; flex: 1; min-width: 0; }
+.thermal-canvas { width: 100%; height: auto; display: block; border-radius: 10px; border: 1px solid var(--border); background: #0b1322; }
+.cb-col { display: flex; flex-direction: column; justify-content: space-between; font-family: var(--font-pixel); font-size: 0.72rem; color: var(--muted); min-width: 34px; text-align: right; }
+.cb-bar { flex: 1; width: 10px; margin: 3px 0 3px auto; border-radius: 999px; }
 
 .probe-tip {
   position: absolute;
   display: flex;
   flex-direction: column;
-  padding: 6px 10px;
-  border-radius: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
   color: #f5f5f7;
+  font-size: 0.65rem;
   pointer-events: none;
-  z-index: 11;
 }
+.probe-tip strong { font-family: var(--font-pixel); font-size: 0.95rem; }
 
-.probe-val {
-  font-family: var(--font-pixel);
-  font-size: 1.05rem;
-  line-height: 1.1;
-}
+.arena-svg { width: 100%; height: auto; display: block; border-radius: 10px; border: 1px solid var(--border); cursor: crosshair; touch-action: none; }
 
-.probe-pos {
-  font-size: 0.64rem;
-  color: rgba(245, 245, 247, 0.75);
-}
+.quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.speed-box { padding-top: 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.speed-head { display: flex; justify-content: space-between; font-size: 0.72rem; }
 
-.pill-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
-  font-size: 0.74rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.pill-action:hover,
-.pill-action.is-on {
-  background: rgba(255, 255, 255, 0.24);
-}
-
-.profile-card {
-  padding: 13px 16px;
+.hist-list { display: flex; flex-direction: column; gap: 6px; }
+.hist-item {
   display: flex;
-  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
   gap: 6px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
 }
+.hist-item.is-active { border-color: rgba(52, 199, 89, 0.45); }
+.hist-meta { display: flex; flex-direction: column; font-size: 0.66rem; color: var(--muted); }
+.hist-meta strong { font-size: 0.72rem; color: var(--ink); }
 
-.profile-head {
+.term-card {
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0d1422;
+  border: 1px solid rgba(148, 179, 255, 0.18);
+  color: #cbd5e1;
+}
+.term-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  padding: 7px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  gap: 10px;
 }
-
-.ph-left {
+.term-toggle {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-
-.profile-svg {
-  width: 100%;
-  height: 76px;
-  display: block;
-}
-
-.map-sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.map-controls,
-.hotspot-card {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-
-.hotspot-card {
-  flex: 1;
-}
-
-.panel-title {
-  margin: 0;
-  font-size: 0.86rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-
-.sub-meta {
-  font-size: 0.69rem;
-  color: var(--muted);
-}
-
-.layer-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 0.78rem;
-  font-weight: 500;
-}
-
-.opacity-block {
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.slider-label {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.75rem;
-}
-
-.hs-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.hs-row {
-  display: grid;
-  grid-template-columns: 28px 1fr auto;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 10px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--surface-muted);
-  color: var(--ink);
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 150ms ease, background-color 150ms ease;
-}
-
-.hs-row:hover,
-.hs-row.is-selected {
-  border-color: rgba(255, 149, 0, 0.5);
-  background: rgba(255, 149, 0, 0.08);
-}
-
-.hs-rank {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  font-family: var(--font-pixel);
-  font-size: 0.9rem;
-  color: #ffffff;
-}
-.hs-rank.r-1 { background: #ff3b30; }
-.hs-rank.r-2 { background: #ff9500; }
-.hs-rank.r-3 { background: #007aff; }
-
-.hs-meta {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.25;
-}
-
-.hs-name { font-size: 0.74rem; font-weight: 600; }
-.hs-pos { font-size: 0.65rem; color: var(--muted); }
-.hs-temp { font-family: var(--font-pixel); font-size: 1.15rem; color: var(--ios-orange); }
-
-.gimbal-actions {
-  margin-top: auto;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.ga-btn {
-  padding: 8px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-muted);
-  color: var(--ink);
-  font-size: 0.74rem;
+  border: none;
+  background: transparent;
+  color: #93c5fd;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
   font-weight: 600;
   cursor: pointer;
 }
-
-.ga-btn--primary {
-  border-color: transparent;
-  background: var(--ios-blue);
-  color: #ffffff;
+.term-count { color: #64748b; font-size: 0.66rem; }
+.term-form { display: inline-flex; gap: 6px; }
+.raw-inp {
+  width: 240px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 179, 255, 0.25);
+  background: rgba(0, 0, 0, 0.35);
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+}
+.term-body {
+  max-height: 96px;
+  overflow-y: auto;
+  padding: 6px 12px 9px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  line-height: 1.5;
 }
 
-@media (max-width: 1120px) {
-  .map-kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .map-layout {
-    grid-template-columns: 1fr;
-  }
-  .map-stage {
-    height: 360px;
-  }
+@media (max-width: 1180px) {
+  .bench-grid { grid-template-columns: 1fr; }
+  .viewports.is-dual { grid-template-columns: 1fr; }
 }
 </style>
