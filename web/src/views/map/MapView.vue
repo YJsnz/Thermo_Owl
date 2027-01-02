@@ -91,12 +91,17 @@
               <button
                 type="button"
                 class="mini-btn mini-btn--primary"
-                :disabled="scanning"
+                :disabled="scanning || scanTransitioning || workbenchStore.realScanPhase !== 'IDLE'"
                 @click="startThermalScan"
               >
                 ▶ 7×7 红外扫描
               </button>
-              <button type="button" class="mini-btn" :disabled="!scanning" @click="stopThermalScan">
+              <button
+                type="button"
+                class="mini-btn"
+                :disabled="!scanning && workbenchStore.realScanPhase === 'IDLE'"
+                @click="stopThermalScan(true)"
+              >
                 ■ 停止
               </button>
             </div>
@@ -597,6 +602,7 @@ let statusPollTimer = null
 let gimbalWs = null
 let gimbalHbTimer = null
 let gimbalWsReconnectTimer = null
+let latestGimbalStatus = null
 let logsHydrated = false
 let mapUnmounted = false
 let arenaDragging = false
@@ -884,6 +890,7 @@ function normalizePortList(rawPorts) {
 
 function applyRealGimbalStatus(st) {
   if (!st || typeof st !== 'object') return
+  latestGimbalStatus = st
   realConnected.value = Boolean(st.connected)
   if (typeof st.port === 'string' && st.port) selectedPort.value = st.port
   if (typeof st.calibrated === 'boolean' || typeof st.cal_applied === 'boolean') {
@@ -1382,11 +1389,11 @@ function activateVersion(v) {
 
 async function startThermalScan() {
   if (scanning.value || scanTransitioning.value) return
+  if (workbenchStore.realScanPhase !== 'IDLE') {
+    workbenchStore.showToast(`当前扫描状态为 ${workbenchStore.realScanPhase}，请等待后端确认后再启动`)
+    return
+  }
   if (isRealHardware.value) {
-    if (workbenchStore.realScanPhase !== 'IDLE') {
-      workbenchStore.showToast(`当前扫描状态为 ${workbenchStore.realScanPhase}，请等待后端确认后再启动`)
-      return
-    }
     const pollGen = ++scanPollGen
     let pollInFlight = false
     scanning.value = true
@@ -1424,7 +1431,7 @@ async function startThermalScan() {
       try {
         const st = await fetchThermalState({ timeoutMs: 2000 })
         if (pollGen !== scanPollGen || mapUnmounted) return
-        const parsed = scanLifecycle.syncPhaseFromBackend(st)
+        const parsed = scanLifecycle.syncPhaseFromBackend(st, latestGimbalStatus)
         applyRealThermalField(st)
         if (parsed.phase !== 'running') {
           stopThermalScan(false)
@@ -1478,14 +1485,15 @@ async function startThermalScan() {
     buildGrid(scanCount.value)
     drawThermal()
     if (scanCount.value >= 49) {
-      stopThermalScan(false)
+      stopThermalScan(false, { fromSim: true })
       workbenchStore.setMascotState('success', '热场扫描完成（SIM）', 3500)
       logTerm('[SIM] SCAN_DONE 49/49 points reconstructed')
     }
   }, 110)
 }
 
-async function stopThermalScan(revertMascot = true) {
+async function stopThermalScan(revertMascot = true, opts = {}) {
+  const fromSim = Boolean(opts?.fromSim)
   scanPollGen += 1
   scanning.value = false
   if (scanTimer) {
@@ -1496,15 +1504,17 @@ async function stopThermalScan(revertMascot = true) {
     clearInterval(scanPollTimer)
     scanPollTimer = null
   }
-  if (realConnected.value && revertMascot) {
-    const res = await scanLifecycle.stop()
-    if (!res.ok) {
-      workbenchStore.setMascotState('alert', 'STOP 未确认（状态未知）', 5000)
-      logTerm(`[ERR] STOP 失败: ${res.error?.message || '设备未确认停止，请核验物理急停开关'}`)
-      workbenchStore.showToast(`STOP 未获设备确认：${res.error?.message || '请核验物理开关'}`)
+  if (!fromSim) {
+    if (revertMascot && (realConnected.value || workbenchStore.realScanPhase !== 'IDLE')) {
+      const res = await scanLifecycle.stop()
+      if (!res.ok && res.reason !== 'cancelled') {
+        workbenchStore.setMascotState('alert', 'STOP 未确认（状态未知）', 5000)
+        logTerm(`[ERR] STOP 失败: ${res.error?.message || '设备未确认停止，请核验物理急停开关'}`)
+        workbenchStore.showToast(`STOP 未获设备确认：${res.error?.message || '请核验物理开关'}`)
+      }
+    } else if (!revertMascot && workbenchStore.realScanPhase === 'RUNNING') {
+      workbenchStore.realScanPhase = 'IDLE'
     }
-  } else if (!revertMascot) {
-    workbenchStore.realScanPhase = 'IDLE'
   }
   if (revertMascot && workbenchStore.mascotState === 'scanning') {
     workbenchStore.setMascotState('idle')
@@ -1688,14 +1698,16 @@ onMounted(() => {
   drawThermal()
   if (workbenchStore.backendOnline) {
     refreshPorts()
-    syncGimbalStatus()
     connectGimbalWs()
     refreshHistory()
     refreshThermalHistory()
-    fetchThermalState({ timeoutMs: 2000 })
-      .then((st) => {
+    Promise.all([
+      syncGimbalStatus(),
+      fetchThermalState({ timeoutMs: 2000 }),
+    ])
+      .then(([, st]) => {
         if (mapUnmounted) return
-        const parsed = scanLifecycle.syncPhaseFromBackend(st)
+        const parsed = scanLifecycle.syncPhaseFromBackend(st, latestGimbalStatus)
         scanning.value = parsed.phase === 'running'
         applyRealThermalField(st)
       })

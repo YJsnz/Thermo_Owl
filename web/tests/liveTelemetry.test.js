@@ -326,4 +326,31 @@ describe('createScanLifecycleController', () => {
     ctrl.syncPhaseFromBackend({ status: 'cancelled', running: false }, { device_stop_confirmed: true, sync_uncertain: false })
     expect(phase).toBe('IDLE')
   })
+
+  it('keeps UNKNOWN locked when offline and blocks start before mode branch', async () => {
+    let phase = 'UNKNOWN'
+    const startApi = vi.fn()
+    const stopApi = vi.fn(() => Promise.resolve({ stop_requested: true, device_confirmed: false, delivery: 'not_connected' }))
+    const ctrl = createScanLifecycleController({
+      getPhase: () => phase,
+      setPhase: (p) => { phase = p },
+      startApi,
+      stopApi,
+    })
+
+    // Offline retry: start must remain locked and unconfirmed stop keeps UNKNOWN
+    const startRes = await ctrl.start({ rows: 7 })
+    expect(startRes).toEqual({ ok: false, reason: 'busy', phase: 'UNKNOWN' })
+    expect(startApi).not.toHaveBeenCalled()
+
+    const stopRes = await ctrl.stop()
+    expect(stopRes.ok).toBe(false)
+    expect(phase).toBe('UNKNOWN')
+
+    // Only explicit terminal scan + device_stop_confirmed clears UNKNOWN
+    ctrl.syncPhaseFromBackend({ status: 'idle', running: false }, { device_stop_confirmed: false })
+    expect(phase).toBe('UNKNOWN')
+    ctrl.syncPhaseFromBackend({ status: 'idle', running: false }, { device_stop_confirmed: true, sync_uncertain: false })
+    expect(phase).toBe('IDLE')
+  })
 })
