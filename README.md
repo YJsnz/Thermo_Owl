@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/photo/%E6%B5%B7%E6%8A%A5.png" width="900" alt="Thermo_Owl 项目展示海报">
+</p>
+
 <img src="docs/assets/branding/project-logo.png" width="480" alt="Thermo_Owl 项目总标识">
 
 # Thermo_Owl
