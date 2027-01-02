@@ -129,4 +129,17 @@ describe('kalmanCusum', () => {
     expect(res.points[2].velocity).toBeCloseTo(res.points[1].velocity, 10)
     expect(res.points[1].std).toBeGreaterThan(0)
   })
+
+  it('produces finite RTS smoothed estimates over uneven dt (0, 10, 12s)', () => {
+    const res = runKalmanCusum([
+      { t: 0, temp: 24, missing: false },
+      { t: 10, temp: 26, missing: false },
+      { t: 12, temp: 26.2, missing: false },
+    ], { R: 0.45, Q: 0.015 })
+    expect(Number.isFinite(res.points[0].smoothed)).toBe(true)
+    expect(Number.isFinite(res.points[1].smoothed)).toBe(true)
+    expect(Number.isFinite(res.points[2].smoothed)).toBe(true)
+    expect(res.points[0].smoothed).toBeGreaterThanOrEqual(24)
+    expect(res.points[0].smoothed).toBeLessThanOrEqual(26)
+  })
 })

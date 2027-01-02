@@ -581,6 +581,7 @@ const isRealHardware = computed(() => workbenchStore.backendOnline && realConnec
 const solvedHomography = ref(null)
 const activeCalId = ref(null)
 const isLiveThermalFrame = ref(false)
+const scanTransitioning = ref(false)
 let scanTimer = null
 let scanPollTimer = null
 let scanPollGen = 0
@@ -1372,10 +1373,11 @@ function activateVersion(v) {
 }
 
 async function startThermalScan() {
-  if (scanning.value) return
+  if (scanning.value || scanTransitioning.value) return
   if (isRealHardware.value) {
     const pollGen = ++scanPollGen
     let pollInFlight = false
+    scanTransitioning.value = true
     try {
       scanning.value = true
       workbenchStore.setMascotState('scanning', '7×7 实测扫描中…')
@@ -1442,6 +1444,8 @@ async function startThermalScan() {
       logTerm(`[ERR] SCAN_START 失败: ${err?.message || 'Unknown error'}`)
       workbenchStore.showToast(`启动实测扫描失败：${err?.message || '请先下发单应标定并确认限位'}`)
       return
+    } finally {
+      scanTransitioning.value = false
     }
   }
   scanning.value = true

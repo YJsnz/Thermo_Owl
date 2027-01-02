@@ -136,6 +136,22 @@ describe('buildLiveEnvSeries contract semantics', () => {
     expect(res.latestTemp).toBe(25)
     expect(res.series).toHaveLength(1)
   })
+
+  it('stays locked to new-boot even after old-boot is evicted from the 240-event ring buffer', () => {
+    workbenchStore.liveEnvEvents.splice(0)
+    workbenchStore.lastEventId = 0
+    workbenchStore.bootFirstSeen.clear()
+    workbenchStore.ingestTelemetryEvent({ event_id: 1, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'old-boot', t_mono_ms: 1000, kind: 'air_temperature', value: 2100, unit: 'centi_celsius', flags: 0 } })
+    for (let id = 2; id <= 241; id += 1) {
+      workbenchStore.ingestTelemetryEvent({ event_id: id, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'new-boot', t_mono_ms: id * 1000, kind: 'air_temperature', value: 2500, unit: 'centi_celsius', flags: 0 } })
+    }
+    // Late old-boot packet arrives after id=1 was evicted from the 240-slot ring
+    workbenchStore.ingestTelemetryEvent({ event_id: 242, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'old-boot', t_mono_ms: 2000, kind: 'air_temperature', value: 2150, unit: 'centi_celsius', flags: 0 } })
+
+    const res = buildLiveEnvSeries(workbenchStore.liveEnvEvents, 120, workbenchStore.bootFirstSeen)
+    expect(res.bootId).toBe('new-boot')
+    expect(res.latestTemp).toBe(25)
+  })
 })
 
 describe('parseThermalScanState', () => {

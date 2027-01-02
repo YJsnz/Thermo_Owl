@@ -80,14 +80,31 @@
             <div v-if="activeTab === 'deepseek'" class="st-pane">
               <div class="st-group">
                 <div class="security-note">
-                  <strong>安全策略：浏览器不保存 API Key</strong>
+                  <strong>安全模式：密钥仅发送到本机 FastAPI 进程内存</strong>
                   <p>
-                    为防止密钥泄露或向任意 URL 发送凭据，<code>DEEPSEEK_API_KEY</code> 仅在 FastAPI 服务端环境变量（<code>.env</code>）中配置，前端不会将密钥写入 <code>localStorage</code> 或直连外部任意地址。
+                    浏览器不会将 API Key 写入 <code>localStorage</code>，保存后输入框立即清空；代理地址固定为 <code>https://api.deepseek.com</code>。
                   </p>
                 </div>
 
+                <div v-if="assistantCfg" class="test-banner" :class="assistantCfg.configured ? 'is-ok' : 'is-err'">
+                  {{ assistantCfg.configured ? `后端已配置密钥 ${assistantCfg.masked_key}（来源：${assistantCfg.source}）` : '后端暂未配置 DeepSeek API Key（当前使用本地规则回退）' }}
+                </div>
+
                 <label class="st-field">
-                  <span>偏好模型（后端代理接入后生效）</span>
+                  <span>填写 DeepSeek API Key（仅提交到本机后端）</span>
+                  <div class="key-row">
+                    <input
+                      v-model="deepseekKeyInput"
+                      type="password"
+                      class="st-input"
+                      placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx"
+                      autocomplete="off"
+                    />
+                  </div>
+                </label>
+
+                <label class="st-field">
+                  <span>模型选择</span>
                   <select v-model="workbenchStore.settings.deepseekModel" class="st-input">
                     <option value="deepseek-chat">deepseek-chat（通用对话 / 快速响应）</option>
                     <option value="deepseek-reasoner">deepseek-reasoner（深度推理 / 联合会诊）</option>
@@ -96,11 +113,14 @@
               </div>
 
               <div class="st-btn-row">
-                <button type="button" class="hig-btn hig-btn--primary" :disabled="testingApi" @click="testDeepSeek">
-                  {{ testingApi ? '检测中…' : '检测后端与模型代理状态' }}
+                <button type="button" class="hig-btn hig-btn--primary" :disabled="savingKey" @click="saveDeepSeekKey">
+                  {{ savingKey ? '保存中…' : '保存到本机后端' }}
                 </button>
-                <button type="button" class="hig-btn" @click="workbenchStore.saveSettings()">
-                  保存模型偏好
+                <button type="button" class="hig-btn" :disabled="testingApi" @click="testDeepSeek">
+                  {{ testingApi ? '测试中…' : '测试 DeepSeek 连通' }}
+                </button>
+                <button v-if="assistantCfg?.configured" type="button" class="hig-btn hig-btn--danger" @click="clearDeepSeekKey">
+                  清除密钥
                 </button>
               </div>
 
@@ -108,7 +128,7 @@
                 {{ apiTestResult.text }}
               </div>
               <p class="st-hint">
-                说明：仅向同源 <code>/api/v1/health</code> 发起健康检测；模型调用将统一由后端代理转发。
+                说明：如需重启后自动生效，也可在未提交的 <code>server/.env.local</code> 中设置 <code>DEEPSEEK_API_KEY</code>。
               </p>
             </div>
 
@@ -237,11 +257,16 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
-import { fetchHealth } from '../api/telemetryClient.js'
+import { computed, ref, watch } from 'vue'
+import {
+  fetchAssistantConfig,
+  fetchHealth,
+  saveAssistantConfig,
+  testAssistantConfig,
+} from '../api/telemetryClient.js'
 import { workbenchStore } from '../stores/workbenchStore.js'
 
-defineProps({
+const props = defineProps({
   notifOpen: { type: Boolean, default: false },
   settingsOpen: { type: Boolean, default: false },
 })
@@ -262,9 +287,31 @@ const settingsTabs = [
   { id: 'theme', label: '外观与重置' },
 ]
 const activeTab = ref('deepseek')
+const deepseekKeyInput = ref('')
+const savingKey = ref(false)
 const testingApi = ref(false)
+const assistantCfg = ref(null)
 const apiTestResult = ref(null)
 const backendTestText = ref('')
+
+async function loadAssistantStatus() {
+  try {
+    assistantCfg.value = await fetchAssistantConfig({ timeoutMs: 2500 })
+  } catch {
+    assistantCfg.value = null
+  }
+}
+
+watch(
+  () => props.settingsOpen,
+  (open) => {
+    if (open) {
+      loadAssistantStatus()
+    } else {
+      deepseekKeyInput.value = ''
+    }
+  },
+)
 
 const currentTabLabel = computed(
   () => settingsTabs.find((t) => t.id === activeTab.value)?.label || '系统设置',
@@ -279,24 +326,42 @@ const filteredNotifications = computed(() => {
   return workbenchStore.notifications.filter((n) => n.level === notifFilter.value)
 })
 
+async function saveDeepSeekKey() {
+  const key = deepseekKeyInput.value.trim()
+  savingKey.value = true
+  apiTestResult.value = null
+  try {
+    const payload = { model: workbenchStore.settings.deepseekModel }
+    if (key) payload.api_key = key
+    assistantCfg.value = await saveAssistantConfig(payload)
+    deepseekKeyInput.value = ''
+    workbenchStore.saveSettings()
+    apiTestResult.value = { ok: true, text: '已安全保存到本机 FastAPI 进程内存（浏览器未落盘）✓' }
+  } catch (err) {
+    deepseekKeyInput.value = ''
+    apiTestResult.value = { ok: false, text: `保存失败：${err?.message || '请确认后端已启动并刷新页面获取会话令牌'}` }
+  } finally {
+    savingKey.value = false
+  }
+}
+
+async function clearDeepSeekKey() {
+  try {
+    assistantCfg.value = await saveAssistantConfig({ clear: true })
+    apiTestResult.value = { ok: true, text: '已清除本机后端内存中的 DeepSeek API Key。' }
+  } catch (err) {
+    apiTestResult.value = { ok: false, text: `清除失败：${err?.message || 'Unknown error'}` }
+  }
+}
+
 async function testDeepSeek() {
   testingApi.value = true
   apiTestResult.value = null
-  const t0 = performance.now()
   try {
-    const h = await fetchHealth({ timeoutMs: 3000 })
-    const ms = Math.round(performance.now() - t0)
-    const ok = Boolean(h?.ok)
-    const mqtt = Boolean(ok && h?.mqtt_connected)
-    workbenchStore.backendOnline = ok
-    workbenchStore.mqttConnected = mqtt
-    apiTestResult.value = ok
-      ? { ok: true, text: `FastAPI 同源代理在线 ✓（${ms} ms，MQTT=${mqtt ? '已连接' : '未连接'}；DeepSeek 密钥由服务端 .env 管理）` }
-      : { ok: false, text: '后端健康检查未返回 ok=true，请检查服务状态。' }
+    const res = await testAssistantConfig()
+    apiTestResult.value = { ok: Boolean(res?.ok), text: res?.detail || (res?.ok ? '连通成功 ✓' : '连通失败') }
   } catch (err) {
-    workbenchStore.backendOnline = false
-    workbenchStore.mqttConnected = false
-    apiTestResult.value = { ok: false, text: `FastAPI 离线（未发起任何外部模型请求）：${err?.message || 'Unknown error'}` }
+    apiTestResult.value = { ok: false, text: `测试失败：${err?.message || 'Unknown error'}` }
   } finally {
     testingApi.value = false
   }

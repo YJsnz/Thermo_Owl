@@ -295,7 +295,7 @@ watch(
   () => workbenchStore.liveEnvSeq,
   () => {
     nowTickMs.value = Date.now()
-    const parsed = buildLiveEnvSeries(workbenchStore.liveEnvEvents, 120)
+    const parsed = buildLiveEnvSeries(workbenchStore.liveEnvEvents, 120, workbenchStore.bootFirstSeen)
     liveStreamMeta.device = parsed.device
     liveStreamMeta.bootId = parsed.bootId
     liveLatest.temp = parsed.latestTemp
@@ -656,57 +656,18 @@ async function checkProactiveAlert() {
 
   lastBaseline = captureBaseline()
   const summaryReason = reasons.join('，')
-  const prompt = `检测到剧烈环境变化：${summaryReason}。请给出简洁实用的生活提醒。`
-
-  aiLoading.value = true
-  try {
-    const data = await requestEnvironmentAdvice({
-      source: 'SIM',
-      capturedAt: new Date().toISOString(),
-      prompt,
-      temp: s.latestTemp,
-      humidity: s.latestHumidity,
-      lux: s.latestLux,
-      velocity: s.latestVelocity,
-      forecastTemp: s.forecastEndMean,
-      cusumAlerts: s.alertCount,
-      missingSeconds: s.missingCount,
-    })
-    if (isUnmounted) return
-    const replyText =
-      typeof data?.reply === 'string' && data.reply.trim()
-        ? data.reply.trim()
-        : `检测到剧烈变化：${summaryReason}。${buildLocalReply(summaryReason)}`
-    if (typeof data?.reply === 'string' && data.reply.trim()) {
-      aiOnline.value = true
-    } else {
-      aiOnline.value = false
-    }
-    chatMessages.value.push({
-      id: nextMsgId++,
-      role: 'assistant',
-      proactive: true,
-      time: nowTimeLabel(),
-      text: replyText,
-    })
-    workbenchStore.showToast(`[SIM] 环境主动提醒：${summaryReason}`)
-  } catch {
-    if (isUnmounted) return
-    aiOnline.value = false
-    chatMessages.value.push({
-      id: nextMsgId++,
-      role: 'assistant',
-      proactive: true,
-      time: nowTimeLabel(),
-      text: `检测到剧烈变化：${summaryReason}。${buildLocalReply(summaryReason)}`,
-    })
-    workbenchStore.showToast(`[SIM] 环境主动提醒：${summaryReason}`)
-  } finally {
-    if (!isUnmounted) {
-      aiLoading.value = false
-      await scrollChatToBottom()
-    }
-  }
+  // Proactive 10s monitor stays local-only by default so saving a DeepSeek key
+  // never triggers unbounded background paid API calls without explicit user action.
+  const replyText = `检测到剧烈变化：${summaryReason}。${buildLocalReply(summaryReason)}（本地规则提醒，未自动调用付费 API）`
+  chatMessages.value.push({
+    id: nextMsgId++,
+    role: 'assistant',
+    proactive: true,
+    time: nowTimeLabel(),
+    text: replyText,
+  })
+  workbenchStore.showToast(`[SIM] 环境主动提醒：${summaryReason}`)
+  await scrollChatToBottom()
 }
 
 function pushNextSample() {

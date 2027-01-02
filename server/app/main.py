@@ -17,6 +17,8 @@ from .calibration.router import (
 )
 from .api.routes import commands, env, events, experiments, health, points, replay
 from .api.websocket import router as websocket_router
+from .assistant.router import router as assistant_router
+from .assistant.service import AssistantService
 from .config import Settings
 from .lifecycle import build_lifespan
 
@@ -56,6 +58,7 @@ def create_app(settings: Settings | None = None, mqtt_factory=None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.control_token = get_control_token()
+    app.state.assistant_service = AssistantService()
 
     @app.middleware("http")
     async def loopback_origin_guard(request: Request, call_next):
@@ -74,6 +77,7 @@ def create_app(settings: Settings | None = None, mqtt_factory=None) -> FastAPI:
     for route in (health.router, env.router, points.router, events.router, replay.router, experiments.router, commands.router):
         app.include_router(route, prefix="/api/v1")
     app.include_router(websocket_router, prefix="/api/v1")
+    app.include_router(assistant_router, prefix="/api/v1/assistant")
 
     @app.get("/api/v1/session")
     def bootstrap_session() -> JSONResponse:

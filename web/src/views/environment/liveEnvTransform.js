@@ -13,7 +13,7 @@
  *   Kalman never treats stale cache values as fresh observations.
  * - Legal 0 °C (value === 0 && flags === 0) is preserved as numeric 0.
  */
-export function buildLiveEnvSeries(events, maxPoints = 120) {
+export function buildLiveEnvSeries(events, maxPoints = 120, bootFirstSeen = null) {
   if (!Array.isArray(events) || events.length === 0) {
     return {
       series: [],
@@ -30,20 +30,26 @@ export function buildLiveEnvSeries(events, maxPoints = 120) {
 
   // Anchor on the (device, boot_id) with the highest FIRST-seen event_id so a
   // late packet from an older boot (e.g. old@1, new@2, old@3) never hijacks it.
-  const firstSeen = new Map()
-  for (let i = 0; i < events.length; i += 1) {
-    const ev = events[i]
-    const p = ev?.payload || ev || {}
-    const d = p.device ?? ev?.device ?? ''
-    const b = p.boot_id ?? ev?.boot_id ?? ''
-    const key = `${d}\u0000${b}`
-    if (!firstSeen.has(key)) {
-      const id = Number(ev?.event_id ?? ev?.id ?? i)
-      firstSeen.set(key, {
-        device: p.device ?? ev?.device ?? null,
-        bootId: p.boot_id ?? ev?.boot_id ?? null,
-        firstOrder: Number.isFinite(id) ? id : i,
-      })
+  // When persistent bootFirstSeen is supplied from the store, ring eviction
+  // cannot erase the fact that an older boot was already seen earlier.
+  const firstSeen = bootFirstSeen instanceof Map && bootFirstSeen.size > 0
+    ? bootFirstSeen
+    : new Map()
+  if (firstSeen.size === 0) {
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i]
+      const p = ev?.payload || ev || {}
+      const d = p.device ?? ev?.device ?? ''
+      const b = p.boot_id ?? ev?.boot_id ?? ''
+      const key = `${d}\u0000${b}`
+      if (!firstSeen.has(key)) {
+        const id = Number(ev?.event_id ?? ev?.id ?? i)
+        firstSeen.set(key, {
+          device: p.device ?? ev?.device ?? null,
+          bootId: p.boot_id ?? ev?.boot_id ?? null,
+          firstOrder: Number.isFinite(id) ? id : i,
+        })
+      }
     }
   }
   let chosen = { device: null, bootId: null, firstOrder: -Infinity }

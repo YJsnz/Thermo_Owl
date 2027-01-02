@@ -80,6 +80,7 @@ export const workbenchStore = reactive({
   livePointSeq: 0,
   liveEventCount: 0,
   lastEventId: 0,
+  bootFirstSeen: new Map(),
   lastLiveEventAt: '',
   lastEnvEventMs: 0,
   lastOsEventMs: 0,
@@ -235,6 +236,18 @@ export const workbenchStore = reactive({
     const type = ev.message_type || ev.type || ''
     const nowMs = Date.now()
     if (type === 'env') {
+      const p = ev.payload || ev
+      const d = p.device ?? ev.device ?? ''
+      const b = p.boot_id ?? ev.boot_id ?? ''
+      const key = `${d}\u0000${b}`
+      if (!this.bootFirstSeen.has(key)) {
+        const order = Number.isFinite(evId) && evId > 0 ? evId : this.liveEnvSeq + 1
+        this.bootFirstSeen.set(key, {
+          device: p.device ?? ev.device ?? null,
+          bootId: p.boot_id ?? ev.boot_id ?? null,
+          firstOrder: order,
+        })
+      }
       this.liveEnvEvents.push(ev)
       if (this.liveEnvEvents.length > 240) this.liveEnvEvents.shift()
       this.liveEnvSeq += 1

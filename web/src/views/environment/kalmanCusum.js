@@ -135,7 +135,7 @@ export function runKalmanCusum(
         p11 = pp11
         kfStates.push({ xT, xV, p00, p01, p10, p11, predT, predV, pp00, pp01, pp10, pp11, dt })
       } else {
-        kfStates.push(initialized ? { xT, xV, p00, p01, p10, p11, predT: xT, predV: xV, pp00: p00, pp01: p01, pp10: p10, pp11: p11, dt } : null)
+        kfStates.push(initialized ? { xT, xV, p00, p01, p10, p11, predT: xT, predV: xV, pp00: p00, pp01: p01, pp10: p10, pp11: p11, dt: isDuplicateT ? 0 : dt } : null)
       }
 
       points.push({
@@ -248,7 +248,7 @@ export function runKalmanCusum(
     p10 = pp10 - k1 * pp00
     p11 = Math.max(1e-6, pp11 - k1 * pp01)
 
-    kfStates.push({ xT, xV, p00, p01, p10, p11, predT, predV, pp00, pp01, pp10, pp11 })
+    kfStates.push({ xT, xV, p00, p01, p10, p11, predT, predV, pp00, pp01, pp10, pp11, dt })
 
     if (i >= 20 && i % 25 === 0 && i + 15 < rawBuffer.length) {
       const hPts = []
