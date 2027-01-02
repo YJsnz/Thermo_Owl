@@ -180,11 +180,16 @@ function buildOption() {
       },
       splitLine: {
         lineStyle: {
-          color: '#ece4d7',
+          color: 'rgba(15, 23, 42, 0.08)',
           type: 'dashed',
         },
       },
     },
+    animation: !reduceMotion,
+    animationDuration: 720,
+    animationEasing: 'cubicOut',
+    animationDurationUpdate: 420,
+    animationEasingUpdate: 'cubicInOut',
     series: [
       {
         name: meta.label,
@@ -192,10 +197,10 @@ function buildOption() {
         data: lineData,
         connectNulls: false,
         showSymbol: false,
-        smooth: 0.25,
+        smooth: 0.24,
         lineStyle: {
           color: meta.color,
-          width: 2.5,
+          width: 2.6,
         },
         itemStyle: {
           color: meta.color,
