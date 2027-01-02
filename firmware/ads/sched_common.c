@@ -2,7 +2,8 @@
 #include "sched_internal.h"
 
 static const ads_params_t g_defaults = {
-    1u, 200u, 70u, 150u, 50u, 800u, 20u, 8u, 3u, 110u, 0u, 0u
+    1u, 200u, 70u, 150u, 50u, 800u, 20u, 8u, 3u, 110u, 0u, 0u,
+    0u, 0u, 0u, 0u
 };
 
 static int validate_cfg(const ads_params_t *cfg, const ads_task_param_t *tasks,
@@ -24,6 +25,12 @@ static int validate_cfg(const ads_params_t *cfg, const ads_task_param_t *tasks,
     }
     if (cfg->budget_min_ms > 0u && cfg->budget_min_ms > min_budget) return 0;
     if (cfg->period_max_ms > 0u && cfg->period_max_ms < max_period) return 0;
+    if ((cfg->flags & ~ADS_FLAG_ENHANCED_ALL) != 0u) return 0;
+    if (cfg->ewma_alpha_pct > 100u) return 0;
+    if (cfg->vd_scale_pct != 0u &&
+        (cfg->vd_scale_pct < 50u || cfg->vd_scale_pct > 99u))
+        return 0;
+    if (cfg->severe_miss_th_pm > 1000u) return 0;
     return 1;
 }
 
@@ -76,11 +83,16 @@ int sched_common_init(scheduler_t *s, const ads_task_param_t *tasks, int n,
     impl->window_overrun_jobs = 0u;
     impl->window_dropped_jobs = 0u;
     impl->window_suppressed_jobs = 0u;
+    impl->window_exec_ms = 0u;
+    impl->window_high_miss_jobs = 0u;
+    impl->ewma_util_pm = 0u;
     impl->ready_q_len_acc = 0u;
     impl->ready_q_samples = 0u;
     impl->context_switches = 0u;
     impl->ads_recover_count = 0u;
     impl->ads_in_recovery = 0u;
+    impl->ads_hi_mode = 0u;
+    impl->ewma_initialized = 0u;
     impl->initialized = 1u;
     return OWL_OK;
 }
@@ -96,6 +108,11 @@ void sched_common_deinit(scheduler_t *s)
     impl->strategy_cmp = NULL;
     impl->ads_recover_count = 0u;
     impl->ads_in_recovery = 0u;
+    impl->ads_hi_mode = 0u;
+    impl->ewma_initialized = 0u;
+    impl->window_exec_ms = 0u;
+    impl->window_high_miss_jobs = 0u;
+    impl->ewma_util_pm = 0u;
     sched_heap_clear(impl);
 }
 
@@ -110,6 +127,8 @@ void sched_common_feedback(scheduler_t *s, const load_stats_t *stats)
     impl->window_overrun_jobs = 0u;
     impl->window_dropped_jobs = 0u;
     impl->window_suppressed_jobs = 0u;
+    impl->window_exec_ms = 0u;
+    impl->window_high_miss_jobs = 0u;
     impl->ready_q_len_acc = 0u;
     impl->ready_q_samples = 0u;
 }
@@ -198,6 +217,17 @@ void sched_common_on_release(scheduler_t *s, uint16_t task_id, uint32_t release_
     fresh.release_ms = release_ms;
     fresh.deadline_ms = sat_u32((uint64_t)release_ms +
                                 (uint64_t)impl->effective[index].deadline_ms);
+    if (impl->policy == SCHED_ADS &&
+        (impl->cfg.flags & ADS_FLAG_EDF_VD) != 0u &&
+        fresh.criticality == CRIT_HIGH &&
+        impl->ads_hi_mode == 0u) {
+        uint32_t scale = impl->cfg.vd_scale_pct != 0u ? impl->cfg.vd_scale_pct : 75u;
+        uint64_t vrel = ((uint64_t)impl->effective[index].deadline_ms * scale) / 100u;
+        if (vrel < 1u) vrel = 1u;
+        fresh.vdeadline_ms = sat_u32((uint64_t)release_ms + vrel);
+    } else {
+        fresh.vdeadline_ms = fresh.deadline_ms;
+    }
     fresh.budget_ms = impl->effective[index].budget_ms;
     fresh.executed_ms = 0u;
     fresh.state = JOB_STATE_READY;
@@ -246,6 +276,12 @@ void sched_common_on_release(scheduler_t *s, uint16_t task_id, uint32_t release_
     if (had_prev_unfinished) {
         impl->window_miss_jobs += 1u;
         impl->window_dropped_jobs += 1u;
+        if (prev.criticality == CRIT_HIGH) {
+            impl->window_high_miss_jobs += 1u;
+            if (impl->policy == SCHED_ADS &&
+                (impl->cfg.flags & ADS_FLAG_EDF_VD) != 0u)
+                ads_enter_hi_mode(impl);
+        }
         if ((int)prev.task_id == impl->last_running_task)
             impl->last_running_task = -1;
         sched_emit_event(impl, release_ms, prev.task_id, LOG_EVT_MISS,
@@ -301,6 +337,12 @@ int sched_common_pick_next(scheduler_t *s, uint32_t now_ms)
             impl->jobs[i].state = JOB_STATE_DROPPED;
             impl->window_miss_jobs += 1u;
             impl->window_dropped_jobs += 1u;
+            if (impl->jobs[i].criticality == CRIT_HIGH) {
+                impl->window_high_miss_jobs += 1u;
+                if (impl->policy == SCHED_ADS &&
+                    (impl->cfg.flags & ADS_FLAG_EDF_VD) != 0u)
+                    ads_enter_hi_mode(impl);
+            }
             sched_emit_event(impl, now_ms, impl->jobs[i].task_id, LOG_EVT_MISS,
                              impl->jobs[i].executed_ms, impl->jobs[i].deadline_ms,
                              impl->jobs[i].budget_ms);
@@ -308,6 +350,12 @@ int sched_common_pick_next(scheduler_t *s, uint32_t now_ms)
             impl->jobs[i].state = JOB_STATE_OVERRUN;
             impl->window_miss_jobs += 1u;
             impl->window_overrun_jobs += 1u;
+            if (impl->jobs[i].criticality == CRIT_HIGH) {
+                impl->window_high_miss_jobs += 1u;
+                if (impl->policy == SCHED_ADS &&
+                    (impl->cfg.flags & ADS_FLAG_EDF_VD) != 0u)
+                    ads_enter_hi_mode(impl);
+            }
             sched_emit_event(impl, now_ms, impl->jobs[i].task_id, LOG_EVT_OVERRUN,
                              impl->jobs[i].executed_ms, impl->jobs[i].deadline_ms,
                              impl->jobs[i].budget_ms);
@@ -364,6 +412,7 @@ void sched_common_on_slice_end(scheduler_t *s, uint16_t task_id,
         return;
     if (!job_in_heap(impl, (uint8_t)index)) return;
 
+    impl->window_exec_ms = sat_add_u32(impl->window_exec_ms, slice_ms);
     new_exec = sat_add_u32(job->executed_ms, slice_ms);
     if (new_exec > job->budget_ms) {
         if (!heap_remove_checked(impl, (uint8_t)index)) return;
@@ -371,6 +420,12 @@ void sched_common_on_slice_end(scheduler_t *s, uint16_t task_id,
         job->state = JOB_STATE_OVERRUN;
         impl->window_miss_jobs += 1u;
         impl->window_overrun_jobs += 1u;
+        if (job->criticality == CRIT_HIGH) {
+            impl->window_high_miss_jobs += 1u;
+            if (impl->policy == SCHED_ADS &&
+                (impl->cfg.flags & ADS_FLAG_EDF_VD) != 0u)
+                ads_enter_hi_mode(impl);
+        }
         if ((int)task_id == impl->last_running_task)
             impl->last_running_task = -1;
         sched_emit_event(impl, now_ms, task_id, LOG_EVT_OVERRUN, new_exec,
@@ -405,6 +460,12 @@ void sched_common_on_job_complete(scheduler_t *s, uint16_t task_id,
         job->state = JOB_STATE_DROPPED;
         impl->window_miss_jobs += 1u;
         impl->window_dropped_jobs += 1u;
+        if (job->criticality == CRIT_HIGH) {
+            impl->window_high_miss_jobs += 1u;
+            if (impl->policy == SCHED_ADS &&
+                (impl->cfg.flags & ADS_FLAG_EDF_VD) != 0u)
+                ads_enter_hi_mode(impl);
+        }
         if ((int)task_id == impl->last_running_task)
             impl->last_running_task = -1;
         sched_emit_event(impl, now_ms, task_id, LOG_EVT_MISS,

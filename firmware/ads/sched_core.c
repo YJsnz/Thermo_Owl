@@ -123,6 +123,13 @@ int scheduler_collect_stats(scheduler_t *s, uint32_t now_ms, load_stats_t *out)
         out->avg_ready_q_x100 = (uint32_t)((impl->ready_q_len_acc * 100u) /
                                            impl->ready_q_samples);
     out->context_switches = impl->context_switches;
+    if (out->window_ms > 0u) {
+        uint64_t mu = ((uint64_t)impl->window_exec_ms * 1000u) / out->window_ms;
+        out->measured_util_pm = mu > (uint64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)mu;
+    } else {
+        out->measured_util_pm = 0u;
+    }
+    out->high_miss_jobs = impl->window_high_miss_jobs;
     return OWL_OK;
 }
 

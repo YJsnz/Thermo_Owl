@@ -18,6 +18,8 @@ struct sched_impl {
        (saturated at cfg.recover_windows, 0 = reset) and recovery flag. */
     uint8_t ads_recover_count;
     uint8_t ads_in_recovery;
+    uint8_t ads_hi_mode;
+    uint8_t ewma_initialized;
     const scheduler_ops_t *ops;
     ads_params_t cfg;
     ads_task_param_t initial[SCHED_MAX_TASKS];
@@ -38,6 +40,9 @@ struct sched_impl {
     uint32_t window_overrun_jobs;
     uint32_t window_dropped_jobs;
     uint32_t window_suppressed_jobs;
+    uint32_t window_exec_ms;
+    uint32_t window_high_miss_jobs;
+    uint32_t ewma_util_pm;
     uint64_t ready_q_len_acc;
     uint32_t ready_q_samples;
     uint32_t context_switches;
@@ -79,6 +84,7 @@ void sched_common_on_slice_end(scheduler_t *s, uint16_t task_id,
                                uint32_t slice_ms, uint32_t now_ms);
 void sched_common_on_job_complete(scheduler_t *s, uint16_t task_id, uint32_t now_ms);
 void sched_common_sample_ready_q(sched_impl_t *impl);
+void ads_enter_hi_mode(sched_impl_t *impl);
 extern const scheduler_ops_t sched_fifo_ops;
 extern const scheduler_ops_t sched_fp_ops;
 extern const scheduler_ops_t sched_edf_ops;

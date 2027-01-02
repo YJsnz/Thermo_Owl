@@ -68,13 +68,20 @@ int main(int argc, char **argv)
 {
     sim_config_t cfg; ads_task_param_t tasks[SCHED_MAX_TASKS]; sim_result_t *r;
     sched_policy_t policy; const char *path, *csv; FILE *f; size_t i;
-    if (argc != 4) { fprintf(stderr,"usage: sim_main <fifo|fp|edf|ads> <config.json> <output.csv>\n"); return 2; }
-    policy = !strcmp(argv[1],"fifo")?SCHED_FIFO:!strcmp(argv[1],"fp")?SCHED_FIXED_PRIO:!strcmp(argv[1],"edf")?SCHED_EDF:!strcmp(argv[1],"ads")?SCHED_ADS:(sched_policy_t)-1;
+    if (argc != 4) { fprintf(stderr,"usage: sim_main <fifo|fp|edf|ads|ads_v2> <config.json> <output.csv>\n"); return 2; }
+    policy = !strcmp(argv[1],"fifo")?SCHED_FIFO:!strcmp(argv[1],"fp")?SCHED_FIXED_PRIO:!strcmp(argv[1],"edf")?SCHED_EDF:(!strcmp(argv[1],"ads")||!strcmp(argv[1],"ads_v2"))?SCHED_ADS:(sched_policy_t)-1;
     if ((int)policy < 0) { fprintf(stderr,"invalid policy\n"); return 2; }
     path=argv[2]; csv=argv[3]; memset(&cfg,0,sizeof(cfg));
     if (!load_config(path,&cfg,tasks)) { fprintf(stderr,"invalid or unsupported config: %s\n",path); return 2; }
-    r=&g_result; memset(r,0,sizeof(*r));
-    if(sim_run(policy,&cfg,r)!=OWL_OK) return 4;
+    {
+        ads_params_t enh;
+        if (!strcmp(argv[1],"ads_v2")) {
+            ads_params_init_enhanced(&enh);
+            cfg.params = &enh;
+        }
+        r=&g_result; memset(r,0,sizeof(*r));
+        if(sim_run(policy,&cfg,r)!=OWL_OK) return 4;
+    }
     f=fopen(csv,"wb"); if(!f) return 5;
     fprintf(f,"job_id,task_id,policy,release_ms,deadline_ms,start_ms,started,finish_ms,exec_ms,budget_ms,wait_ms,response_ms,status,censored,missed,overrun\n");
     for(i=0;i<r->jobs && i<SIM_MAX_EVENTS;i++) {

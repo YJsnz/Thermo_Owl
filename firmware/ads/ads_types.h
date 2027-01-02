@@ -19,6 +19,7 @@ typedef struct {
     criticality_t criticality;
     uint32_t release_ms;
     uint32_t deadline_ms;
+    uint32_t vdeadline_ms;
     uint32_t budget_ms;
     uint32_t executed_ms;
     job_state_t state;
