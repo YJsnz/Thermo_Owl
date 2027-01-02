@@ -96,6 +96,18 @@ export function requestEnvironmentAdvice(snapshot, { timeoutMs = 4500, ...rest }
   })
 }
 
+export function requestSchedulerAgent(payload, { timeoutMs = 4500, ...rest } = {}) {
+  return fetchJson('/api/v1/assistant/scheduler-agent', {
+    method: 'POST',
+    timeoutMs,
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    ...rest,
+  })
+}
+
 export function createTelemetryStream({
   onEvent = () => {},
   onStatus = () => {},
