@@ -93,7 +93,7 @@ static bool Packet(SimLink *l, uint32_t now)
     unsigned off = Get16(raw+16), total = Get16(raw+18), len = n-22;
     if (raw[1] == SIM_UI) {
         if (off || total != 3 || len != 3 || !l->inbox.seen ||
-            version != l->inbox.pending.version || raw[20] > 2 ||
+            version != l->inbox.pending.version || raw[20] > 3 ||
             raw[21] > OWL_TFT_RISK || raw[22] > 1) return false;
         l->pending = (SimView){raw[20],raw[21],raw[22]};
         l->has_view = true;

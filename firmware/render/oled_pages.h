@@ -10,6 +10,14 @@
 extern "C" {
 #endif
 
+/* Physical range bounds accepted by the 128x64 OLED renderer. */
+#define OWL_OLED_TEMP_MIN_CENTI_C  (-5000)   /* -50.0 C */
+#define OWL_OLED_TEMP_MAX_CENTI_C  (12500)   /* 125.0 C */
+#define OWL_OLED_RH_MIN_PCT        0
+#define OWL_OLED_RH_MAX_PCT        100
+#define OWL_OLED_LUX_MAX           100000
+#define OWL_OLED_SIGMA_MAX_CENTI_C 10000     /* 100.0 C */
+
 typedef struct {
     uint32_t sec;
     int32_t val;          /* centi-C for temp, %RH for rh, lux for lux */
@@ -23,12 +31,17 @@ typedef struct {
     uint32_t max_gap_s;   /* time step > max_gap_s breaks line; 0 defaults to 6s */
 } OwlOledSeries;
 
+/*
+ * Indicative Kalman forecast overlay rendered to the right of the `now` line.
+ * Note: the ±1-sigma funnel is linearly interpolated from `now` (0) to
+ * `horizon_s` (`sigma_centi_c`), not per-step covariance propagation.
+ */
 typedef struct {
     uint8_t valid;        /* 0 = no forecast (forecast zone stays blank) */
     uint32_t horizon_s;   /* forecast horizon shown in bottom bar, e.g. 60s */
     int32_t est_centi_c;  /* current Kalman filtered estimate at now */
     int32_t pred_centi_c; /* forecast value at now + horizon_s */
-    int32_t sigma_centi_c;/* 1-sigma uncertainty at now + horizon_s */
+    int32_t sigma_centi_c;/* 1-sigma uncertainty in [0, OWL_OLED_SIGMA_MAX_CENTI_C] */
     int8_t trend;         /* >0 rising ('^'), <0 falling ('v'), 0 flat ('=') */
     uint8_t cusum_active; /* non-zero when CUSUM change detector is active */
 } OwlOledKalmanOverlay;
@@ -70,7 +83,10 @@ typedef struct {
 /*
  * Renders one of the 4 SSD1309 OLED pages into a 1024-byte page buffer.
  * Pure integer C11 with zero heap allocation and no libm dependency.
- * Returns 0 on success, -1 on invalid arguments.
+ * Returns -1 if frame/snap is NULL, page >= OWL_OLED_PAGE_COUNT, or any
+ * series has count > 0 with points == NULL.
+ * Values outside physical bounds are treated as invalid (never truncated
+ * into bogus values and never triggering signed overflow).
  */
 int OwlRenderOledPage(uint8_t frame[OWL_OLED_BYTES], const OwlOledSnapshot *snap);
 

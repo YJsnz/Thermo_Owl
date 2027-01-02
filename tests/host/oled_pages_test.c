@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include "oled_pages.h"
@@ -25,10 +26,16 @@ int main(void)
     OwlOledSnapshot snap;
     memset(&snap, 0, sizeof(snap));
 
-    /* 1. Invalid argument checks */
+    /* 1. Invalid argument & NULL series checks */
     assert(OwlRenderOledPage(NULL, &snap) == -1);
     assert(OwlRenderOledPage(f1, NULL) == -1);
     snap.page = (OwlOledPage)99;
+    assert(OwlRenderOledPage(f1, &snap) == -1);
+
+    memset(&snap, 0, sizeof(snap));
+    snap.page = OWL_TEMP_PAGE;
+    snap.temp_series.count = 1u;
+    snap.temp_series.points = NULL;
     assert(OwlRenderOledPage(f1, &snap) == -1);
 
     /* 2. Temp page: valid 0.0C, gap break, Kalman forecast present vs absent */
@@ -54,10 +61,9 @@ int main(void)
     assert(OwlRenderOledPage(f1, &snap) == 0);
     assert(OwlRenderOledPage(f2, &snap) == 0);
     assert(memcmp(f1, f2, sizeof(f1)) == 0); /* deterministic */
-    /* Forecast zone (x=103..126, y=13..31 and 33..51; y=32 is mid grid dot) must be blank when kalman.valid==0 */
+    /* Forecast zone (y=13..31 and 33..51; y=32 is mid grid dot) must be blank when kalman.valid==0 */
     assert(CountPixels(f1, 103, 13, 126, 31) == 0u);
     assert(CountPixels(f1, 103, 33, 126, 51) == 0u);
-    /* Vertical now divider exists at x=102 */
     assert(CountPixels(f1, 102, 13, 102, 52) > 10u);
 
     /* Now enable Kalman forecast + 1-sigma funnel */
@@ -71,27 +77,70 @@ int main(void)
     assert(memcmp(f1, f2, sizeof(f1)) != 0);
     assert(CountPixels(f2, 103, 13, 126, 51) > 10u);
 
+    /* Extreme UB-prone inputs must not crash or draw bogus forecast */
+    snap.temp_centi_c = INT32_MIN;
+    snap.kalman.pred_centi_c = INT32_MAX;
+    snap.kalman.sigma_centi_c = 100;
+    assert(OwlRenderOledPage(f3, &snap) == 0);
+    assert(CountPixels(f3, 103, 13, 126, 31) == 0u);
+    assert(CountPixels(f3, 103, 33, 126, 51) == 0u);
+
+    snap.temp_centi_c = 2400;
+    snap.kalman.pred_centi_c = 2500;
+    snap.kalman.sigma_centi_c = -10;
+    assert(OwlRenderOledPage(f3, &snap) == 0);
+    assert(CountPixels(f3, 103, 13, 126, 31) == 0u);
+
+    /* Exact recovery-pixel test (reviewer repro: 2200@100s and 2500@300s, max_gap=6) */
+    static const OwlOledPoint gap_pts[] = {
+        { 100u, 2200, 1, 0 },
+        { 300u, 2500, 1, 0 }
+    };
+    memset(&snap, 0, sizeof(snap));
+    snap.page = OWL_TEMP_PAGE;
+    snap.now_s = 300u;
+    snap.window_s = 300u;
+    snap.temp_series.points = gap_pts;
+    snap.temp_series.count = 2u;
+    snap.temp_series.max_gap_s = 6u;
+    assert(OwlRenderOledPage(f1, &snap) == 0);
+    assert(PixelAt(f1, 101, 33) == 1);
+
+    /* Duplicate timestamp valid point must also be drawn */
+    static const OwlOledPoint dup_pts[] = {
+        { 300u, 2200, 1, 0 },
+        { 300u, 2800, 1, 0 }
+    };
+    snap.temp_series.points = dup_pts;
+    snap.temp_series.count = 2u;
+    assert(OwlRenderOledPage(f1, &snap) == 0);
+    assert(PixelAt(f1, 101, 21) == 1);
+
     /* Need-calibration banner alters bottom bar */
     snap.need_calibration = 1u;
     assert(OwlRenderOledPage(f3, &snap) == 0);
-    assert(memcmp(f2, f3, sizeof(f2)) != 0);
+    assert(memcmp(f1, f3, sizeof(f1)) != 0);
     snap.need_calibration = 0u;
 
-    /* 3. RH page */
+    /* 3. RH page (including RH=0 safe no-dew-point) */
     static const OwlOledPoint rh_pts[] = {
         { 200u, 45, 1, 0 }, { 203u, 48, 1, 0 }, { 206u, 52, 1, 0 }
     };
     snap.page = OWL_RH_PAGE;
+    snap.temp_valid = 1u;
+    snap.temp_centi_c = 2400;
     snap.rh_valid = 1u;
-    snap.rh_percent = 52;
+    snap.rh_percent = 0;
     snap.rh_series.points = rh_pts;
     snap.rh_series.count = 3u;
     assert(OwlRenderOledPage(f1, &snap) == 0);
-    assert(CountPixels(f1, 0, 0, 127, 63) > 50u);
+    snap.rh_percent = 52;
+    assert(OwlRenderOledPage(f2, &snap) == 0);
+    assert(memcmp(f1, f2, sizeof(f1)) != 0);
 
-    /* 4. LUX page */
+    /* 4. LUX page (including INT32_MAX point safely skipped) */
     static const OwlOledPoint lux_pts[] = {
-        { 200u, 85, 1, 0 }, { 203u, 102, 1, 0 }, { 206u, 260, 1, 0 }
+        { 200u, 85, 1, 0 }, { 203u, INT32_MAX, 1, 0 }, { 206u, 260, 1, 0 }
     };
     snap.page = OWL_LUX_PAGE;
     snap.lux_valid = 1u;
@@ -103,7 +152,7 @@ int main(void)
 
     /* 5. DIAG page: LC vs HI mode produces distinct frames */
     snap.page = OWL_DIAG_PAGE;
-    snap.diag.policy_name = "ADS2";
+    snap.diag.policy_name = "ADS2_VERY_LONG_NAME";
     snap.diag.hi_mode = 0u;
     snap.diag.busy_util_pm = 680u;
     snap.diag.completed_jobs = 1234u;

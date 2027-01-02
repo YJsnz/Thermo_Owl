@@ -9,6 +9,35 @@
 #define PLOT_Y_BOT    52
 #define PLOT_HEIGHT   (PLOT_Y_BOT - PLOT_Y_TOP)
 
+static int IsSeriesValid(const OwlOledSeries *s)
+{
+    return (s->count == 0u || s->points != NULL);
+}
+
+static int IsTempInRange(int32_t v)
+{
+    return v >= OWL_OLED_TEMP_MIN_CENTI_C && v <= OWL_OLED_TEMP_MAX_CENTI_C;
+}
+
+static int IsRhInRange(int32_t v)
+{
+    return v >= OWL_OLED_RH_MIN_PCT && v <= OWL_OLED_RH_MAX_PCT;
+}
+
+static int IsLuxInRange(int32_t v)
+{
+    return v >= 0 && v <= OWL_OLED_LUX_MAX;
+}
+
+static int IsKalmanValid(const OwlOledKalmanOverlay *k)
+{
+    return k->valid != 0u &&
+           IsTempInRange(k->est_centi_c) &&
+           IsTempInRange(k->pred_centi_c) &&
+           k->sigma_centi_c >= 0 &&
+           k->sigma_centi_c <= OWL_OLED_SIGMA_MAX_CENTI_C;
+}
+
 static void SetPx(uint8_t *frame, int x, int y)
 {
     if (x >= 0 && x < OWL_OLED_WIDTH && y >= 0 && y < OWL_OLED_HEIGHT) {
@@ -95,37 +124,47 @@ static void DrawText(uint8_t *frame, int x, int y, const char *s)
     }
 }
 
-static void FormatWindowLabel(uint32_t win_s, char out[6])
+static void FormatWindowLabel(uint32_t win_s, char out[16])
 {
-    if (win_s >= 86400u) (void)snprintf(out, 6, "%uH", (unsigned)(win_s / 3600u));
-    else if (win_s >= 3600u) (void)snprintf(out, 6, "%uH", (unsigned)(win_s / 3600u));
-    else (void)snprintf(out, 6, "%uM", (unsigned)((win_s + 30u) / 60u));
-}
-
-static void FormatCentiC(int32_t centi_c, char out[10])
-{
-    int32_t mag = (centi_c < 0) ? -centi_c : centi_c;
-    int32_t tenths = (mag + 5) / 10;
-    if (centi_c < 0 && tenths > 0) {
-        (void)snprintf(out, 10, "-%d.%d", (int)(tenths / 10), (int)(tenths % 10));
+    if (win_s >= 3600u) {
+        uint32_t h = win_s / 3600u;
+        if (h > 999u) h = 999u;
+        (void)snprintf(out, 16, "%uH", (unsigned)h);
     } else {
-        (void)snprintf(out, 10, "%d.%d", (int)(tenths / 10), (int)(tenths % 10));
+        uint32_t m = (win_s + 30u) / 60u;
+        if (m > 999u) m = 999u;
+        (void)snprintf(out, 16, "%uM", (unsigned)m);
     }
 }
 
-static int MapY(int32_t val, int32_t low, int32_t high)
+static void FormatCentiC(int32_t centi_c, char out[16])
+{
+    if (!IsTempInRange(centi_c)) {
+        (void)snprintf(out, 16, "--.-");
+        return;
+    }
+    int64_t mag = (centi_c < 0) ? -(int64_t)centi_c : (int64_t)centi_c;
+    int64_t tenths = (mag + 5) / 10;
+    if (centi_c < 0 && tenths > 0) {
+        (void)snprintf(out, 16, "-%d.%d", (int)(tenths / 10), (int)(tenths % 10));
+    } else {
+        (void)snprintf(out, 16, "%d.%d", (int)(tenths / 10), (int)(tenths % 10));
+    }
+}
+
+static int MapY(int32_t val, int64_t low, int64_t high)
 {
     if (high <= low) return PLOT_Y_BOT;
-    if (val <= low) return PLOT_Y_BOT;
-    if (val >= high) return PLOT_Y_TOP;
-    int64_t num = (int64_t)(high - val) * PLOT_HEIGHT;
-    int32_t den = high - low;
+    if ((int64_t)val <= low) return PLOT_Y_BOT;
+    if ((int64_t)val >= high) return PLOT_Y_TOP;
+    int64_t num = (high - (int64_t)val) * PLOT_HEIGHT;
+    int64_t den = high - low;
     return PLOT_Y_TOP + (int)((num + den / 2) / den);
 }
 
-static void DrawAxes(uint8_t *frame, int32_t low_label, int32_t high_label, int x_end)
+static void DrawAxes(uint8_t *frame, int64_t low_label, int64_t high_label, int x_end)
 {
-    char lbl[8];
+    char lbl[24];
     (void)snprintf(lbl, sizeof(lbl), "%d", (int)high_label);
     DrawText(frame, 0, PLOT_Y_TOP, lbl);
     (void)snprintf(lbl, sizeof(lbl), "%d", (int)((low_label + high_label) / 2));
@@ -145,9 +184,17 @@ static void DrawTopDivider(uint8_t *frame)
     DrawLine(frame, 0, 10, OWL_OLED_WIDTH - 1, 10, 0);
 }
 
+static int PointInRange(int32_t val, int mode)
+{
+    if (mode == 0) return IsTempInRange(val);
+    if (mode == 1) return IsRhInRange(val);
+    return IsLuxInRange(val);
+}
+
 static void PlotSeries(uint8_t *frame, const OwlOledSeries *series,
                        uint32_t now_s, uint32_t win_s,
-                       int x_start, int x_end, int32_t low, int32_t high)
+                       int x_start, int x_end, int64_t low, int64_t high,
+                       int range_mode)
 {
     if (!series || !series->points || series->count == 0u || win_s == 0u) return;
     uint32_t max_gap = series->max_gap_s ? series->max_gap_s : 6u;
@@ -158,7 +205,7 @@ static void PlotSeries(uint8_t *frame, const OwlOledSeries *series,
     for (size_t i = 0; i < series->count; ++i) {
         const OwlOledPoint *p = &series->points[i];
         uint32_t age = now_s - p->sec;
-        if (!p->valid || age > win_s) {
+        if (!p->valid || age > win_s || !PointInRange(p->val, range_mode)) {
             have_prev = 0;
             continue;
         }
@@ -168,6 +215,8 @@ static void PlotSeries(uint8_t *frame, const OwlOledSeries *series,
             uint32_t dt = p->sec - prev_sec;
             if (dt > 0u && dt <= max_gap) {
                 DrawLine(frame, prev_x, prev_y, x, y, 0);
+            } else {
+                SetPx(frame, x, y);
             }
         } else {
             SetPx(frame, x, y);
@@ -188,13 +237,14 @@ static void DrawBottomBanner(uint8_t *frame, const OwlOledSnapshot *snap,
                              const char *default_left, const char *default_mid,
                              const char *default_right)
 {
-    char buf[24];
+    char buf[32];
     if (snap->need_calibration) {
         DrawText(frame, 18, 56, "NEED CAL!");
     } else if (snap->sensor_fault) {
         DrawText(frame, 18, 56, "DHT ERR");
     } else if (snap->scan_active) {
-        (void)snprintf(buf, sizeof(buf), "SCAN %u%%", (unsigned)snap->scan_progress_pct);
+        unsigned pct = snap->scan_progress_pct > 100u ? 100u : snap->scan_progress_pct;
+        (void)snprintf(buf, sizeof(buf), "SCAN %u%%", pct);
         DrawText(frame, 18, 56, buf);
     } else {
         if (default_left) DrawText(frame, 18, 56, default_left);
@@ -203,15 +253,28 @@ static void DrawBottomBanner(uint8_t *frame, const OwlOledSnapshot *snap,
     }
 }
 
+static int64_t FloorTo500(int64_t v)
+{
+    if (v < 0) return -(((-v + 499) / 500) * 500);
+    return (v / 500) * 500;
+}
+
+static int64_t CeilTo500(int64_t v)
+{
+    if (v <= 0) return (v / 500) * 500;
+    return ((v + 499) / 500) * 500;
+}
+
 static void RenderTempPage(uint8_t *frame, const OwlOledSnapshot *snap)
 {
     uint32_t win_s = snap->window_s ? snap->window_s : 300u;
-    char top[36], wlbl[6], vbuf[10], pbuf[10];
+    int kf_ok = IsKalmanValid(&snap->kalman);
+    char top[64], wlbl[16], vbuf[16], pbuf[16];
     FormatWindowLabel(win_s, wlbl);
 
-    if (snap->temp_valid) {
+    if (snap->temp_valid && IsTempInRange(snap->temp_centi_c)) {
         FormatCentiC(snap->temp_centi_c, vbuf);
-        if (snap->kalman.valid) {
+        if (kf_ok) {
             char tr = (snap->kalman.trend > 0) ? '^' : ((snap->kalman.trend < 0) ? 'v' : '=');
             FormatCentiC(snap->kalman.pred_centi_c, pbuf);
             (void)snprintf(top, sizeof(top), "T:%sC P:%s%c %s", vbuf, pbuf, tr, wlbl);
@@ -224,40 +287,36 @@ static void RenderTempPage(uint8_t *frame, const OwlOledSnapshot *snap)
     DrawText(frame, 0, 2, top);
     DrawTopDivider(frame);
 
-    int32_t low = 2000, high = 3000;
+    int64_t low = 2000, high = 3000;
     for (size_t i = 0; i < snap->temp_series.count; ++i) {
         const OwlOledPoint *p = &snap->temp_series.points[i];
-        if (!p->valid || (snap->now_s - p->sec) > win_s) continue;
-        if (p->val < low) {
-            int32_t floored = (p->val < 0) ? -(((-p->val + 499) / 500) * 500) : (p->val / 500) * 500;
-            low = floored;
-        }
-        if (p->val > high) {
-            high = ((p->val + 499) / 500) * 500;
-        }
+        if (!p->valid || (snap->now_s - p->sec) > win_s || !IsTempInRange(p->val)) continue;
+        if ((int64_t)p->val < low) low = FloorTo500((int64_t)p->val);
+        if ((int64_t)p->val > high) high = CeilTo500((int64_t)p->val);
     }
-    if (snap->kalman.valid) {
-        int32_t s_lo = snap->kalman.pred_centi_c - snap->kalman.sigma_centi_c;
-        int32_t s_hi = snap->kalman.pred_centi_c + snap->kalman.sigma_centi_c;
-        if (snap->kalman.est_centi_c < s_lo) s_lo = snap->kalman.est_centi_c;
-        if (snap->kalman.est_centi_c > s_hi) s_hi = snap->kalman.est_centi_c;
-        if (s_lo < low) {
-            low = (s_lo < 0) ? -(((-s_lo + 499) / 500) * 500) : (s_lo / 500) * 500;
-        }
-        if (s_hi > high) high = ((s_hi + 499) / 500) * 500;
+    if (kf_ok) {
+        int64_t est = (int64_t)snap->kalman.est_centi_c;
+        int64_t pred = (int64_t)snap->kalman.pred_centi_c;
+        int64_t sig = (int64_t)snap->kalman.sigma_centi_c;
+        int64_t s_lo = pred - sig;
+        int64_t s_hi = pred + sig;
+        if (est < s_lo) s_lo = est;
+        if (est > s_hi) s_hi = est;
+        if (s_lo < low) low = FloorTo500(s_lo);
+        if (s_hi > high) high = CeilTo500(s_hi);
     }
 
     DrawAxes(frame, low / 100, high / 100, PLOT_X_END);
     PlotSeries(frame, &snap->temp_series, snap->now_s, win_s,
-               PLOT_X0, PLOT_X_NOW - 1, low, high);
+               PLOT_X0, PLOT_X_NOW - 1, low, high, 0);
 
     /* Vertical dotted divider at x = PLOT_X_NOW separating history and forecast */
     for (int y = PLOT_Y_TOP; y <= PLOT_Y_BOT; y += 2) {
         SetPx(frame, PLOT_X_NOW, y);
     }
 
-    /* Forecast zone (x = 103..126): strictly blank when kalman.valid == 0 */
-    if (snap->kalman.valid) {
+    /* Forecast zone (x = 103..126): strictly blank when kalman is invalid */
+    if (kf_ok) {
         int y_est = MapY(snap->kalman.est_centi_c, low, high);
         int y_pred = MapY(snap->kalman.pred_centi_c, low, high);
         DrawLine(frame, PLOT_X_NOW, y_est, PLOT_X_END, y_pred, 1);
@@ -265,19 +324,20 @@ static void RenderTempPage(uint8_t *frame, const OwlOledSnapshot *snap)
         if (snap->kalman.sigma_centi_c > 0) {
             int span = PLOT_X_END - PLOT_X_NOW;
             for (int dx = 4; dx <= span; dx += 4) {
-                int32_t mid = snap->kalman.est_centi_c +
-                              (int32_t)(((int64_t)(snap->kalman.pred_centi_c - snap->kalman.est_centi_c) * dx) / span);
-                int32_t sig = (int32_t)(((int64_t)snap->kalman.sigma_centi_c * dx) / span);
-                SetPx(frame, PLOT_X_NOW + dx, MapY(mid + sig, low, high));
-                SetPx(frame, PLOT_X_NOW + dx, MapY(mid - sig, low, high));
+                int64_t mid = (int64_t)snap->kalman.est_centi_c +
+                              (((int64_t)snap->kalman.pred_centi_c - (int64_t)snap->kalman.est_centi_c) * dx) / span;
+                int64_t sig = ((int64_t)snap->kalman.sigma_centi_c * dx) / span;
+                SetPx(frame, PLOT_X_NOW + dx, MapY((int32_t)(mid + sig), low, high));
+                SetPx(frame, PLOT_X_NOW + dx, MapY((int32_t)(mid - sig), low, high));
             }
         }
     }
 
-    char left_lbl[8], right_lbl[8];
+    char left_lbl[20], right_lbl[20];
     (void)snprintf(left_lbl, sizeof(left_lbl), "-%s", wlbl);
-    if (snap->kalman.valid && snap->kalman.horizon_s > 0u) {
-        (void)snprintf(right_lbl, sizeof(right_lbl), "+%uS", (unsigned)snap->kalman.horizon_s);
+    if (kf_ok && snap->kalman.horizon_s > 0u) {
+        uint32_t h = snap->kalman.horizon_s > 999u ? 999u : snap->kalman.horizon_s;
+        (void)snprintf(right_lbl, sizeof(right_lbl), "+%uS", (unsigned)h);
     } else {
         right_lbl[0] = '\0';
     }
@@ -287,13 +347,15 @@ static void RenderTempPage(uint8_t *frame, const OwlOledSnapshot *snap)
 static void RenderRhPage(uint8_t *frame, const OwlOledSnapshot *snap)
 {
     uint32_t win_s = snap->window_s ? snap->window_s : 300u;
-    char top[36], wlbl[6];
+    char top[64], wlbl[16];
     FormatWindowLabel(win_s, wlbl);
 
-    if (snap->rh_valid && snap->temp_valid) {
+    if (snap->rh_valid && IsRhInRange(snap->rh_percent) &&
+        snap->temp_valid && IsTempInRange(snap->temp_centi_c) &&
+        snap->rh_percent >= 1) {
         int32_t dp_c = (snap->temp_centi_c / 100) - ((100 - snap->rh_percent) / 5);
         (void)snprintf(top, sizeof(top), "RH:%d%% DP:%dC %s", (int)snap->rh_percent, (int)dp_c, wlbl);
-    } else if (snap->rh_valid) {
+    } else if (snap->rh_valid && IsRhInRange(snap->rh_percent)) {
         (void)snprintf(top, sizeof(top), "RH:%d%% %s", (int)snap->rh_percent, wlbl);
     } else {
         (void)snprintf(top, sizeof(top), "RH:--%% %s", wlbl);
@@ -302,8 +364,8 @@ static void RenderRhPage(uint8_t *frame, const OwlOledSnapshot *snap)
     DrawTopDivider(frame);
     DrawAxes(frame, 0, 100, PLOT_X_END);
     PlotSeries(frame, &snap->rh_series, snap->now_s, win_s,
-               PLOT_X0, PLOT_X_END, 0, 100);
-    char left_lbl[8];
+               PLOT_X0, PLOT_X_END, 0, 100, 1);
+    char left_lbl[20];
     (void)snprintf(left_lbl, sizeof(left_lbl), "-%s", wlbl);
     DrawBottomBanner(frame, snap, left_lbl, NULL, "NOW");
 }
@@ -311,10 +373,10 @@ static void RenderRhPage(uint8_t *frame, const OwlOledSnapshot *snap)
 static void RenderLuxPage(uint8_t *frame, const OwlOledSnapshot *snap)
 {
     uint32_t win_s = snap->window_s ? snap->window_s : 300u;
-    char top[36], wlbl[6];
+    char top[64], wlbl[16];
     FormatWindowLabel(win_s, wlbl);
 
-    if (snap->lux_valid) {
+    if (snap->lux_valid && snap->lux <= (uint32_t)OWL_OLED_LUX_MAX) {
         (void)snprintf(top, sizeof(top), "LUX:%u %s", (unsigned)snap->lux, wlbl);
     } else {
         (void)snprintf(top, sizeof(top), "LUX:---- %s", wlbl);
@@ -322,32 +384,32 @@ static void RenderLuxPage(uint8_t *frame, const OwlOledSnapshot *snap)
     DrawText(frame, 0, 2, top);
     DrawTopDivider(frame);
 
-    int32_t high = 200;
+    int64_t high = 200;
     for (size_t i = 0; i < snap->lux_series.count; ++i) {
         const OwlOledPoint *p = &snap->lux_series.points[i];
-        if (!p->valid || (snap->now_s - p->sec) > win_s) continue;
-        if (p->val > high) {
-            high = ((p->val + 99) / 100) * 100;
+        if (!p->valid || (snap->now_s - p->sec) > win_s || !IsLuxInRange(p->val)) continue;
+        if ((int64_t)p->val > high) {
+            high = (((int64_t)p->val + 99) / 100) * 100;
         }
     }
     DrawAxes(frame, 0, high, PLOT_X_END);
     PlotSeries(frame, &snap->lux_series, snap->now_s, win_s,
-               PLOT_X0, PLOT_X_END, 0, high);
-    char left_lbl[8];
+               PLOT_X0, PLOT_X_END, 0, high, 2);
+    char left_lbl[20];
     (void)snprintf(left_lbl, sizeof(left_lbl), "-%s", wlbl);
     DrawBottomBanner(frame, snap, left_lbl, NULL, "NOW");
 }
 
 static void RenderDiagPage(uint8_t *frame, const OwlOledSnapshot *snap)
 {
-    char line[36];
+    char line[64];
     const char *pol = (snap->diag.policy_name && snap->diag.policy_name[0])
                           ? snap->diag.policy_name : "ADS";
     (void)snprintf(line, sizeof(line), "SYS DIAG %s", snap->diag.hi_mode ? "HI" : "LC");
     DrawText(frame, 0, 2, line);
     DrawTopDivider(frame);
 
-    (void)snprintf(line, sizeof(line), "POL:%s U:%u%%",
+    (void)snprintf(line, sizeof(line), "POL:%.6s U:%u%%",
                    pol, (unsigned)(snap->diag.busy_util_pm / 10u));
     DrawText(frame, 0, 15, line);
 
@@ -363,8 +425,9 @@ static void RenderDiagPage(uint8_t *frame, const OwlOledSnapshot *snap)
     if (snap->need_calibration) {
         (void)snprintf(line, sizeof(line), "URT:%s SC:LK", snap->uart_online ? "OK" : "NO");
     } else if (snap->scan_active) {
+        unsigned pct = snap->scan_progress_pct > 100u ? 100u : snap->scan_progress_pct;
         (void)snprintf(line, sizeof(line), "URT:%s SC:%u%%",
-                       snap->uart_online ? "OK" : "NO", (unsigned)snap->scan_progress_pct);
+                       snap->uart_online ? "OK" : "NO", pct);
     } else {
         (void)snprintf(line, sizeof(line), "URT:%s SC:ID", snap->uart_online ? "OK" : "NO");
     }
@@ -374,6 +437,11 @@ static void RenderDiagPage(uint8_t *frame, const OwlOledSnapshot *snap)
 int OwlRenderOledPage(uint8_t frame[OWL_OLED_BYTES], const OwlOledSnapshot *snap)
 {
     if (!frame || !snap) return -1;
+    if (!IsSeriesValid(&snap->temp_series) ||
+        !IsSeriesValid(&snap->rh_series) ||
+        !IsSeriesValid(&snap->lux_series)) {
+        return -1;
+    }
     memset(frame, 0, OWL_OLED_BYTES);
     switch (snap->page) {
         case OWL_TEMP_PAGE: RenderTempPage(frame, snap); return 0;
