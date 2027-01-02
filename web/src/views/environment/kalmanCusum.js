@@ -1,0 +1,227 @@
+export function seedEnvHistory(len = 120) {
+  const out = []
+  for (let i = 0; i < len; i += 1) {
+    const t = i
+    if (i >= 34 && i <= 40) {
+      out.push({
+        t,
+        temp: null,
+        lux: null,
+        missing: true,
+        label: 'INVALID',
+      })
+      continue
+    }
+
+    const baseLux = i < 68 ? 310 + Math.sin(i / 6) * 28 : 820 + Math.sin(i / 5) * 42
+    const lux = Math.max(0, Math.round(baseLux + Math.cos(i * 1.7) * 14))
+
+    let temp = 22.8 + Math.sin(i / 14) * 0.28 + Math.sin(i * 1.9) * 0.14
+    if (i >= 68) {
+      const elapsed = i - 68
+      temp += 3.6 * (1 - Math.exp(-elapsed / 12))
+    }
+
+    out.push({
+      t,
+      temp: Number(temp.toFixed(2)),
+      lux,
+      missing: false,
+      label: null,
+    })
+  }
+  return out
+}
+
+export function runKalmanCusum(
+  rawBuffer,
+  { R = 0.25, Q = 0.03, kSlack = 0.18, hThresh = 1.6, forecastLen = 30 } = {},
+) {
+  const rVar = Math.max(0.01, Number(R) || 0.25)
+  const qVar = Math.max(0.001, Number(Q) || 0.03)
+  const k = Math.max(0, Number(kSlack) || 0.18)
+  const h = Math.max(0.2, Number(hThresh) || 1.6)
+
+  let initialized = false
+  let xT = 22.8
+  let xV = 0
+  let p00 = 0.4
+  let p01 = 0
+  let p10 = 0
+  let p11 = 0.08
+
+  let sPos = 0
+  let sNeg = 0
+  let alertCount = 0
+  let missingCount = 0
+
+  const points = []
+
+  for (let i = 0; i < rawBuffer.length; i += 1) {
+    const sample = rawBuffer[i]
+    const isValid =
+      sample != null &&
+      !sample.missing &&
+      typeof sample.temp === 'number' &&
+      Number.isFinite(sample.temp)
+
+    if (!isValid) {
+      missingCount += 1
+      if (initialized) {
+        // Predict only when measurement is missing
+        const nt = xT + xV
+        const nv = xV
+        const np00 = p00 + p01 + p10 + p11 + qVar
+        const np01 = p01 + p11
+        const np10 = p10 + p11
+        const np11 = p11 + qVar * 0.22
+        xT = nt
+        xV = nv
+        p00 = np00
+        p01 = np01
+        p10 = np10
+        p11 = np11
+      }
+      points.push({
+        t: sample?.t ?? i,
+        rawTemp: null,
+        lux: sample?.lux ?? null,
+        missing: true,
+        filtered: initialized ? xT : null,
+        velocity: initialized ? xV : 0,
+        std: initialized ? Math.sqrt(Math.max(0, p00)) : 0,
+        sPos,
+        sNeg,
+        cusumDir: null,
+      })
+      continue
+    }
+
+    const z = sample.temp
+    if (!initialized) {
+      initialized = true
+      xT = z
+      xV = 0
+      p00 = rVar * 0.5
+      p01 = 0
+      p10 = 0
+      p11 = 0.04
+      points.push({
+        t: sample.t ?? i,
+        rawTemp: z,
+        lux: sample.lux ?? null,
+        missing: false,
+        filtered: xT,
+        velocity: xV,
+        std: Math.sqrt(Math.max(0, p00)),
+        sPos: 0,
+        sNeg: 0,
+        cusumDir: null,
+      })
+      continue
+    }
+
+    // Predict step: F = [[1, 1], [0, 1]]
+    const predT = xT + xV
+    const predV = xV
+    const pp00 = p00 + p01 + p10 + p11 + qVar
+    const pp01 = p01 + p11
+    const pp10 = p10 + p11
+    const pp11 = p11 + qVar * 0.22
+
+    // Innovation
+    const innov = z - predT
+    const S = pp00 + rVar
+
+    // Two-sided CUSUM on innovation residual
+    sPos = Math.max(0, sPos + innov - k)
+    sNeg = Math.max(0, sNeg - innov - k)
+
+    let cusumDir = null
+    if (sPos > h) {
+      cusumDir = 'up'
+      alertCount += 1
+      sPos = h * 0.35
+    } else if (sNeg > h) {
+      cusumDir = 'down'
+      alertCount += 1
+      sNeg = h * 0.35
+    }
+
+    // Kalman gain K = P * H^T / S, H = [1, 0]
+    const k0 = pp00 / S
+    const k1 = pp10 / S
+
+    xT = predT + k0 * innov
+    xV = predV + k1 * innov
+
+    // Update covariance
+    p00 = Math.max(1e-6, (1 - k0) * pp00)
+    p01 = (1 - k0) * pp01
+    p10 = pp10 - k1 * pp00
+    p11 = Math.max(1e-6, pp11 - k1 * pp01)
+
+    points.push({
+      t: sample.t ?? i,
+      rawTemp: z,
+      lux: sample.lux ?? null,
+      missing: false,
+      filtered: xT,
+      velocity: xV,
+      std: Math.sqrt(Math.max(0, p00)),
+      sPos,
+      sNeg,
+      cusumDir,
+    })
+  }
+
+  // Generate +forecastLen horizon forecast with widening uncertainty cone
+  const forecast = []
+  let fT = xT
+  let fV = xV
+  let fp00 = p00
+  let fp01 = p01
+  let fp10 = p10
+  let fp11 = p11
+  const lastT = points.length > 0 ? points[points.length - 1].t : 0
+
+  for (let step = 1; step <= forecastLen; step += 1) {
+    fT += fV
+    const np00 = fp00 + fp01 + fp10 + fp11 + qVar
+    const np01 = fp01 + fp11
+    const np10 = fp10 + fp11
+    const np11 = fp11 + qVar * 0.22
+    fp00 = np00
+    fp01 = np01
+    fp10 = np10
+    fp11 = np11
+    const std = Math.sqrt(Math.max(0, fp00))
+    forecast.push({
+      t: lastT + step,
+      step,
+      mean: fT,
+      std,
+      upper: fT + 1.96 * std,
+      lower: fT - 1.96 * std,
+    })
+  }
+
+  const lastPoint = points[points.length - 1] ?? null
+
+  return {
+    points,
+    forecast,
+    summary: {
+      latestTemp: lastPoint ? lastPoint.filtered : null,
+      latestVelocity: lastPoint ? lastPoint.velocity : 0,
+      latestRawTemp: lastPoint ? lastPoint.rawTemp : null,
+      latestLux: lastPoint ? lastPoint.lux : null,
+      sPos: lastPoint ? lastPoint.sPos : 0,
+      sNeg: lastPoint ? lastPoint.sNeg : 0,
+      alertCount,
+      missingCount,
+      forecastEndMean: forecast.length > 0 ? forecast[forecast.length - 1].mean : null,
+      forecastEndStd: forecast.length > 0 ? forecast[forecast.length - 1].std : 0,
+    },
+  }
+}

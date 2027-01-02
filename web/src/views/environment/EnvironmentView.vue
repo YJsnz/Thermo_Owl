@@ -1,1013 +1,807 @@
 <template>
-  <div class="environment-page">
-    <section class="page-heading">
-      <div class="heading-copy">
-        <p class="eyebrow">ENVIRONMENT · SIMULATION</p>
-        <h1>环境曲线</h1>
-        <p class="subtitle">
-          用本地模拟的 env v1 消息观察空气温度、相对湿度和照度。缺测保留断点，
-          0°C 正常绘制。
+  <section class="env-page">
+    <div class="hig-page-head">
+      <div>
+        <h1 class="hig-title">环境监测与二维卡尔曼预测</h1>
+        <p class="hig-subtitle">
+          DHT11 空气温度 + BH1750 光照联合观测 · 二维常速度卡尔曼滤波 `[T, v]` · `+30s` 95% 置信锥 · 双侧 CUSUM 漂移告警
         </p>
       </div>
-      <span class="sim-chip">
-        <span class="sim-dot" aria-hidden="true"></span>
-        本地模拟数据
-      </span>
-    </section>
-
-    <div class="session-bar" aria-label="当前模拟会话">
-      <span class="session-live">
-        <span class="session-pulse" aria-hidden="true"></span>
-        模拟会话运行中
-      </span>
-      <span class="session-field">
-        <span class="session-label">设备</span>
-        <strong>{{ history.device ?? '等待模拟数据' }}</strong>
-      </span>
-      <span class="session-field">
-        <span class="session-label">启动会话</span>
-        <strong>{{ history.bootId ?? '—' }}</strong>
-      </span>
-      <span class="session-field session-field-last">
-        <span class="session-label">最近样本</span>
-        <strong>{{ lastUpdateLabel }}</strong>
-      </span>
+      <div class="scenario-strip" role="group" aria-label="场景注入">
+        <button type="button" class="scenario-btn" @click="injectLuxHeatStep">
+          <LucideIcon name="flame" :size="14" />
+          <span>光照突变</span>
+        </button>
+        <button type="button" class="scenario-btn" @click="injectMissingGap">
+          <LucideIcon name="wifi" :size="14" />
+          <span>8s 缺测断线</span>
+        </button>
+        <button type="button" class="scenario-btn" @click="injectValidZero">
+          <LucideIcon name="thermometer" :size="14" />
+          <span>合法 0°C</span>
+        </button>
+        <button
+          type="button"
+          class="scenario-btn"
+          :class="{ 'scenario-btn--active': !streaming }"
+          @click="toggleStreaming"
+        >
+          <LucideIcon name="play" :size="14" />
+          <span>{{ streaming ? '暂停流' : '继续流' }}</span>
+        </button>
+      </div>
     </div>
 
-    <section class="metric-grid" aria-label="最新环境读数">
-      <button
-        v-for="kind in ENV_KIND_ORDER"
-        :key="kind"
-        type="button"
-        class="metric-card"
-        :class="{ active: selectedKind === kind }"
-        :style="{
-          '--metric-color': ENV_KIND_META[kind].color,
-          '--metric-soft': ENV_KIND_META[kind].softColor,
-        }"
-        :aria-pressed="selectedKind === kind"
-        @click="selectedKind = kind"
-      >
-        <span class="metric-top">
-          <span class="metric-icon" aria-hidden="true">
-            <MetricIcon :kind="kind" />
-          </span>
-          <span class="metric-label">{{ ENV_KIND_META[kind].label }}</span>
+    <div class="env-kpis">
+      <article class="hig-card env-kpi">
+        <span class="env-kpi-label">滤波温度 T̂</span>
+        <strong class="env-kpi-val tabular">
+          {{ fmtTemp(analysis.summary.latestTemp) }}
+        </strong>
+        <span class="env-kpi-sub tabular">
+          原始: {{ analysis.summary.latestRawTemp === null ? '缺测' : `${analysis.summary.latestRawTemp.toFixed(1)} °C` }}
         </span>
-        <span class="metric-main">
-          <span class="metric-value">
-            <template
-              v-if="
-                readings[kind].state === 'valid' ||
-                readings[kind].state === 'stale'
-              "
-            >
-              {{ formatReading(kind, readings[kind].rawValue) }}
-              <small>{{ ENV_KIND_META[kind].unitLabel }}</small>
-            </template>
-            <template v-else>—</template>
-          </span>
-          <span class="metric-spark" aria-hidden="true">
-            <MetricSparkline
-              :line-data="seriesByKind[kind].lineData"
-              :window-start="seriesByKind[kind].windowStart"
-              :window-end="seriesByKind[kind].windowEnd"
-            />
-          </span>
-        </span>
-        <span class="metric-meta">
-          <span class="metric-state" :class="readings[kind].state">
-            {{ stateLabel(readings[kind].state) }}
-          </span>
-          <span>
-            {{
-              readings[kind].t_mono_ms === null
-                ? '等待样本'
-                : `启动后 ${formatMonotonic(readings[kind].t_mono_ms)}`
-            }}
-          </span>
-        </span>
-      </button>
-    </section>
+      </article>
+      <article class="hig-card env-kpi">
+        <span class="env-kpi-label">趋势斜率 v̂</span>
+        <strong class="env-kpi-val tabular" :class="analysis.summary.latestVelocity >= 0.03 ? 'is-warm' : ''">
+          {{ (analysis.summary.latestVelocity >= 0 ? '+' : '') + analysis.summary.latestVelocity.toFixed(3) }} °C/s
+        </strong>
+        <span class="env-kpi-sub tabular">+30s 预测: {{ fmtTemp(analysis.summary.forecastEndMean) }}</span>
+      </article>
+      <article class="hig-card env-kpi">
+        <span class="env-kpi-label">光照度 BH1750</span>
+        <strong class="env-kpi-val tabular">
+          {{ analysis.summary.latestLux === null ? '缺测' : `${analysis.summary.latestLux} lx` }}
+        </strong>
+        <span class="env-kpi-sub">与温度时间轴严格对齐</span>
+      </article>
+      <article class="hig-card env-kpi">
+        <span class="env-kpi-label">CUSUM / 缺测统计</span>
+        <strong class="env-kpi-val tabular">
+          {{ analysis.summary.alertCount }} 次 / {{ analysis.summary.missingCount }}s
+        </strong>
+        <span class="env-kpi-sub">缺测处断线，不补零</span>
+      </article>
+    </div>
 
-    <section
-      class="panel chart-panel"
-      :style="{
-        '--metric-color': currentMeta.color,
-        '--metric-soft': currentMeta.softColor,
-      }"
-    >
-      <div class="panel-head">
-        <div class="panel-title">
-          <span class="panel-icon" aria-hidden="true">
-            <MetricIcon :kind="selectedKind" />
-          </span>
-          <div>
-            <h2>{{ currentMeta.label }}曲线</h2>
-            <p class="panel-subtitle">
-              横轴是启动后的单调时间；缺测处断线，过期点用空心圆标出。
-            </p>
+    <div class="env-layout">
+      <div class="hig-card chart-card" @mouseleave="hoverIdx = null">
+        <div class="chart-card-head">
+          <div class="chart-legend">
+            <span class="legend-item"><i class="leg-dot leg-raw"></i>原始采样</span>
+            <span class="legend-item"><i class="leg-dot leg-kf"></i>Kalman 滤波</span>
+            <span class="legend-item"><i class="leg-dot leg-fc"></i>+30s 预测 / 95% CI</span>
+            <span class="legend-item"><i class="leg-dot leg-miss"></i>缺测 · INVALID</span>
+            <span class="legend-item"><i class="leg-dot leg-cusum"></i>CUSUM 突变</span>
+          </div>
+          <span class="hig-badge hig-badge--sim">SIM 实时流</span>
+        </div>
+
+        <div class="canvas-wrap" ref="tempWrapRef">
+          <canvas
+            ref="tempCanvasRef"
+            class="env-canvas"
+            @mousemove="onCanvasMove"
+          ></canvas>
+          <div
+            v-if="tooltipData"
+            class="env-tooltip glass3d"
+            :style="{ left: `${tooltipPos.x}px`, top: `${tooltipPos.y}px` }"
+          >
+            <div class="tip-title tabular">t = {{ tooltipData.t }}s</div>
+            <div class="tip-row"><span>原始</span><strong class="tabular">{{ tooltipData.raw }}</strong></div>
+            <div class="tip-row"><span>Kalman</span><strong class="tabular">{{ tooltipData.kf }}</strong></div>
+            <div class="tip-row"><span>斜率 v</span><strong class="tabular">{{ tooltipData.v }}</strong></div>
+            <div class="tip-row"><span>光照</span><strong class="tabular">{{ tooltipData.lux }}</strong></div>
           </div>
         </div>
-        <div class="chart-controls" role="group" aria-label="时间窗">
-          <span class="controls-label">时间窗</span>
-          <button
-            v-for="option in WINDOW_OPTIONS"
-            :key="option.ms"
-            type="button"
-            class="window-button"
-            :aria-pressed="windowMs === option.ms"
-            @click="windowMs = option.ms"
-          >
-            {{ option.label }}
-          </button>
+
+        <div class="subchart-head">
+          <span>BH1750 光照度副图 (lx)</span>
+          <span class="tabular" style="color: var(--muted)">同步时间轴</span>
+        </div>
+        <div class="canvas-wrap canvas-wrap--lux" ref="luxWrapRef">
+          <canvas ref="luxCanvasRef" class="env-canvas env-canvas--lux"></canvas>
         </div>
       </div>
 
-      <div class="chart-legend" aria-label="曲线图例">
-        <span class="legend-item">
-          <i class="legend-line"></i>
-          有效值
-        </span>
-        <span class="legend-item">
-          <i class="legend-point"></i>
-          孤立有效点
-        </span>
-        <span class="legend-item">
-          <i class="legend-stale"></i>
-          过期 STALE（最近有效值）
-        </span>
-        <span class="legend-item">
-          <i class="legend-gap"></i>
-          缺测 INVALID（断线）
-        </span>
-      </div>
+      <aside class="hig-card env-controls">
+        <h2 class="panel-title">滤波与漂移检测参数</h2>
 
-      <EnvironmentChart :series="series" />
-    </section>
-
-    <section class="panel events-panel">
-      <div class="panel-head">
-        <div>
-          <h2>最近质量事件</h2>
-          <p class="panel-subtitle">
-            flags 含 INVALID 的样本记作缺测事件，不会画成 0°C 或其他假读数。
-          </p>
+        <div class="slider-group">
+          <div class="slider-label">
+            <span>观测噪声 R</span>
+            <strong class="tabular">{{ params.R.toFixed(2) }}</strong>
+          </div>
+          <input v-model.number="params.R" type="range" min="0.05" max="1.2" step="0.05" class="ios-range" />
+          <span class="slider-hint">越大越平滑，滞后略增</span>
         </div>
-        <span class="event-count">
-          {{ events.length ? `最近 ${events.length} 条` : '暂无' }}
-        </span>
-      </div>
 
-      <ul v-if="events.length" class="event-list">
-        <li
-          v-for="event in events"
-          :key="event.key"
-          class="event-row"
-          :class="event.status"
-        >
-          <span class="event-time">{{ formatMonotonic(event.t_mono_ms) }}</span>
-          <span class="event-kind">{{ ENV_KIND_META[event.kind].label }}</span>
-          <span class="event-status" :class="event.status">
-            {{ event.statusLabel }}
-          </span>
-        </li>
-      </ul>
-      <p v-else class="empty-note">当前还没有质量事件。</p>
-    </section>
+        <div class="slider-group">
+          <div class="slider-label">
+            <span>过程噪声 Q</span>
+            <strong class="tabular">{{ params.Q.toFixed(3) }}</strong>
+          </div>
+          <input v-model.number="params.Q" type="range" min="0.005" max="0.15" step="0.005" class="ios-range" />
+          <span class="slider-hint">越大越敏感，预测锥更宽</span>
+        </div>
 
-    <p class="mock-note">
-      <span class="mock-note-tag">SIM</span>
-      <span>
-        演示说明：页面启动时预填最近 15 分钟的确定性模拟 env 样本，并按 1
-        秒节拍继续追加（温度/湿度每 3 秒，照度每 1 秒）；模拟消息包含 INVALID
-        与 STALE。它不代表真实环境读数。后续接入 FastAPI / MQTT 时，只需要替换
-        数据源，页面字段与 flags 语义保持不变。当前提供 5 分钟、30 分钟和 2
-        小时时间窗；24 小时时间窗将在接入服务端历史后提供。
-      </span>
-    </p>
-  </div>
+        <div class="slider-group">
+          <div class="slider-label">
+            <span>CUSUM 阈值 h</span>
+            <strong class="tabular">{{ params.hThresh.toFixed(2) }}</strong>
+          </div>
+          <input v-model.number="params.hThresh" type="range" min="0.6" max="3.5" step="0.1" class="ios-range" />
+          <span class="slider-hint">越小越容易触发突变告警</span>
+        </div>
+
+        <div class="cusum-meters">
+          <h3 class="meter-head">双侧 CUSUM 累计量</h3>
+          <div class="meter-row">
+            <span>S⁺ (升温漂移)</span>
+            <strong class="tabular">{{ analysis.summary.sPos.toFixed(2) }} / {{ params.hThresh.toFixed(2) }}</strong>
+          </div>
+          <div class="meter-bar">
+            <div
+              class="meter-fill meter-fill--pos"
+              :style="{ width: `${Math.min(100, (analysis.summary.sPos / params.hThresh) * 100)}%` }"
+            ></div>
+          </div>
+
+          <div class="meter-row" style="margin-top: 10px">
+            <span>S⁻ (降温漂移)</span>
+            <strong class="tabular">{{ analysis.summary.sNeg.toFixed(2) }} / {{ params.hThresh.toFixed(2) }}</strong>
+          </div>
+          <div class="meter-bar">
+            <div
+              class="meter-fill meter-fill--neg"
+              :style="{ width: `${Math.min(100, (analysis.summary.sNeg / params.hThresh) * 100)}%` }"
+            ></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import EnvironmentChart from './EnvironmentChart.vue'
-import MetricIcon from './MetricIcon.vue'
-import MetricSparkline from './MetricSparkline.vue'
-import {
-  createMockEnvironmentStream,
-  DEFAULT_PREFILL_MS,
-  MOCK_TICK_MS,
-} from '../../api/mockEnvironment.js'
-import {
-  appendEnvironmentMessages,
-  createEnvironmentHistory,
-} from './environmentHistory.js'
-import {
-  buildEnvironmentSeries,
-  collectQualityEvents,
-  ENV_KIND_META,
-  ENV_KIND_ORDER,
-  formatMonotonic,
-  formatReading,
-  summarizeLatestByKind,
-} from './environmentSeries.js'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import LucideIcon from '../../components/LucideIcon.vue'
+import { workbenchStore } from '../../stores/workbenchStore.js'
+import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
 
-const WINDOW_OPTIONS = [
-  { label: '5 分钟', ms: 5 * 60 * 1000 },
-  { label: '30 分钟', ms: 30 * 60 * 1000 },
-  { label: '2 小时', ms: 2 * 60 * 60 * 1000 },
-]
-
-const selectedKind = ref('air_temperature')
-const windowMs = ref(WINDOW_OPTIONS[0].ms)
-const history = shallowRef(createEnvironmentHistory())
-
-const readings = computed(() => summarizeLatestByKind(history.value.messages))
-const currentMeta = computed(() => ENV_KIND_META[selectedKind.value])
-const seriesByKind = computed(() =>
-  Object.fromEntries(
-    ENV_KIND_ORDER.map((kind) => [
-      kind,
-      buildEnvironmentSeries(history.value.messages, kind, windowMs.value),
-    ]),
-  ),
-)
-const series = computed(() => seriesByKind.value[selectedKind.value])
-const events = computed(() => collectQualityEvents(history.value.messages, 6))
-const lastUpdateLabel = computed(() => {
-  const messages = history.value.messages
-  if (messages.length === 0) {
-    return '—'
-  }
-  return `启动后 ${formatMonotonic(messages[messages.length - 1].t_mono_ms)}`
+const rawBuffer = ref(seedEnvHistory(120))
+const streaming = ref(true)
+const params = reactive({
+  R: 0.25,
+  Q: 0.03,
+  kSlack: 0.18,
+  hThresh: 1.6,
 })
 
-let stream = null
-let unsubscribe = null
+const tempCanvasRef = ref(null)
+const luxCanvasRef = ref(null)
+const tempWrapRef = ref(null)
+const luxWrapRef = ref(null)
 
-function ingest(messages) {
-  if (!messages || messages.length === 0) {
-    return
-  }
-  history.value = appendEnvironmentMessages(history.value, messages)
-}
+const hoverIdx = ref(null)
+const tooltipPos = reactive({ x: 16, y: 16 })
 
-function stateLabel(state) {
+let tickTimer = null
+let seqT = 120
+let pendingMissing = 0
+let pendingHeat = 0
+let pendingZero = 0
+
+const analysis = computed(() =>
+  runKalmanCusum(rawBuffer.value, {
+    R: params.R,
+    Q: params.Q,
+    kSlack: params.kSlack,
+    hThresh: params.hThresh,
+    forecastLen: 30,
+  }),
+)
+
+const tooltipData = computed(() => {
+  if (hoverIdx.value === null) return null
+  const pts = analysis.value.points
+  const p = pts[hoverIdx.value]
+  if (!p) return null
   return {
-    empty: '等待数据',
-    valid: '有效',
-    invalid: '缺测',
-    stale: '过期',
-  }[state]
+    t: p.t,
+    raw: p.rawTemp === null ? '缺测 (INVALID)' : `${p.rawTemp.toFixed(2)} °C`,
+    kf: p.filtered === null ? '—' : `${p.filtered.toFixed(2)} °C`,
+    v: `${p.velocity >= 0 ? '+' : ''}${p.velocity.toFixed(3)} °C/s`,
+    lux: p.lux === null ? '缺测' : `${p.lux} lx`,
+  }
+})
+
+function fmtTemp(v) {
+  if (v === null || v === undefined || Number.isNaN(v)) return '—'
+  return `${v.toFixed(2)} °C`
 }
+
+function injectLuxHeatStep() {
+  pendingHeat = 18
+  workbenchStore.showToast('已注入光照→升温阶跃，观察 CUSUM S⁺ 与预测斜率')
+}
+
+function injectMissingGap() {
+  pendingMissing = 8
+  workbenchStore.showToast('已注入 8s 缺测断线，曲线将断开且不补零')
+}
+
+function injectValidZero() {
+  pendingZero = 6
+  workbenchStore.showToast('已注入合法 0.0°C 冰点采样（非缺测）')
+}
+
+function toggleStreaming() {
+  streaming.value = !streaming.value
+  workbenchStore.showToast(streaming.value ? '已恢复实时采样流' : '已暂停采样流')
+}
+
+function pushNextSample() {
+  const last = rawBuffer.value[rawBuffer.value.length - 1]
+  const prevTemp = last && typeof last.temp === 'number' ? last.temp : 23.2
+  const prevLux = last && typeof last.lux === 'number' ? last.lux : 340
+
+  let sample
+  if (pendingMissing > 0) {
+    pendingMissing -= 1
+    sample = { t: seqT, temp: null, lux: null, missing: true, label: 'INVALID' }
+  } else if (pendingZero > 0) {
+    pendingZero -= 1
+    sample = { t: seqT, temp: 0.0, lux: 180, missing: false, label: 'ZERO' }
+  } else if (pendingHeat > 0) {
+    pendingHeat -= 1
+    const nextLux = Math.min(1200, Math.round(prevLux + 40 + Math.sin(seqT) * 18))
+    const nextTemp = Number((prevTemp + 0.24 + Math.sin(seqT * 1.4) * 0.09).toFixed(2))
+    sample = { t: seqT, temp: nextTemp, lux: nextLux, missing: false, label: null }
+  } else {
+    const target = 24.4 + Math.sin(seqT / 15) * 0.45
+    const nextTemp = Number((prevTemp + (target - prevTemp) * 0.14 + Math.sin(seqT * 1.9) * 0.12).toFixed(2))
+    const nextLux = Math.max(0, Math.round(520 + Math.sin(seqT / 7) * 90 + Math.cos(seqT * 1.5) * 16))
+    sample = { t: seqT, temp: nextTemp, lux: nextLux, missing: false, label: null }
+  }
+
+  seqT += 1
+  const next = rawBuffer.value.slice(1)
+  next.push(sample)
+  rawBuffer.value = next
+}
+
+function setupCanvas(canvas, wrap) {
+  if (!canvas || !wrap) return null
+  const rect = wrap.getBoundingClientRect()
+  const dpr = window.devicePixelRatio || 1
+  const w = Math.max(260, Math.floor(rect.width))
+  const h = Math.max(120, Math.floor(rect.height))
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr
+    canvas.height = h * dpr
+  }
+  const ctx = canvas.getContext('2d')
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  return { ctx, w, h }
+}
+
+function onCanvasMove(ev) {
+  const wrap = tempWrapRef.value
+  if (!wrap) return
+  const rect = wrap.getBoundingClientRect()
+  const x = ev.clientX - rect.left
+  const padL = 46
+  const padR = 16
+  const plotW = Math.max(1, rect.width - padL - padR)
+  const totalSlots = analysis.value.points.length + analysis.value.forecast.length
+  const ratio = (x - padL) / plotW
+  const idx = Math.round(ratio * (totalSlots - 1))
+  if (idx >= 0 && idx < analysis.value.points.length) {
+    hoverIdx.value = idx
+    tooltipPos.x = Math.min(Math.max(12, x + 14), rect.width - 178)
+    tooltipPos.y = Math.max(12, ev.clientY - rect.top - 52)
+  } else {
+    hoverIdx.value = null
+  }
+}
+
+function drawCharts() {
+  const isDark = workbenchStore.theme === 'dark'
+  const gridColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'
+  const textColor = isDark ? '#a1a1aa' : '#6e6e73'
+
+  const pts = analysis.value.points
+  const fc = analysis.value.forecast
+  const total = pts.length + fc.length
+
+  // Temperature chart
+  const tc = setupCanvas(tempCanvasRef.value, tempWrapRef.value)
+  if (tc && total > 1) {
+    const { ctx, w, h } = tc
+    ctx.clearRect(0, 0, w, h)
+    const padL = 46
+    const padR = 16
+    const padT = 16
+    const padB = 26
+    const plotW = w - padL - padR
+    const plotH = h - padT - padB
+
+    let minT = Infinity
+    let maxT = -Infinity
+    for (const p of pts) {
+      if (p.rawTemp !== null) {
+        minT = Math.min(minT, p.rawTemp)
+        maxT = Math.max(maxT, p.rawTemp)
+      }
+      if (p.filtered !== null) {
+        minT = Math.min(minT, p.filtered)
+        maxT = Math.max(maxT, p.filtered)
+      }
+    }
+    for (const f of fc) {
+      minT = Math.min(minT, f.lower)
+      maxT = Math.max(maxT, f.upper)
+    }
+    if (!Number.isFinite(minT)) {
+      minT = 20
+      maxT = 28
+    }
+    const span = Math.max(2, maxT - minT)
+    minT -= span * 0.12
+    maxT += span * 0.12
+
+    const xOf = (idx) => padL + (idx / (total - 1)) * plotW
+    const yOf = (val) => padT + (1 - (val - minT) / (maxT - minT)) * plotH
+
+    // Grid
+    ctx.strokeStyle = gridColor
+    ctx.lineWidth = 1
+    ctx.fillStyle = textColor
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
+    for (let g = 0; g <= 4; g += 1) {
+      const y = padT + (g / 4) * plotH
+      const val = maxT - (g / 4) * (maxT - minT)
+      ctx.beginPath()
+      ctx.moveTo(padL, y)
+      ctx.lineTo(w - padR, y)
+      ctx.stroke()
+      ctx.fillText(`${val.toFixed(1)}°`, padL - 6, y)
+    }
+
+    // Missing hatched bands
+    let gapStart = null
+    for (let i = 0; i <= pts.length; i += 1) {
+      const isMiss = i < pts.length && pts[i].missing
+      if (isMiss && gapStart === null) gapStart = i
+      if (!isMiss && gapStart !== null) {
+        const x1 = xOf(gapStart)
+        const x2 = xOf(Math.max(gapStart, i - 1)) + Math.max(4, plotW / total)
+        ctx.save()
+        ctx.fillStyle = 'rgba(255, 59, 48, 0.12)'
+        ctx.fillRect(x1, padT, x2 - x1, plotH)
+        ctx.strokeStyle = 'rgba(255, 59, 48, 0.35)'
+        ctx.beginPath()
+        for (let sx = x1 - plotH; sx < x2 + plotH; sx += 8) {
+          ctx.moveTo(sx, padT)
+          ctx.lineTo(sx + plotH, padT + plotH)
+        }
+        ctx.clip()
+        ctx.stroke()
+        ctx.restore()
+        gapStart = null
+      }
+    }
+
+    // CUSUM alert markers
+    for (let i = 0; i < pts.length; i += 1) {
+      if (pts[i].cusumDir) {
+        const x = xOf(i)
+        ctx.fillStyle = pts[i].cusumDir === 'up' ? 'rgba(255, 149, 0, 0.18)' : 'rgba(10, 132, 255, 0.16)'
+        ctx.fillRect(x - 3, padT, 6, plotH)
+      }
+    }
+
+    // Forecast separator
+    const splitX = xOf(pts.length - 1)
+    ctx.save()
+    ctx.setLineDash([4, 4])
+    ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.24)'
+    ctx.beginPath()
+    ctx.moveTo(splitX, padT)
+    ctx.lineTo(splitX, padT + plotH)
+    ctx.stroke()
+    ctx.restore()
+
+    // Forecast 95% CI cone
+    if (fc.length > 0) {
+      ctx.beginPath()
+      ctx.moveTo(xOf(pts.length - 1), yOf(pts[pts.length - 1].filtered ?? fc[0].mean))
+      for (let i = 0; i < fc.length; i += 1) {
+        ctx.lineTo(xOf(pts.length + i), yOf(fc[i].upper))
+      }
+      for (let i = fc.length - 1; i >= 0; i -= 1) {
+        ctx.lineTo(xOf(pts.length + i), yOf(fc[i].lower))
+      }
+      ctx.closePath()
+      ctx.fillStyle = 'rgba(0, 122, 255, 0.14)'
+      ctx.fill()
+    }
+
+    // Raw temperature curve (breaks on missing)
+    ctx.beginPath()
+    let drawing = false
+    for (let i = 0; i < pts.length; i += 1) {
+      const val = pts[i].rawTemp
+      if (val === null) {
+        drawing = false
+        continue
+      }
+      const x = xOf(i)
+      const y = yOf(val)
+      if (!drawing) {
+        ctx.moveTo(x, y)
+        drawing = true
+      } else {
+        ctx.lineTo(x, y)
+      }
+    }
+    ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.34)' : 'rgba(60,60,67,0.34)'
+    ctx.lineWidth = 1.4
+    ctx.stroke()
+
+    // Kalman filtered curve
+    ctx.beginPath()
+    drawing = false
+    for (let i = 0; i < pts.length; i += 1) {
+      const val = pts[i].filtered
+      if (val === null) {
+        drawing = false
+        continue
+      }
+      const x = xOf(i)
+      const y = yOf(val)
+      if (!drawing) {
+        ctx.moveTo(x, y)
+        drawing = true
+      } else {
+        ctx.lineTo(x, y)
+      }
+    }
+    ctx.strokeStyle = '#007aff'
+    ctx.lineWidth = 2.4
+    ctx.stroke()
+
+    // Forecast mean dashed curve
+    if (fc.length > 0) {
+      ctx.save()
+      ctx.setLineDash([6, 4])
+      ctx.beginPath()
+      ctx.moveTo(xOf(pts.length - 1), yOf(pts[pts.length - 1].filtered ?? fc[0].mean))
+      for (let i = 0; i < fc.length; i += 1) {
+        ctx.lineTo(xOf(pts.length + i), yOf(fc[i].mean))
+      }
+      ctx.strokeStyle = '#0a84ff'
+      ctx.lineWidth = 2.2
+      ctx.stroke()
+      ctx.restore()
+    }
+
+    // Hover cursor
+    if (hoverIdx.value !== null && hoverIdx.value < pts.length) {
+      const hx = xOf(hoverIdx.value)
+      ctx.strokeStyle = 'rgba(0, 122, 255, 0.5)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(hx, padT)
+      ctx.lineTo(hx, padT + plotH)
+      ctx.stroke()
+    }
+
+    // X labels
+    ctx.fillStyle = textColor
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'top'
+    ctx.fillText('观测窗口', padL + (pts.length / total) * plotW * 0.5, padT + plotH + 6)
+    ctx.fillText('+30s 预测', splitX + (fc.length / total) * plotW * 0.5, padT + plotH + 6)
+  }
+
+  // Lux sub-chart
+  const lc = setupCanvas(luxCanvasRef.value, luxWrapRef.value)
+  if (lc && total > 1) {
+    const { ctx, w, h } = lc
+    ctx.clearRect(0, 0, w, h)
+    const padL = 46
+    const padR = 16
+    const padT = 10
+    const padB = 18
+    const plotW = w - padL - padR
+    const plotH = h - padT - padB
+    const maxLux = Math.max(1000, ...pts.map((p) => p.lux ?? 0))
+    const xOf = (idx) => padL + (idx / (total - 1)) * plotW
+    const yOf = (val) => padT + (1 - val / maxLux) * plotH
+
+    ctx.strokeStyle = gridColor
+    ctx.beginPath()
+    ctx.moveTo(padL, padT + plotH)
+    ctx.lineTo(w - padR, padT + plotH)
+    ctx.stroke()
+
+    ctx.fillStyle = textColor
+    ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif'
+    ctx.textAlign = 'right'
+    ctx.fillText(`${maxLux}`, padL - 6, padT + 8)
+    ctx.fillText('0', padL - 6, padT + plotH)
+
+    ctx.beginPath()
+    let drawing = false
+    for (let i = 0; i < pts.length; i += 1) {
+      const val = pts[i].lux
+      if (val === null) {
+        drawing = false
+        continue
+      }
+      const x = xOf(i)
+      const y = yOf(val)
+      if (!drawing) {
+        ctx.moveTo(x, y)
+        drawing = true
+      } else {
+        ctx.lineTo(x, y)
+      }
+    }
+    ctx.strokeStyle = '#ff9500'
+    ctx.lineWidth = 2
+    ctx.stroke()
+  }
+}
+
+watch([analysis, () => workbenchStore.theme, hoverIdx], () => {
+  drawCharts()
+})
 
 onMounted(() => {
-  stream = createMockEnvironmentStream({
-    prefillMs: DEFAULT_PREFILL_MS,
-    tickMs: MOCK_TICK_MS,
-  })
-  ingest(stream.initialMessages)
-  unsubscribe = stream.subscribe(ingest)
-  stream.start()
+  drawCharts()
+  window.addEventListener('resize', drawCharts)
+  tickTimer = setInterval(() => {
+    if (streaming.value) {
+      pushNextSample()
+    }
+  }, 1000)
 })
 
 onBeforeUnmount(() => {
-  unsubscribe?.()
-  stream?.stop()
+  window.removeEventListener('resize', drawCharts)
+  if (tickTimer) {
+    clearInterval(tickTimer)
+    tickTimer = null
+  }
 })
 </script>
 
 <style scoped>
-.environment-page {
+.env-page {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
-.page-heading {
+.scenario-strip {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 24px;
-  padding: 7px 2px 4px;
-}
-
-.heading-copy {
-  min-width: 0;
-  max-width: 760px;
-}
-
-.eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 0 10px;
-  color: var(--ember);
-  font-family: var(--font-mono);
-  font-size: 0.69rem;
-  font-weight: 700;
-  letter-spacing: 0.13em;
-}
-
-.eyebrow::before {
-  width: 22px;
-  height: 1px;
-  background: var(--ember);
-  content: "";
-}
-
-h1 {
-  margin: 0;
-  color: var(--brand);
-  font-family: var(--font-display);
-  font-size: clamp(2rem, 3.1vw, 2.7rem);
-  font-weight: 700;
-  line-height: 1.02;
-  letter-spacing: -0.025em;
-}
-
-.subtitle {
-  max-width: 88ch;
-  margin: 12px 0 0;
-  color: var(--muted);
-  font-size: 0.9rem;
-  line-height: 1.7;
-  text-wrap: pretty;
-}
-
-.sim-chip {
-  display: inline-flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: 8px;
-  margin-top: 4px;
-  padding: 7px 12px;
-  border: 1px solid rgba(11, 29, 51, 0.1);
-  border-radius: 999px;
-  background: rgba(255, 253, 248, 0.82);
-  color: var(--ink-soft);
-  font-size: 0.74rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
-  box-shadow: 0 4px 14px rgba(22, 40, 66, 0.05);
-}
-
-.sim-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ember);
-  animation: sim-pulse 2.5s ease-in-out infinite;
-}
-
-@keyframes sim-pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 3px rgba(213, 97, 46, 0.12);
-  }
-
-  50% {
-    box-shadow: 0 0 0 5px rgba(213, 97, 46, 0.035);
-  }
-}
-
-.session-bar {
-  display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 10px 0;
-  padding: 12px 16px;
-  border: 1px solid rgba(11, 29, 51, 0.14);
-  border-radius: 14px;
-  color: rgba(255, 255, 255, 0.92);
-  background: linear-gradient(135deg, #0b1d33 0%, #173b5b 100%);
-  box-shadow: 0 12px 26px rgba(11, 29, 51, 0.16);
-}
-
-.session-live {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
-  flex: 0 0 auto;
-  margin-right: 18px;
-  padding-right: 18px;
-  border-right: 1px solid rgba(255, 255, 255, 0.15);
-  color: #f6e8da;
-  font-size: 0.72rem;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
 }
 
-.session-pulse {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ember);
-  animation: sim-pulse 2.5s ease-in-out infinite;
-}
-
-.session-field {
-  display: inline-flex;
-  align-items: baseline;
-  flex: 0 0 auto;
-  gap: 8px;
-  margin-right: 18px;
-  padding-right: 18px;
-  border-right: 1px solid rgba(255, 255, 255, 0.12);
-  white-space: nowrap;
-}
-
-.session-field-last {
-  margin-right: 0;
-  padding-right: 0;
-  border-right: 0;
-}
-
-.session-label {
-  color: rgba(255, 255, 255, 0.55);
-  font-size: 0.7rem;
-  letter-spacing: 0.06em;
-}
-
-.session-bar strong {
-  color: #ffffff;
-  font-family: var(--font-mono);
-  font-size: 0.76rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  overflow-wrap: anywhere;
-}
-
-.metric-grid {
+.env-kpis {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
 }
 
-.metric-card {
-  position: relative;
+.env-kpi {
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-  padding: 16px 18px 14px;
-  overflow: hidden;
-  color: inherit;
-  text-align: left;
-  background:
-    radial-gradient(circle at 96% 0%, var(--metric-soft), transparent 52%),
-    var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  box-shadow: var(--shadow-soft);
-  cursor: pointer;
-  transition:
-    transform 180ms ease,
-    box-shadow 180ms ease,
-    border-color 180ms ease;
-}
-
-.metric-card::before {
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 3px;
-  background: linear-gradient(90deg, var(--metric-color), transparent);
-  content: "";
-  opacity: 0.85;
-}
-
-.metric-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 16px 32px rgba(22, 40, 66, 0.1);
-}
-
-.metric-card:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
-}
-
-.metric-card.active {
-  border-color: var(--metric-color);
-  box-shadow:
-    0 0 0 3px var(--metric-soft),
-    0 14px 30px rgba(22, 40, 66, 0.09);
-}
-
-.metric-top {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.metric-icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  padding: 8px;
-  color: var(--metric-color);
-  background: var(--metric-soft);
-  border: 1px solid rgba(11, 29, 51, 0.06);
-  border-radius: 11px;
-  transition:
-    color 180ms ease,
-    background-color 180ms ease;
-}
-
-.metric-card.active .metric-icon {
-  color: #ffffff;
-  background: var(--metric-color);
-}
-
-.metric-label {
-  color: var(--ink-soft);
-  font-size: 0.84rem;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-}
-
-.metric-main {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-width: 0;
-}
-
-.metric-value {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  color: var(--brand);
-  font-family: var(--font-display);
-  font-size: clamp(1.9rem, 2.6vw, 2.45rem);
-  font-variant-numeric: tabular-nums;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.metric-value small {
-  color: var(--muted);
-  font-family: var(--font-sans);
-  font-size: 0.7rem;
-  font-weight: 650;
-  letter-spacing: 0;
-}
-
-.metric-spark {
-  flex: 0 1 108px;
-  width: 108px;
-  min-width: 76px;
-  color: var(--metric-color);
-  opacity: 0.86;
-}
-
-.metric-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 2px;
-  padding-top: 10px;
-  border-top: 1px solid rgba(11, 29, 51, 0.07);
-  color: var(--muted);
-  font-size: 0.71rem;
-}
-
-.metric-meta > span:last-child {
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.metric-state,
-.event-status {
-  display: inline-flex;
-  align-items: center;
-  width: max-content;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 0.68rem;
-  font-weight: 750;
-  line-height: 1.55;
-  letter-spacing: 0.02em;
-}
-
-.metric-state.valid {
-  color: var(--success);
-  background: var(--success-soft);
-}
-
-.metric-state.stale,
-.event-status.stale {
-  color: var(--warning);
-  background: var(--warning-soft);
-}
-
-.metric-state.invalid,
-.event-status.invalid {
-  color: var(--danger);
-  background: var(--danger-soft);
-}
-
-.metric-state.empty {
-  color: var(--muted);
-  background: var(--surface-muted);
-}
-
-.panel {
-  padding: 19px 20px 20px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  box-shadow: var(--shadow);
-}
-
-.chart-panel {
-  position: relative;
-}
-
-.chart-panel::before {
-  position: absolute;
-  top: 0;
-  left: 20px;
-  width: 44px;
-  height: 3px;
-  border-radius: 0 0 3px 3px;
-  background: var(--metric-color);
-  content: "";
-}
-
-.panel-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 14px 24px;
-  margin-bottom: 12px;
-}
-
-.panel-title {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  min-width: 0;
-}
-
-.panel-icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  margin-top: 1px;
-  padding: 8px;
-  color: var(--metric-color);
-  background: var(--metric-soft);
-  border: 1px solid rgba(11, 29, 51, 0.06);
-  border-radius: 11px;
-}
-
-h2 {
-  margin: 0;
-  color: var(--brand);
-  font-size: 1.05rem;
-  font-weight: 750;
-  letter-spacing: -0.01em;
-}
-
-.panel-subtitle {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 0.8rem;
-  line-height: 1.6;
-  text-wrap: pretty;
-}
-
-.chart-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
   gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface-muted);
 }
 
-.controls-label {
-  margin-right: 2px;
-  padding-left: 6px;
+.env-kpi-label {
+  font-size: 0.78rem;
   color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.67rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  white-space: nowrap;
+  font-weight: 600;
 }
 
-.window-button {
-  padding: 6px 12px;
+.env-kpi-val {
+  font-size: 1.55rem;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+}
+
+.env-kpi-val.is-warm {
+  color: var(--ios-orange);
+}
+
+.env-kpi-sub {
+  font-size: 0.76rem;
   color: var(--muted);
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  font-size: 0.73rem;
-  font-weight: 650;
-  cursor: pointer;
-  transition:
-    color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 160ms ease;
 }
 
-.window-button:hover {
-  color: var(--brand);
-  background: var(--brand-soft);
+.env-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  gap: 16px;
+  align-items: start;
 }
 
-.window-button[aria-pressed="true"] {
-  color: #ffffff;
-  background: var(--brand);
-  box-shadow: 0 4px 10px rgba(11, 29, 51, 0.16);
+.chart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.window-button:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 1px;
+.chart-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .chart-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 15px;
-  margin: 4px 0 8px;
-  padding-top: 11px;
-  border-top: 1px solid rgba(11, 29, 51, 0.07);
-  color: var(--muted);
-  font-size: 0.73rem;
+  gap: 12px;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
 }
 
 .legend-item {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  white-space: nowrap;
 }
 
-.legend-line {
-  display: inline-block;
-  width: 18px;
-  border-top: 2px solid var(--metric-color);
+.leg-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
 }
 
-.legend-point {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--metric-color);
+.leg-raw { background: rgba(120, 120, 128, 0.55); }
+.leg-kf { background: #007aff; }
+.leg-fc { background: rgba(0, 122, 255, 0.35); border: 1px dashed #0a84ff; }
+.leg-miss { background: rgba(255, 59, 48, 0.35); }
+.leg-cusum { background: #ff9500; }
+
+.canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 290px;
 }
 
-.legend-stale {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border: 2px solid var(--metric-color);
-  border-radius: 50%;
-  background: var(--surface);
+.canvas-wrap--lux {
+  height: 120px;
 }
 
-.legend-gap {
-  display: inline-block;
-  width: 18px;
-  border-top: 2px dashed #b8ad9d;
+.env-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
-.events-panel {
-  padding-bottom: 16px;
+.subchart-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
 }
 
-.event-count {
-  padding: 5px 10px;
-  border: 1px solid rgba(11, 29, 51, 0.07);
-  border-radius: 999px;
-  background: var(--surface-muted);
-  color: var(--muted);
-  font-size: 0.71rem;
-  font-weight: 650;
-  white-space: nowrap;
+.env-tooltip {
+  position: absolute;
+  min-width: 156px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  color: #f5f5f7;
+  font-size: 0.76rem;
+  pointer-events: none;
+  z-index: 10;
 }
 
-.event-list {
+.tip-title {
+  font-weight: 700;
+  margin-bottom: 4px;
+  color: #7dd3fc;
+}
+
+.tip-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  line-height: 1.5;
+}
+
+.env-controls {
   display: flex;
   flex-direction: column;
-  margin: 6px 0 0;
-  padding: 0;
-  list-style: none;
+  gap: 14px;
 }
 
-.event-row {
-  position: relative;
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  padding: 11px 10px 11px 22px;
-  border-top: 1px solid rgba(11, 29, 51, 0.08);
-  font-size: 0.8rem;
-  border-radius: 8px;
-  transition: background-color 160ms ease;
-}
-
-.event-row:first-child {
-  border-top: 0;
-}
-
-.event-row::before {
-  position: absolute;
-  top: 50%;
-  left: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--muted-light);
-  content: "";
-  transform: translateY(-50%);
-}
-
-.event-row.invalid::before {
-  background: var(--danger);
-}
-
-.event-row.stale::before {
-  background: var(--warning);
-}
-
-.event-row:hover {
-  background: rgba(11, 29, 51, 0.025);
-}
-
-.event-time {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.71rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.event-kind {
-  color: var(--ink-soft);
-  font-weight: 650;
-}
-
-.empty-note,
-.mock-note {
-  color: var(--muted);
-  font-size: 0.78rem;
-  line-height: 1.65;
-}
-
-.empty-note {
-  margin: 6px 0 0;
-  padding: 14px;
-  border: 1px dashed var(--border);
-  border-radius: 12px;
-  background: rgba(248, 244, 236, 0.6);
-  text-align: center;
-}
-
-.mock-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
+.panel-title {
   margin: 0;
-  padding: 13px 15px;
-  background: rgba(255, 253, 248, 0.62);
-  border: 1px solid rgba(11, 29, 51, 0.1);
-  border-radius: 14px;
-}
-
-.mock-note-tag {
-  display: inline-flex;
-  flex: 0 0 auto;
-  margin-top: 2px;
-  padding: 3px 7px;
-  color: #ffffff;
-  background: var(--brand);
-  border-radius: 6px;
-  font-family: var(--font-mono);
-  font-size: 0.6rem;
+  font-size: 1rem;
   font-weight: 700;
-  letter-spacing: 0.12em;
 }
 
-@media (max-width: 860px) {
-  .page-heading {
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .sim-chip {
-    margin-top: 0;
-  }
-
-  .metric-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .panel {
-    padding: 16px;
-  }
+.slider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
-@media (max-width: 700px) {
-  .session-bar {
-    display: grid;
+.slider-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82rem;
+}
+
+.slider-hint {
+  font-size: 0.73rem;
+  color: var(--muted);
+}
+
+.cusum-meters {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.meter-head {
+  margin: 0 0 8px;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.meter-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.76rem;
+  margin-bottom: 4px;
+}
+
+.meter-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 220ms ease;
+}
+
+.meter-fill--pos {
+  background: linear-gradient(90deg, #ff9500, #ff3b30);
+}
+
+.meter-fill--neg {
+  background: linear-gradient(90deg, #34c759, #007aff);
+}
+
+@media (max-width: 1024px) {
+  .env-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 12px;
-    padding: 12px;
   }
-
-  .session-live {
-    grid-column: 1 / -1;
-    margin-right: 0;
-    padding: 0 0 8px;
-    border-right: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
-  }
-
-  .session-field {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    min-width: 0;
-    margin-right: 0;
-    padding-right: 0;
-    border-right: 0;
-    white-space: normal;
-  }
-
-  .session-field-last {
-    grid-column: 1 / -1;
-  }
-
-  .session-bar strong {
-    font-size: 0.73rem;
-  }
-
-  .chart-controls {
-    width: 100%;
-  }
-
-  .window-button {
-    flex: 1;
-    text-align: center;
-  }
-}
-
-@media (max-width: 520px) {
-  .metric-card {
-    padding: 15px 15px 13px;
-  }
-
-  .metric-main {
-    gap: 8px;
-  }
-
-  .metric-spark {
-    flex-basis: 88px;
-    width: 88px;
-  }
-
-  .metric-value {
-    font-size: 2rem;
-  }
-
-  .panel {
-    padding: 14px;
-  }
-
-  .chart-panel::before {
-    left: 14px;
-  }
-
-  .event-row {
-    grid-template-columns: 52px minmax(0, 1fr) auto;
-    gap: 8px;
-    padding-left: 20px;
-  }
-
-  .chart-legend {
-    gap: 8px 12px;
-    font-size: 0.7rem;
+  .env-layout {
+    grid-template-columns: 1fr;
   }
 }
 </style>

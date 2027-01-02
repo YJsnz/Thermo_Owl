@@ -2,91 +2,113 @@
   <section class="map-page">
     <div class="hig-page-head">
       <div>
-        <h1 class="hig-title">热场地图</h1>
-        <p class="hig-subtitle">地面热场伪彩、等温线与云台控制（W1 壳子，W2 接标定交互画布）</p>
+        <h1 class="hig-title">热场地图与双帧对比</h1>
+        <p class="hig-subtitle">
+          160×100 离屏热场渲染 · 等温线 / 掩码 / 热点十字 · 蛇形扫描轨迹 · 可拖拽液态玻璃工具栏
+        </p>
       </div>
-      <span class="hig-badge" :class="hasLiveBackend ? 'hig-badge--live' : 'hig-badge--sim'">
-        {{ hasLiveBackend ? 'LIVE API' : 'SIM 预览' }}
-      </span>
+      <div class="ios-segmented" role="tablist" aria-label="对比模式">
+        <button
+          v-for="c in compareModes"
+          :key="c.id"
+          type="button"
+          class="ios-seg-btn"
+          :class="{ 'ios-seg-btn--active': compareMode === c.id }"
+          @click="compareMode = c.id"
+        >
+          {{ c.label }}
+        </button>
+      </div>
     </div>
 
-    <div class="map-grid">
-      <div class="map-viewport">
-        <div class="map-canvas-mock" role="img" aria-label="热场光学暗箱视口">
-          <div class="map-contours"></div>
-          <div class="map-hotspot tabular">
-            <span class="hotspot-dot"></span>
-            <span>{{ activeLayerLabel }} · {{ hasLiveBackend ? '等待实测帧' : 'SIM 待接入' }}</span>
-          </div>
+    <div class="map-layout">
+      <div class="map-stage hig-card" ref="stageRef">
+        <canvas ref="mapCanvasRef" class="map-canvas"></canvas>
+
+        <div class="hud-top glass3d">
+          <span class="hud-chip"><strong>MODE</strong> {{ compareLabel }}</span>
+          <span class="hud-chip tabular"><strong>MAX</strong> {{ hotspot.temp.toFixed(1) }}°C</span>
+          <span class="hud-chip tabular"><strong>SCAN</strong> {{ Math.round(scanProgress * 100) }}%</span>
         </div>
 
-        <!-- Floating .glass3d Liquid Glass layer & STOP toolbar -->
-        <div class="map-toolbar glass3d">
-          <button
-            v-for="item in layers"
-            :key="item.id"
-            type="button"
-            class="glass-pill-btn"
-            :class="{ 'is-active': activeLayer === item.id }"
-            @click="activeLayer = item.id"
-          >
-            {{ item.label }}
+        <div class="colorbar glass3d" aria-label="色标范围">
+          <span class="tabular">{{ compareMode === 'diff' ? '+6.0°' : '42°C' }}</span>
+          <div class="colorbar-grad" :class="{ 'colorbar-grad--diff': compareMode === 'diff' }"></div>
+          <span class="tabular">{{ compareMode === 'diff' ? '-6.0°' : '18°C' }}</span>
+        </div>
+
+        <div
+          class="draggable-bar glass3d"
+          :style="{ left: `${barPos.x}px`, bottom: `${barPos.y}px` }"
+          @pointerdown="startDrag"
+          title="按住拖拽工具栏"
+        >
+          <button type="button" class="pill-action" @pointerdown.stop @click="toggleScan">
+            <LucideIcon :name="scanning ? 'octagon-x' : 'play'" :size="14" />
+            <span>{{ scanning ? '暂停扫描' : '开始扫描' }}</span>
           </button>
-          <span class="toolbar-sep" aria-hidden="true"></span>
-          <button type="button" class="glass-pill-btn glass-stop-btn" @click="notice = '已发出急停指令（W2 接真实串口/MQTT）'">
-            <LucideIcon name="octagon-x" :size="15" :stroke-width="2.3" />
-            <span>STOP</span>
+          <button type="button" class="pill-action" @pointerdown.stop @click="homeScan">
+            <LucideIcon name="home" :size="14" />
+            <span>回零</span>
+          </button>
+          <button type="button" class="pill-action" @pointerdown.stop @click="resetBar">
+            <LucideIcon name="crosshair" :size="14" />
+            <span>复位</span>
           </button>
         </div>
       </div>
 
-      <aside class="map-side">
-        <div class="hig-list">
-          <div class="hig-list-row">
-            <span class="hig-icon-badge hig-icon-badge--blue"><LucideIcon name="wifi" :size="17" /></span>
-            <div class="row-copy">
-              <strong>后端通信</strong>
-              <span>{{ hasLiveBackend ? 'FastAPI 在线' : '未连接，回退预览' }}</span>
-            </div>
+      <aside class="hig-card map-controls">
+        <h2 class="panel-title">图层叠加</h2>
+
+        <label class="layer-row">
+          <span>热力场渲染</span>
+          <span class="ios-switch">
+            <input v-model="layers.heat" type="checkbox" />
+            <span class="ios-switch-track"></span>
+          </span>
+        </label>
+        <label class="layer-row">
+          <span>等温线 Contour</span>
+          <span class="ios-switch">
+            <input v-model="layers.contour" type="checkbox" />
+            <span class="ios-switch-track"></span>
+          </span>
+        </label>
+        <label class="layer-row">
+          <span>未覆盖掩码 Mask</span>
+          <span class="ios-switch">
+            <input v-model="layers.mask" type="checkbox" />
+            <span class="ios-switch-track"></span>
+          </span>
+        </label>
+        <label class="layer-row">
+          <span>热点十字 Crosshair</span>
+          <span class="ios-switch">
+            <input v-model="layers.hotspot" type="checkbox" />
+            <span class="ios-switch-track"></span>
+          </span>
+        </label>
+        <label class="layer-row">
+          <span>蛇形扫描轨迹</span>
+          <span class="ios-switch">
+            <input v-model="layers.path" type="checkbox" />
+            <span class="ios-switch-track"></span>
+          </span>
+        </label>
+
+        <div class="opacity-block">
+          <div class="slider-label">
+            <span>热场不透明度</span>
+            <strong class="tabular">{{ Math.round(opacity * 100) }}%</strong>
           </div>
-          <div class="hig-list-row">
-            <span class="hig-icon-badge hig-icon-badge--orange"><LucideIcon name="thermometer" :size="17" /></span>
-            <div class="row-copy">
-              <strong>红外点测</strong>
-              <span class="tabular">{{ gimbalText }}</span>
-            </div>
-          </div>
-          <div class="hig-list-row">
-            <span class="hig-icon-badge hig-icon-badge--green"><LucideIcon name="crosshair" :size="17" /></span>
-            <div class="row-copy">
-              <strong>标定状态</strong>
-              <span>{{ thermalText }}</span>
-            </div>
-          </div>
+          <input v-model.number="opacity" type="range" min="0.25" max="1" step="0.05" class="ios-range" />
         </div>
 
-        <div class="hig-card map-actions">
-          <div class="metric-grid tabular">
-            <div><small>MAX</small><strong>--.-°C</strong></div>
-            <div><small>MIN</small><strong>--.-°C</strong></div>
-            <div><small>AIR</small><strong>--.-°C</strong></div>
-            <div><small>COV</small><strong>--%</strong></div>
-          </div>
-          <div class="action-row">
-            <button type="button" class="hig-btn" @click="notice = '回中指令将在 W2 接入云台控制接口'">
-              <LucideIcon name="home" :size="16" />
-              <span>回中</span>
-            </button>
-            <button type="button" class="hig-btn hig-btn--primary" @click="notice = '未标定时后端将拒绝实扫'">
-              <LucideIcon name="play" :size="16" />
-              <span>开始扫描</span>
-            </button>
-            <button type="button" class="hig-btn hig-btn--danger" @click="notice = '急停优先于一切扫描与显示任务'">
-              <LucideIcon name="octagon-x" :size="16" />
-              <span>急停</span>
-            </button>
-          </div>
-          <p v-if="notice" class="map-notice">{{ notice }}</p>
+        <div class="scan-meta">
+          <div class="meta-line"><span>云台角度</span><strong class="tabular">{{ panDeg }}° / {{ tiltDeg }}°</strong></div>
+          <div class="meta-line"><span>采样状态</span><strong>{{ scanning ? '扫描中 (SIM)' : '已就绪' }}</strong></div>
+          <div class="meta-line"><span>热点坐标</span><strong class="tabular">({{ hotspot.x }}, {{ hotspot.y }})</strong></div>
         </div>
       </aside>
     </div>
@@ -94,201 +116,470 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import LucideIcon from '../../components/LucideIcon.vue'
-import { fetchGimbalStatus, fetchThermalState } from '../../api/telemetryClient.js'
+import { workbenchStore } from '../../stores/workbenchStore.js'
 
-const layers = [
-  { id: 'heat', label: '热力' },
-  { id: 'lines', label: '等温线' },
-  { id: 'diff', label: '温差' },
-  { id: 'conf', label: '置信度' },
-  { id: 'risk', label: '风险' },
+const compareModes = [
+  { id: 'single', label: '单帧' },
+  { id: 'ab', label: 'A vs B' },
+  { id: 'diff', label: '温差 Δ' },
 ]
 
-const activeLayer = ref('heat')
-const hasLiveBackend = ref(false)
-const gimbalText = ref('等待连接云台状态')
-const thermalText = ref('未标定 · 禁止实扫')
-const notice = ref('')
+const compareMode = ref('single')
+const opacity = ref(0.92)
+const scanning = ref(true)
+const scanProgress = ref(0.64)
 
-const activeLayerLabel = computed(
-  () => layers.find((l) => l.id === activeLayer.value)?.label ?? '热力',
+const layers = reactive({
+  heat: true,
+  contour: true,
+  mask: true,
+  hotspot: true,
+  path: true,
+})
+
+const barPos = reactive({ x: 24, y: 18 })
+const stageRef = ref(null)
+const mapCanvasRef = ref(null)
+
+let dragState = null
+let rafId = null
+let offscreen = null
+let offCtx = null
+
+const FW = 160
+const FH = 100
+
+const compareLabel = computed(() => compareModes.find((m) => m.id === compareMode.value)?.label ?? '单帧')
+const hotspot = reactive({ x: 108, y: 42, temp: 39.4 })
+
+const panDeg = computed(() => (-45 + (scanProgress.value * 90)).toFixed(1))
+const tiltDeg = computed(() => (-18 + Math.sin(scanProgress.value * Math.PI * 6) * 24).toFixed(1))
+
+function tempA(x, y) {
+  const nx = x / FW
+  const ny = y / FH
+  const g1 = Math.exp(-(((nx - 0.67) ** 2) / 0.022 + ((ny - 0.42) ** 2) / 0.03))
+  const g2 = Math.exp(-(((nx - 0.28) ** 2) / 0.04 + ((ny - 0.66) ** 2) / 0.045))
+  return 19.5 + g1 * 19.9 + g2 * 9.2 + Math.sin(nx * 9) * 0.4
+}
+
+function tempB(x, y) {
+  const nx = x / FW
+  const ny = y / FH
+  const g1 = Math.exp(-(((nx - 0.56) ** 2) / 0.028 + ((ny - 0.46) ** 2) / 0.032))
+  const g2 = Math.exp(-(((nx - 0.30) ** 2) / 0.038 + ((ny - 0.62) ** 2) / 0.04))
+  return 19.8 + g1 * 15.8 + g2 * 11.4 + Math.cos(ny * 8) * 0.35
+}
+
+function heatColor(t) {
+  const u = Math.max(0, Math.min(1, t))
+  if (u < 0.25) return [24, Math.round(60 + u * 500), Math.round(140 + u * 360)]
+  if (u < 0.5) return [Math.round((u - 0.25) * 4 * 235), 210, Math.round(230 - (u - 0.25) * 4 * 180)]
+  if (u < 0.78) return [252, Math.round(210 - (u - 0.5) * 3.5 * 140), 34]
+  return [255, Math.round(70 + (u - 0.78) * 4.5 * 175), Math.round(34 + (u - 0.78) * 4.5 * 190)]
+}
+
+function diffColor(d) {
+  const u = Math.max(-1, Math.min(1, d / 6))
+  if (u >= 0) {
+    return [Math.round(240 + u * 15), Math.round(240 - u * 180), Math.round(240 - u * 195)]
+  }
+  const v = -u
+  return [Math.round(240 - v * 200), Math.round(240 - v * 110), Math.round(240 + v * 15)]
+}
+
+function renderOffscreen() {
+  if (!offscreen) {
+    offscreen = document.createElement('canvas')
+    offscreen.width = FW
+    offscreen.height = FH
+    offCtx = offscreen.getContext('2d')
+  }
+  const img = offCtx.createImageData(FW, FH)
+  const d = img.data
+
+  let maxVal = -Infinity
+  let mx = 0
+  let my = 0
+
+  for (let y = 0; y < FH; y += 1) {
+    for (let x = 0; x < FW; x += 1) {
+      const idx = (y * FW + x) * 4
+      const valA = tempA(x, y)
+      const valB = tempB(x, y)
+      let rgb
+
+      if (compareMode.value === 'ab') {
+        const useB = x >= FW / 2
+        const v = useB ? valB : valA
+        rgb = heatColor((v - 18) / 24)
+        if (!useB && valA > maxVal) { maxVal = valA; mx = x; my = y }
+      } else if (compareMode.value === 'diff') {
+        const dv = valA - valB
+        rgb = diffColor(dv)
+        if (Math.abs(dv) > maxVal) { maxVal = Math.abs(dv); mx = x; my = y }
+      } else {
+        rgb = heatColor((valA - 18) / 24)
+        if (valA > maxVal) { maxVal = valA; mx = x; my = y }
+      }
+
+      d[idx] = rgb[0]
+      d[idx + 1] = rgb[1]
+      d[idx + 2] = rgb[2]
+      d[idx + 3] = Math.round(255 * opacity.value)
+    }
+  }
+  offCtx.putImageData(img, 0, 0)
+  hotspot.x = mx
+  hotspot.y = my
+  hotspot.temp = compareMode.value === 'diff' ? tempA(mx, my) - tempB(mx, my) : tempA(mx, my)
+}
+
+function draw() {
+  const canvas = mapCanvasRef.value
+  const stage = stageRef.value
+  if (!canvas || !stage) return
+  const rect = stage.getBoundingClientRect()
+  const dpr = window.devicePixelRatio || 1
+  const w = Math.max(320, Math.floor(rect.width))
+  const h = Math.max(320, Math.floor(rect.height))
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr
+    canvas.height = h * dpr
+  }
+  const ctx = canvas.getContext('2d')
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, w, h)
+
+  ctx.fillStyle = '#0f141e'
+  ctx.fillRect(0, 0, w, h)
+
+  if (layers.heat) {
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(offscreen, 0, 0, w, h)
+  }
+
+  // A/B divider
+  if (compareMode.value === 'ab') {
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.moveTo(w / 2, 0)
+    ctx.lineTo(w / 2, h)
+    ctx.stroke()
+  }
+
+  // Contour lines
+  if (layers.contour) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)'
+    ctx.lineWidth = 1.2
+    const cx = w * 0.67
+    const cy = h * 0.42
+    ;[46, 86, 130].forEach((r) => {
+      ctx.beginPath()
+      ctx.ellipse(cx, cy, r * 1.15, r * 0.85, 0, 0, Math.PI * 2)
+      ctx.stroke()
+    })
+  }
+
+  // Uncovered hatched mask
+  if (layers.mask) {
+    ctx.save()
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.46)'
+    const mw = w * 0.14
+    const mh = h * 0.22
+    ctx.fillRect(0, 0, mw, mh)
+    ctx.strokeStyle = 'rgba(255,255,255,0.2)'
+    ctx.beginPath()
+    for (let sx = -mh; sx < mw + mh; sx += 10) {
+      ctx.moveTo(sx, 0)
+      ctx.lineTo(sx + mh, mh)
+    }
+    ctx.rect(0, 0, mw, mh)
+    ctx.clip()
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  // Serpentine scan path
+  if (layers.path) {
+    const rows = 5
+    const padX = w * 0.08
+    const padY = h * 0.12
+    const spanW = w - padX * 2
+    const spanH = h - padY * 2
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)'
+    ctx.lineWidth = 1.5
+    ctx.setLineDash([5, 5])
+    ctx.beginPath()
+    for (let r = 0; r < rows; r += 1) {
+      const y = padY + (r / (rows - 1)) * spanH
+      const x1 = r % 2 === 0 ? padX : padX + spanW
+      const x2 = r % 2 === 0 ? padX + spanW : padX
+      if (r === 0) ctx.moveTo(x1, y)
+      else ctx.lineTo(x1, y)
+      ctx.lineTo(x2, y)
+    }
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    // Current scan dot
+    const rFloat = scanProgress.value * (rows - 1)
+    const rIdx = Math.min(rows - 1, Math.floor(rFloat))
+    const local = rFloat - rIdx
+    const yDot = padY + (rFloat / (rows - 1)) * spanH
+    const xDot = rIdx % 2 === 0 ? padX + local * spanW : padX + (1 - local) * spanW
+    ctx.fillStyle = '#30d158'
+    ctx.beginPath()
+    ctx.arc(xDot, yDot, 6, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 2
+    ctx.stroke()
+  }
+
+  // Hotspot crosshair
+  if (layers.hotspot) {
+    const hx = (hotspot.x / FW) * w
+    const hy = (hotspot.y / FH) * h
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 1.8
+    ctx.beginPath()
+    ctx.arc(hx, hy, 12, 0, Math.PI * 2)
+    ctx.moveTo(hx - 18, hy)
+    ctx.lineTo(hx - 7, hy)
+    ctx.moveTo(hx + 7, hy)
+    ctx.lineTo(hx + 18, hy)
+    ctx.moveTo(hx, hy - 18)
+    ctx.lineTo(hx, hy - 7)
+    ctx.moveTo(hx, hy + 7)
+    ctx.lineTo(hx, hy + 18)
+    ctx.stroke()
+  }
+}
+
+function loop() {
+  if (scanning.value) {
+    scanProgress.value = (scanProgress.value + 0.0014) % 1
+  }
+  draw()
+  rafId = requestAnimationFrame(loop)
+}
+
+function toggleScan() {
+  scanning.value = !scanning.value
+  workbenchStore.showToast(scanning.value ? '已继续蛇形扫描' : '已暂停扫描')
+}
+
+function homeScan() {
+  scanProgress.value = 0
+  scanning.value = false
+  workbenchStore.showToast('云台已回零')
+}
+
+function resetBar() {
+  barPos.x = 24
+  barPos.y = 18
+}
+
+function startDrag(ev) {
+  dragState = {
+    startX: ev.clientX,
+    startY: ev.clientY,
+    origX: barPos.x,
+    origY: barPos.y,
+  }
+  window.addEventListener('pointermove', onDragMove)
+  window.addEventListener('pointerup', stopDrag)
+}
+
+function onDragMove(ev) {
+  if (!dragState || !stageRef.value) return
+  const rect = stageRef.value.getBoundingClientRect()
+  const dx = ev.clientX - dragState.startX
+  const dy = dragState.startY - ev.clientY
+  barPos.x = Math.max(12, Math.min(rect.width - 260, dragState.origX + dx))
+  barPos.y = Math.max(12, Math.min(rect.height - 64, dragState.origY + dy))
+}
+
+function stopDrag() {
+  dragState = null
+  window.removeEventListener('pointermove', onDragMove)
+  window.removeEventListener('pointerup', stopDrag)
+}
+
+watch([compareMode, opacity], () => {
+  renderOffscreen()
+  draw()
+})
+
+watch(
+  () => workbenchStore.emergencyStopSeq,
+  () => {
+    scanning.value = false
+  },
 )
 
-onMounted(async () => {
-  try {
-    const [g, t] = await Promise.all([
-      fetchGimbalStatus({ timeoutMs: 1800 }),
-      fetchThermalState({ timeoutMs: 1800 }),
-    ])
-    hasLiveBackend.value = true
-    gimbalText.value = g?.connected ? `云台已连接 · ${g.port ?? ''}` : '云台未连接'
-    thermalText.value = t?.running ? '扫描进行中' : '待机（需先确认标定）'
-  } catch {
-    hasLiveBackend.value = false
+onMounted(() => {
+  renderOffscreen()
+  rafId = requestAnimationFrame(loop)
+})
+
+onBeforeUnmount(() => {
+  stopDrag()
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId)
+    rafId = null
   }
 })
 </script>
 
 <style scoped>
-.map-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.8fr) minmax(280px, 1fr);
-  gap: 20px;
-}
-
-.map-viewport {
-  position: relative;
-  border-radius: 24px;
-  overflow: hidden;
-  min-height: 440px;
-  background: radial-gradient(circle at 60% 42%, #d95d22 0%, #3b1d5a 38%, #0c1622 76%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: var(--shadow);
-  display: grid;
-  place-items: center;
-}
-
-.map-canvas-mock {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  display: grid;
-  place-items: center;
-}
-
-.map-contours {
-  position: absolute;
-  inset: 0;
-  background-image:
-    repeating-radial-gradient(circle at 60% 42%, transparent 0 38px, rgba(255, 255, 255, 0.18) 38px 39px);
-  opacity: 0.6;
-}
-
-.map-hotspot {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  color: #f8fafc;
-  background: rgba(12, 22, 34, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  font-size: 0.85rem;
-  font-weight: 600;
-}
-
-.hotspot-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #ff9500;
-  box-shadow: 0 0 0 5px rgba(255, 149, 0, 0.28);
-}
-
-.map-toolbar {
-  position: absolute;
-  left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px;
-  border-radius: 999px;
-  max-width: calc(100% - 24px);
-}
-
-.glass-pill-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 0;
-  background: transparent;
-  color: rgba(248, 250, 252, 0.88);
-  font-size: 0.8rem;
-  font-weight: 600;
-  padding: 7px 12px;
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 200ms ease, color 200ms ease, transform 150ms ease;
-}
-
-.glass-pill-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.glass-pill-btn.is-active {
-  background: rgba(255, 255, 255, 0.92);
-  color: #0c1622;
-}
-
-.glass-stop-btn {
-  background: #ff3b30;
-  color: #ffffff;
-}
-
-.toolbar-sep {
-  width: 1px;
-  height: 20px;
-  background: rgba(255, 255, 255, 0.22);
-  margin: 0 3px;
-}
-
-.map-side {
+.map-page {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.row-copy {
+.map-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 16px;
+  align-items: start;
+}
+
+.map-stage {
+  position: relative;
+  height: 490px;
+  padding: 0;
+  overflow: hidden;
+  background: #0f141e;
+}
+
+.map-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.hud-top {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  color: #f5f5f7;
+  font-size: 0.76rem;
+}
+
+.hud-chip strong {
+  color: #7dd3fc;
+  margin-right: 4px;
+}
+
+.colorbar {
+  position: absolute;
+  top: 16px;
+  right: 16px;
   display: flex;
   flex-direction: column;
-  font-size: 0.86rem;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px;
+  border-radius: 14px;
+  color: #f5f5f7;
+  font-size: 0.7rem;
 }
 
-.row-copy span {
-  color: var(--muted);
-  font-size: 0.8rem;
+.colorbar-grad {
+  width: 12px;
+  height: 132px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fff5dc 0%, #ff5e22 28%, #f5d322 58%, #1d8cf8 100%);
 }
 
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
+.colorbar-grad--diff {
+  background: linear-gradient(180deg, #ff3b30 0%, #f0f0f0 50%, #007aff 100%);
 }
 
-.metric-grid small {
-  display: block;
-  color: var(--muted);
-  font-size: 0.72rem;
+.pill-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-size: 0.78rem;
   font-weight: 600;
+  cursor: pointer;
 }
 
-.metric-grid strong {
-  font-size: 1.2rem;
-  font-family: var(--font-mono);
+.pill-action:hover {
+  background: rgba(255, 255, 255, 0.2);
 }
 
-.action-row {
+.map-controls {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.map-notice {
-  margin: 12px 0 0;
-  color: var(--muted);
+.panel-title {
+  margin: 0 0 2px;
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+
+.layer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+
+.opacity-block {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.slider-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82rem;
+}
+
+.scan-meta {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   font-size: 0.78rem;
 }
 
-@media (max-width: 960px) {
-  .map-grid {
+.meta-line {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-soft);
+}
+
+@media (max-width: 1024px) {
+  .map-layout {
     grid-template-columns: 1fr;
+  }
+  .map-stage {
+    height: 380px;
   }
 }
 </style>
