@@ -2,21 +2,24 @@ import { describe, expect, it } from 'vitest'
 import { runKalmanCusum, seedEnvHistory } from '../src/views/environment/kalmanCusum.js'
 
 describe('kalmanCusum', () => {
-  it('seeds history with a missing gap and a lux-to-heat step', () => {
+  it('seeds history with a missing gap, humidity, and a lux-to-heat step', () => {
     const history = seedEnvHistory(120)
     expect(history).toHaveLength(120)
     expect(history[36].missing).toBe(true)
     expect(history[36].temp).toBeNull()
+    expect(history[36].humidity).toBeNull()
+    expect(typeof history[10].humidity).toBe('number')
     expect(history[119].temp).toBeGreaterThan(history[20].temp + 2)
   })
 
   it('tracks step upward and produces widening two-tier forecast fan and hindcasts', () => {
     const history = seedEnvHistory(120)
-    const res = runKalmanCusum(history, { R: 0.25, Q: 0.03, kSlack: 0.18, hThresh: 1.6, forecastLen: 30 })
+    const res = runKalmanCusum(history, { R: 0.45, Q: 0.015, kSlack: 0.18, hThresh: 1.6, forecastLen: 30 })
 
     expect(res.points).toHaveLength(120)
     expect(res.forecast).toHaveLength(30)
     expect(res.summary.latestTemp).toBeGreaterThan(25)
+    expect(typeof res.summary.latestHumidity).toBe('number')
     expect(res.forecast[29].std).toBeGreaterThan(res.forecast[0].std)
     expect(res.forecast[29].lower).toBeLessThan(res.forecast[29].lower50)
     expect(res.forecast[29].lower50).toBeLessThan(res.forecast[29].mean)
@@ -26,22 +29,37 @@ describe('kalmanCusum', () => {
     expect(res.hindcasts[0].points).toHaveLength(15)
   })
 
+  it('reduces high-frequency roughness with RTS smoothing', () => {
+    const history = seedEnvHistory(80)
+    const res = runKalmanCusum(history, { R: 0.45, Q: 0.015, forecastLen: 10 })
+
+    let rawDiff = 0
+    let smoothDiff = 0
+    for (let i = 2; i < 30; i += 1) {
+      rawDiff += Math.abs(res.points[i].rawTemp - res.points[i - 1].rawTemp)
+      smoothDiff += Math.abs(res.points[i].smoothed - res.points[i - 1].smoothed)
+    }
+    expect(smoothDiff).toBeLessThan(rawDiff)
+  })
+
   it('breaks cleanly on missing samples without dropping to zero', () => {
     const history = seedEnvHistory(60)
     const res = runKalmanCusum(history, { forecastLen: 10 })
 
     expect(res.points[35].missing).toBe(true)
     expect(res.points[35].rawTemp).toBeNull()
+    expect(res.points[35].humiditySmooth).toBeNull()
+    expect(res.points[35].luxSmooth).toBeNull()
     expect(res.points[35].filtered).toBeGreaterThan(20)
     expect(res.summary.missingCount).toBe(7)
   })
 
   it('preserves valid 0.0°C readings as non-missing measurements', () => {
     const series = [
-      { t: 0, temp: 1.0, lux: 100, missing: false },
-      { t: 1, temp: 0.0, lux: 100, missing: false },
-      { t: 2, temp: 0.0, lux: 100, missing: false },
-      { t: 3, temp: 0.0, lux: 100, missing: false },
+      { t: 0, temp: 1.0, lux: 100, humidity: 65, missing: false },
+      { t: 1, temp: 0.0, lux: 100, humidity: 66, missing: false },
+      { t: 2, temp: 0.0, lux: 100, humidity: 66, missing: false },
+      { t: 3, temp: 0.0, lux: 100, humidity: 67, missing: false },
     ]
     const res = runKalmanCusum(series, { forecastLen: 5 })
 
@@ -58,6 +76,7 @@ describe('kalmanCusum', () => {
         t: i,
         temp: i < 15 ? 22.0 : 26.5,
         lux: i < 15 ? 300 : 900,
+        humidity: i < 15 ? 56 : 48,
         missing: false,
       })
     }

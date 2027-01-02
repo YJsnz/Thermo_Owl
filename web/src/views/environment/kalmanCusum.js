@@ -7,6 +7,7 @@ export function seedEnvHistory(len = 120) {
         t,
         temp: null,
         lux: null,
+        humidity: null,
         missing: true,
         label: 'INVALID',
       })
@@ -17,15 +18,18 @@ export function seedEnvHistory(len = 120) {
     const lux = Math.max(0, Math.round(baseLux + Math.cos(i * 1.7) * 14))
 
     let temp = 22.8 + Math.sin(i / 14) * 0.28 + Math.sin(i * 1.9) * 0.14
+    let humidity = 56 + Math.cos(i / 16) * 1.6 + Math.sin(i * 1.3) * 0.9
     if (i >= 68) {
       const elapsed = i - 68
       temp += 3.6 * (1 - Math.exp(-elapsed / 12))
+      humidity -= 8.8 * (1 - Math.exp(-elapsed / 14))
     }
 
     out.push({
       t,
       temp: Number(temp.toFixed(2)),
       lux,
+      humidity: Number(Math.max(5, Math.min(99, humidity)).toFixed(1)),
       missing: false,
       label: null,
     })
@@ -35,10 +39,10 @@ export function seedEnvHistory(len = 120) {
 
 export function runKalmanCusum(
   rawBuffer,
-  { R = 0.25, Q = 0.03, kSlack = 0.18, hThresh = 1.6, forecastLen = 30 } = {},
+  { R = 0.45, Q = 0.015, kSlack = 0.18, hThresh = 1.6, forecastLen = 30 } = {},
 ) {
-  const rVar = Math.max(0.01, Number(R) || 0.25)
-  const qVar = Math.max(0.001, Number(Q) || 0.03)
+  const rVar = Math.max(0.01, Number(R) || 0.45)
+  const qVar = Math.max(0.001, Number(Q) || 0.015)
   const k = Math.max(0, Number(kSlack) || 0.18)
   const h = Math.max(0.2, Number(hThresh) || 1.6)
 
@@ -55,8 +59,14 @@ export function runKalmanCusum(
   let alertCount = 0
   let missingCount = 0
 
+  let emaLux = null
+  let emaRh = null
+  const LUX_ALPHA = 0.28
+  const RH_ALPHA = 0.25
+
   const points = []
   const hindcasts = []
+  const kfStates = []
 
   for (let i = 0; i < rawBuffer.length; i += 1) {
     const sample = rawBuffer[i]
@@ -66,30 +76,67 @@ export function runKalmanCusum(
       typeof sample.temp === 'number' &&
       Number.isFinite(sample.temp)
 
+    const rawLux =
+      sample != null && !sample.missing && typeof sample.lux === 'number' && Number.isFinite(sample.lux)
+        ? sample.lux
+        : null
+    const rawRh =
+      sample != null && !sample.missing && typeof sample.humidity === 'number' && Number.isFinite(sample.humidity)
+        ? sample.humidity
+        : null
+
+    if (rawLux === null) {
+      emaLux = null
+    } else {
+      emaLux = emaLux === null ? rawLux : emaLux + LUX_ALPHA * (rawLux - emaLux)
+    }
+
+    if (rawRh === null) {
+      emaRh = null
+    } else {
+      emaRh = emaRh === null ? rawRh : emaRh + RH_ALPHA * (rawRh - emaRh)
+    }
+
     if (!isValid) {
       missingCount += 1
+      let predT = xT
+      let predV = xV
+      let pp00 = p00
+      let pp01 = p01
+      let pp10 = p10
+      let pp11 = p11
+
       if (initialized) {
         // Predict only when measurement is missing
-        const nt = xT + xV
-        const nv = xV
-        const np00 = p00 + p01 + p10 + p11 + qVar
-        const np01 = p01 + p11
-        const np10 = p10 + p11
-        const np11 = p11 + qVar * 0.22
-        xT = nt
-        xV = nv
-        p00 = np00
-        p01 = np01
-        p10 = np10
-        p11 = np11
+        predT = xT + xV
+        predV = xV
+        pp00 = p00 + p01 + p10 + p11 + qVar
+        pp01 = p01 + p11
+        pp10 = p10 + p11
+        pp11 = p11 + qVar * 0.22
+        xT = predT
+        xV = predV
+        p00 = pp00
+        p01 = pp01
+        p10 = pp10
+        p11 = pp11
+        kfStates.push({ xT, xV, p00, p01, p10, p11, predT, predV, pp00, pp01, pp10, pp11 })
+      } else {
+        kfStates.push(null)
       }
+
       points.push({
         t: sample?.t ?? i,
         rawTemp: null,
-        lux: sample?.lux ?? null,
+        lux: rawLux,
+        luxSmooth: emaLux,
+        humidity: rawRh,
+        humiditySmooth: emaRh,
         missing: true,
         filtered: initialized ? xT : null,
+        smoothed: initialized ? xT : null,
         velocity: initialized ? xV : 0,
+        smoothedVelocity: initialized ? xV : 0,
         std: initialized ? Math.sqrt(Math.max(0, p00)) : 0,
         sPos,
         sNeg,
@@ -109,13 +156,32 @@ export function runKalmanCusum(
       p01 = 0
       p10 = 0
       p11 = 0.04
+      kfStates.push({
+        xT,
+        xV,
+        p00,
+        p01,
+        p10,
+        p11,
+        predT: xT,
+        predV: xV,
+        pp00: p00,
+        pp01: p01,
+        pp10: p10,
+        pp11: p11,
+      })
       points.push({
         t: sample.t ?? i,
         rawTemp: z,
-        lux: sample.lux ?? null,
+        lux: rawLux,
+        luxSmooth: emaLux,
+        humidity: rawRh,
+        humiditySmooth: emaRh,
         missing: false,
         filtered: xT,
+        smoothed: xT,
         velocity: xV,
+        smoothedVelocity: xV,
         std: Math.sqrt(Math.max(0, p00)),
         sPos: 0,
         sNeg: 0,
@@ -168,6 +234,8 @@ export function runKalmanCusum(
     p10 = pp10 - k1 * pp00
     p11 = Math.max(1e-6, pp11 - k1 * pp01)
 
+    kfStates.push({ xT, xV, p00, p01, p10, p11, predT, predV, pp00, pp01, pp10, pp11 })
+
     if (i >= 20 && i % 25 === 0 && i + 15 < rawBuffer.length) {
       const hPts = []
       for (let s = 1; s <= 15; s += 1) {
@@ -179,10 +247,15 @@ export function runKalmanCusum(
     points.push({
       t: sample.t ?? i,
       rawTemp: z,
-      lux: sample.lux ?? null,
+      lux: rawLux,
+      luxSmooth: emaLux,
+      humidity: rawRh,
+      humiditySmooth: emaRh,
       missing: false,
       filtered: xT,
+      smoothed: xT,
       velocity: xV,
+      smoothedVelocity: xV,
       std: Math.sqrt(Math.max(0, p00)),
       sPos,
       sNeg,
@@ -192,7 +265,67 @@ export function runKalmanCusum(
     })
   }
 
-  // Generate +forecastLen horizon forecast with widening 50% + 95% uncertainty cones
+  // ===== Rauch-Tung-Striebel (RTS) 2x2 Backward Smoother =====
+  if (kfStates.length >= 2) {
+    let sNextT = null
+    let sNextV = null
+    for (let i = kfStates.length - 1; i >= 0; i -= 1) {
+      const cur = kfStates[i]
+      if (!cur) continue
+      if (sNextT === null) {
+        sNextT = cur.xT
+        sNextV = cur.xV
+        points[i].smoothed = cur.xT
+        points[i].smoothedVelocity = cur.xV
+        continue
+      }
+      const next = kfStates[i + 1]
+      if (!next) {
+        sNextT = cur.xT
+        sNextV = cur.xV
+        points[i].smoothed = cur.xT
+        points[i].smoothedVelocity = cur.xV
+        continue
+      }
+      // A = P_k * F^T, F = [[1, 1], [0, 1]] -> F^T = [[1, 0], [1, 1]]
+      const a00 = cur.p00 + cur.p01
+      const a01 = cur.p01
+      const a10 = cur.p10 + cur.p11
+      const a11 = cur.p11
+
+      // Invert predicted covariance P_{k+1|k}
+      const det = next.pp00 * next.pp11 - next.pp01 * next.pp10
+      if (!Number.isFinite(det) || Math.abs(det) < 1e-9) {
+        sNextT = cur.xT
+        sNextV = cur.xV
+        points[i].smoothed = cur.xT
+        points[i].smoothedVelocity = cur.xV
+        continue
+      }
+      const inv00 = next.pp11 / det
+      const inv01 = -next.pp01 / det
+      const inv10 = -next.pp10 / det
+      const inv11 = next.pp00 / det
+
+      // Smoother gain G_k = A * P_{k+1|k}^{-1}
+      const g00 = a00 * inv00 + a01 * inv10
+      const g01 = a00 * inv01 + a01 * inv11
+      const g10 = a10 * inv00 + a11 * inv10
+      const g11 = a10 * inv01 + a11 * inv11
+
+      const dT = sNextT - next.predT
+      const dV = sNextV - next.predV
+      const smT = cur.xT + g00 * dT + g01 * dV
+      const smV = cur.xV + g10 * dT + g11 * dV
+
+      sNextT = smT
+      sNextV = smV
+      points[i].smoothed = smT
+      points[i].smoothedVelocity = smV
+    }
+  }
+
+  // Generate +forecastLen horizon forecast from causal forward state
   const forecast = []
   let fT = xT
   let fV = xV
@@ -236,6 +369,7 @@ export function runKalmanCusum(
       latestVelocity: lastPoint ? lastPoint.velocity : 0,
       latestRawTemp: lastPoint ? lastPoint.rawTemp : null,
       latestLux: lastPoint ? lastPoint.lux : null,
+      latestHumidity: lastPoint ? lastPoint.humidity : null,
       sPos: lastPoint ? lastPoint.sPos : 0,
       sNeg: lastPoint ? lastPoint.sNeg : 0,
       alertCount,

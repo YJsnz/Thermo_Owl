@@ -50,11 +50,18 @@
         <span class="env-kpi-sub tabular">+30s 预期: {{ fmtTemp(analysis.summary.forecastEndMean) }}</span>
       </article>
       <article class="hig-card env-kpi">
+        <span class="env-kpi-label">相对湿度 RH</span>
+        <strong class="env-kpi-val tabular is-cyan">
+          {{ analysis.summary.latestHumidity === null ? '缺测' : `${analysis.summary.latestHumidity.toFixed(1)}%` }}
+        </strong>
+        <span class="env-kpi-sub">DHT11 · EMA 平滑</span>
+      </article>
+      <article class="hig-card env-kpi">
         <span class="env-kpi-label">光照度 BH1750</span>
         <strong class="env-kpi-val tabular">
           {{ analysis.summary.latestLux === null ? '缺测' : `${analysis.summary.latestLux} lx` }}
         </strong>
-        <span class="env-kpi-sub">与温度、CUSUM 严格同轴</span>
+        <span class="env-kpi-sub">与温度、湿度严格同轴</span>
       </article>
       <article class="hig-card env-kpi">
         <span class="env-kpi-label">CUSUM / 缺测统计</span>
@@ -76,6 +83,14 @@
             <span class="legend-item"><i class="leg-dot leg-miss"></i>信号中断</span>
           </div>
           <div class="chart-toggles">
+            <button
+              type="button"
+              class="mini-toggle"
+              :class="{ 'mini-toggle--on': useRtsSmooth }"
+              @click="useRtsSmooth = !useRtsSmooth"
+            >
+              RTS 平滑
+            </button>
             <button
               type="button"
               class="mini-toggle"
@@ -116,7 +131,8 @@
             </template>
             <template v-else>
               <div class="tip-row"><span>原始</span><strong class="tabular">{{ tooltipData.raw }}</strong></div>
-              <div class="tip-row"><span>Kalman</span><strong class="tabular">{{ tooltipData.kf }}</strong></div>
+              <div class="tip-row"><span>{{ useRtsSmooth ? 'RTS平滑' : 'Kalman' }}</span><strong class="tabular">{{ tooltipData.kf }}</strong></div>
+              <div class="tip-row"><span>湿度 RH</span><strong class="tabular">{{ tooltipData.rh }}</strong></div>
               <div class="tip-row"><span>斜率 v</span><strong class="tabular">{{ tooltipData.v }}</strong></div>
               <div class="tip-row"><span>S⁺ / S⁻</span><strong class="tabular">{{ tooltipData.cusum }}</strong></div>
               <div class="tip-row"><span>光照</span><strong class="tabular">{{ tooltipData.lux }}</strong></div>
@@ -137,10 +153,14 @@
           ></canvas>
         </div>
 
-        <!-- Track 3: Synchronized BH1750 Lux Area Track -->
+        <!-- Track 3: Synchronized Dual-Y BH1750 Lux + DHT11 Humidity Track -->
         <div class="subchart-head">
-          <span>BH1750 光照度副图 (lx)</span>
-          <span class="tabular" style="color: var(--muted)">三轨同步十字线</span>
+          <span>
+            <i class="sub-dot sub-dot--lux"></i>BH1750 光照度 (lx)
+            &nbsp;&nbsp;
+            <i class="sub-dot sub-dot--rh"></i>DHT11 相对湿度 (RH %)
+          </span>
+          <span class="tabular" style="color: var(--muted)">双纵轴 · EMA 平滑</span>
         </div>
         <div class="canvas-wrap canvas-wrap--lux" ref="luxWrapRef">
           <canvas
@@ -218,11 +238,12 @@ import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
 
 const rawBuffer = ref(seedEnvHistory(120))
 const streaming = ref(true)
+const useRtsSmooth = ref(true)
 const showHindcast = ref(true)
 const showResiduals = ref(true)
 const params = reactive({
-  R: 0.25,
-  Q: 0.03,
+  R: 0.45,
+  Q: 0.015,
   kSlack: 0.18,
   hThresh: 1.6,
 })
@@ -268,12 +289,15 @@ const tooltipData = computed(() => {
 
   if (idx >= 0 && idx < pts.length) {
     const p = pts[idx]
+    const kfVal = useRtsSmooth.value ? p.smoothed : p.filtered
+    const velVal = useRtsSmooth.value ? p.smoothedVelocity : p.velocity
     return {
       isForecast: false,
       title: `观测 · t = ${p.t}s`,
       raw: p.rawTemp === null ? '缺测 (INVALID)' : `${p.rawTemp.toFixed(2)} °C`,
-      kf: p.filtered === null ? '—' : `${p.filtered.toFixed(2)} °C`,
-      v: `${p.velocity >= 0 ? '+' : ''}${p.velocity.toFixed(3)} °C/s`,
+      kf: kfVal === null ? '—' : `${kfVal.toFixed(2)} °C`,
+      rh: p.humidity === null ? '缺测' : `${p.humidity.toFixed(1)}%`,
+      v: `${velVal >= 0 ? '+' : ''}${velVal.toFixed(3)} °C/s`,
       cusum: `${(p.sPosPeak ?? p.sPos).toFixed(2)} / ${(p.sNegPeak ?? p.sNeg).toFixed(2)}`,
       lux: p.lux === null ? '缺测' : `${p.lux} lx`,
     }
@@ -323,24 +347,28 @@ function pushNextSample() {
   const last = rawBuffer.value[rawBuffer.value.length - 1]
   const prevTemp = last && typeof last.temp === 'number' ? last.temp : 23.2
   const prevLux = last && typeof last.lux === 'number' ? last.lux : 340
+  const prevRh = last && typeof last.humidity === 'number' ? last.humidity : 52
 
   let sample
   if (pendingMissing > 0) {
     pendingMissing -= 1
-    sample = { t: seqT, temp: null, lux: null, missing: true, label: 'INVALID' }
+    sample = { t: seqT, temp: null, lux: null, humidity: null, missing: true, label: 'INVALID' }
   } else if (pendingZero > 0) {
     pendingZero -= 1
-    sample = { t: seqT, temp: 0.0, lux: 180, missing: false, label: 'ZERO' }
+    sample = { t: seqT, temp: 0.0, lux: 180, humidity: 68.0, missing: false, label: 'ZERO' }
   } else if (pendingHeat > 0) {
     pendingHeat -= 1
     const nextLux = Math.min(1200, Math.round(prevLux + 40 + Math.sin(seqT) * 18))
     const nextTemp = Number((prevTemp + 0.24 + Math.sin(seqT * 1.4) * 0.09).toFixed(2))
-    sample = { t: seqT, temp: nextTemp, lux: nextLux, missing: false, label: null }
+    const nextRh = Number(Math.max(15, prevRh - 0.55 + Math.cos(seqT * 1.2) * 0.25).toFixed(1))
+    sample = { t: seqT, temp: nextTemp, lux: nextLux, humidity: nextRh, missing: false, label: null }
   } else {
     const target = 24.4 + Math.sin(seqT / 15) * 0.45
     const nextTemp = Number((prevTemp + (target - prevTemp) * 0.14 + Math.sin(seqT * 1.9) * 0.12).toFixed(2))
     const nextLux = Math.max(0, Math.round(520 + Math.sin(seqT / 7) * 90 + Math.cos(seqT * 1.5) * 16))
-    sample = { t: seqT, temp: nextTemp, lux: nextLux, missing: false, label: null }
+    const targetRh = 51.5 - Math.sin(seqT / 15) * 2.2
+    const nextRh = Number(Math.max(5, Math.min(99, prevRh + (targetRh - prevRh) * 0.14 + Math.cos(seqT * 1.4) * 0.4)).toFixed(1))
+    sample = { t: seqT, temp: nextTemp, lux: nextLux, humidity: nextRh, missing: false, label: null }
   }
 
   seqT += 1
@@ -365,26 +393,59 @@ function setupCanvas(canvas, wrap) {
 }
 
 function traceSmoothSegment(ctx, seg) {
-  if (seg.length === 0) return
+  const n = seg.length
+  if (n === 0) return
   ctx.moveTo(seg[0].x, seg[0].y)
-  if (seg.length === 1) {
+  if (n === 1) {
     ctx.lineTo(seg[0].x + 0.1, seg[0].y)
     return
   }
-  if (seg.length === 2) {
+  if (n === 2) {
     ctx.lineTo(seg[1].x, seg[1].y)
     return
   }
-  for (let i = 0; i < seg.length - 1; i += 1) {
-    const p0 = seg[Math.max(0, i - 1)]
-    const p1 = seg[i]
-    const p2 = seg[i + 1]
-    const p3 = seg[Math.min(seg.length - 1, i + 2)]
-    const cp1x = p1.x + (p2.x - p0.x) / 6
-    const cp1y = p1.y + (p2.y - p0.y) / 6
-    const cp2x = p2.x - (p3.x - p1.x) / 6
-    const cp2y = p2.y - (p3.y - p1.y) / 6
-    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y)
+  // Fritsch-Carlson monotone cubic Hermite interpolation (zero overshoot)
+  const d = new Array(n - 1)
+  const dx = new Array(n - 1)
+  for (let i = 0; i < n - 1; i += 1) {
+    dx[i] = seg[i + 1].x - seg[i].x
+    d[i] = Math.abs(dx[i]) > 1e-6 ? (seg[i + 1].y - seg[i].y) / dx[i] : 0
+  }
+  const m = new Array(n)
+  m[0] = d[0]
+  m[n - 1] = d[n - 2]
+  for (let i = 1; i < n - 1; i += 1) {
+    if (d[i - 1] * d[i] <= 0) {
+      m[i] = 0
+    } else {
+      m[i] = (d[i - 1] + d[i]) * 0.5
+    }
+  }
+  for (let i = 0; i < n - 1; i += 1) {
+    if (d[i] === 0) {
+      m[i] = 0
+      m[i + 1] = 0
+    } else {
+      const a = m[i] / d[i]
+      const b = m[i + 1] / d[i]
+      const s = a * a + b * b
+      if (s > 9) {
+        const t = 3 / Math.sqrt(s)
+        m[i] = t * a * d[i]
+        m[i + 1] = t * b * d[i]
+      }
+    }
+  }
+  for (let i = 0; i < n - 1; i += 1) {
+    const h = dx[i] / 3
+    ctx.bezierCurveTo(
+      seg[i].x + h,
+      seg[i].y + m[i] * h,
+      seg[i + 1].x - h,
+      seg[i + 1].y - m[i + 1] * h,
+      seg[i + 1].x,
+      seg[i + 1].y,
+    )
   }
 }
 
@@ -618,19 +679,20 @@ function drawCharts() {
       ctx.fill()
     }
 
-    // Build continuous valid segments for Kalman smooth spline
+    // Build continuous valid segments for Kalman / RTS smooth spline
     const segments = []
     let curSeg = []
     for (let i = 0; i < pts.length; i += 1) {
       const p = pts[i]
-      if (p.missing || p.filtered === null) {
+      const val = useRtsSmooth.value ? p.smoothed : p.filtered
+      if (p.missing || val === null) {
         if (curSeg.length > 0) {
           segments.push(curSeg)
           curSeg = []
         }
         continue
       }
-      curSeg.push({ x: xOf(i), y: yOf(p.filtered) })
+      curSeg.push({ x: xOf(i), y: yOf(val) })
     }
     if (curSeg.length > 0) segments.push(curSeg)
 
@@ -855,7 +917,7 @@ function drawCharts() {
     }
   }
 
-  // ===== Track 3: Synchronized BH1750 Lux Area Track =====
+  // ===== Track 3: Synchronized Dual-Y BH1750 Lux + DHT11 Humidity Track =====
   const lc = setupCanvas(luxCanvasRef.value, luxWrapRef.value)
   if (lc && total > 1) {
     const { ctx, w, h } = lc
@@ -864,9 +926,10 @@ function drawCharts() {
     const padB = 16
     const plotW = w - padL - padR
     const plotH = h - padT - padB
-    const maxLux = Math.max(1000, ...pts.map((p) => p.lux ?? 0))
+    const maxLux = Math.max(1000, ...pts.map((p) => p.luxSmooth ?? p.lux ?? 0))
     const xOf = (idx) => padL + (idx / (total - 1)) * plotW
-    const yOf = (val) => padT + (1 - val / maxLux) * plotH
+    const yLux = (val) => padT + (1 - val / maxLux) * plotH
+    const yRh = (val) => padT + (1 - Math.max(0, Math.min(100, val)) / 100) * plotH
 
     ctx.strokeStyle = gridColor
     ctx.beginPath()
@@ -877,24 +940,31 @@ function drawCharts() {
     ctx.fillStyle = textColor
     ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif'
     ctx.textAlign = 'right'
-    ctx.fillText(`${maxLux}`, padL - 6, padT + 8)
+    ctx.fillText(`${Math.round(maxLux)}`, padL - 6, padT + 8)
     ctx.fillText('0', padL - 6, padT + plotH)
 
+    // Right axis labels for RH %
+    ctx.fillStyle = isDark ? '#7dd3fc' : '#0284c7'
+    ctx.textAlign = 'left'
+    ctx.fillText('100%', w - padR + 2, padT + 8)
+    ctx.fillText('0%', w - padR + 2, padT + plotH)
+
     const luxGrad = ctx.createLinearGradient(0, padT, 0, padT + plotH)
-    luxGrad.addColorStop(0, 'rgba(255, 196, 46, 0.32)')
+    luxGrad.addColorStop(0, 'rgba(255, 196, 46, 0.28)')
     luxGrad.addColorStop(1, 'rgba(255, 149, 0, 0.02)')
 
     const luxSegs = []
     let curLux = []
     for (let i = 0; i < pts.length; i += 1) {
-      if (pts[i].lux === null) {
+      const lv = pts[i].luxSmooth ?? pts[i].lux
+      if (lv === null) {
         if (curLux.length > 0) {
           luxSegs.push(curLux)
           curLux = []
         }
         continue
       }
-      curLux.push({ x: xOf(i), y: yOf(pts[i].lux) })
+      curLux.push({ x: xOf(i), y: yLux(lv) })
     }
     if (curLux.length > 0) luxSegs.push(curLux)
 
@@ -912,6 +982,30 @@ function drawCharts() {
       traceSmoothSegment(ctx, seg)
       ctx.strokeStyle = '#ff9f0a'
       ctx.lineWidth = 2
+      ctx.stroke()
+    }
+
+    // Humidity smooth curve (RH %)
+    const rhSegs = []
+    let curRh = []
+    for (let i = 0; i < pts.length; i += 1) {
+      const rv = pts[i].humiditySmooth ?? pts[i].humidity
+      if (rv === null || rv === undefined) {
+        if (curRh.length > 0) {
+          rhSegs.push(curRh)
+          curRh = []
+        }
+        continue
+      }
+      curRh.push({ x: xOf(i), y: yRh(rv) })
+    }
+    if (curRh.length > 0) rhSegs.push(curRh)
+
+    for (const seg of rhSegs) {
+      ctx.beginPath()
+      traceSmoothSegment(ctx, seg)
+      ctx.strokeStyle = isDark ? '#38bdf8' : '#0ea5e9'
+      ctx.lineWidth = 2.1
       ctx.stroke()
     }
 
@@ -935,7 +1029,7 @@ function animatePulse() {
   rafId = requestAnimationFrame(animatePulse)
 }
 
-watch([analysis, () => workbenchStore.theme, hoverSlot, showHindcast, showResiduals], () => {
+watch([analysis, () => workbenchStore.theme, hoverSlot, showHindcast, showResiduals, useRtsSmooth], () => {
   drawCharts()
 })
 
@@ -980,12 +1074,12 @@ onBeforeUnmount(() => {
 
 .env-kpis {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .env-kpi {
-  padding: 16px 18px;
+  padding: 15px 16px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -998,7 +1092,7 @@ onBeforeUnmount(() => {
 }
 
 .env-kpi-val {
-  font-size: 1.55rem;
+  font-size: 1.45rem;
   letter-spacing: -0.025em;
   color: var(--ink);
 }
@@ -1006,6 +1100,21 @@ onBeforeUnmount(() => {
 .env-kpi-val.is-warm {
   color: var(--ios-orange);
 }
+
+.env-kpi-val.is-cyan {
+  color: #0ea5e9;
+}
+
+.sub-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.sub-dot--lux { background: #ff9f0a; }
+.sub-dot--rh { background: #0ea5e9; }
 
 .env-kpi-sub {
   font-size: 0.76rem;
