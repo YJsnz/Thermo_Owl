@@ -462,6 +462,7 @@ import {
   applyGimbalHomography,
   armGimbal,
   buildWsUrl,
+  checkGimbalCorners,
   connectGimbal,
   disconnectGimbal,
   drawGimbalSquare,
@@ -1249,8 +1250,20 @@ async function drawSquare() {
   workbenchStore.showToast('[SIM] 正在执行正方形轨迹演示')
 }
 
-function fivePointCheck() {
-  logTerm('[TX] CHECK5 → 五点校验完成')
+async function fivePointCheck() {
+  if (isRealHardware.value) {
+    try {
+      await checkGimbalCorners({ timeoutMs: 4000 })
+      logTerm('[RX] CORNERS → OK')
+      workbenchStore.showToast('真实云台正在执行五点/四角校验')
+      return
+    } catch (err) {
+      logTerm(`[ERR] CORNERS 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`五点校验失败：${err?.message || '请先授权并标定'}`)
+      return
+    }
+  }
+  logTerm('[SIM] CHECK5 → 五点校验完成')
   workbenchStore.showToast('五点校验完成（SIM）')
 }
 
@@ -1323,9 +1336,18 @@ async function refreshHistory() {
           name: v.name || `cal_v${v.cal_id ?? v.id}`,
           rmse: v.rmse_mm ?? v.rmse ?? '—',
           time: v.created_at || 'SQLite',
-          active: Boolean(v.active),
+          active: Boolean(v.is_active ?? v.active),
+          homography: v.homography || null,
+          clearanceVerified: Boolean(v.clearance_verified),
         }))
-        logTerm(`[RX] CAL LIST refreshed (${calVersions.value.length} versions)`)
+        const activeVer = calVersions.value.find((v) => v.active && v.homography)
+        if (activeVer) {
+          activeCalId.value = activeVer.id
+          solvedHomography.value = activeVer.homography
+          if (activeVer.clearanceVerified) clearanceVerified.value = true
+          calApplied.value = true
+        }
+        logTerm(`[RX] CAL LIST refreshed (${calVersions.value.length} versions${activeVer ? `, active=#${activeVer.id}` : ''})`)
         return
       }
     } catch {
@@ -1337,8 +1359,11 @@ async function refreshHistory() {
 
 function activateVersion(v) {
   calVersions.value.forEach((x) => { x.active = x.id === v.id })
+  activeCalId.value = v.id
+  solvedHomography.value = v.homography || null
+  if (v.clearanceVerified) clearanceVerified.value = true
   calApplied.value = true
-  workbenchStore.showToast(`已激活版本 #${v.id}`)
+  workbenchStore.showToast(`已选中版本 #${v.id}`)
 }
 
 async function startThermalScan() {

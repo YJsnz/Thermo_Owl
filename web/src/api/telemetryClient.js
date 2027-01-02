@@ -57,7 +57,14 @@ export async function fetchJson(path, options = {}) {
       },
     })
     if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status} for ${path}`)
+      let detail = ''
+      try {
+        const errBody = await resp.json()
+        if (errBody?.detail) detail = `: ${String(errBody.detail)}`
+      } catch {
+        // non-JSON error body
+      }
+      throw new Error(`HTTP ${resp.status} for ${path}${detail}`)
     }
     return await resp.json()
   } finally {
@@ -224,6 +231,10 @@ export function drawGimbalSquare(laps = 1, opts = {}) {
     body: JSON.stringify({ laps }),
     ...opts,
   })
+}
+
+export function checkGimbalCorners(opts = {}) {
+  return fetchJson('/api/v1/gimbal/corners', { method: 'POST', ...opts })
 }
 
 export function fetchThermalHistory(opts = {}) {
