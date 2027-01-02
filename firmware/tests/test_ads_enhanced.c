@@ -62,6 +62,19 @@ static void test_e01_v2_config_validation(void)
           "E01 set v2 config on non-ADS policy -> PARAM");
 
     CHECK(scheduler_set_ads_v2_config(s, NULL) == OWL_OK, "E01 NULL resets to legacy");
+    ads_v2_config_init_default(&v2);
+    CHECK(scheduler_set_ads_v2_config(s, &v2) == OWL_OK, "E01 re-enable v2 before release");
+    ops->on_release(s, TASK_ID_SENSOR, 0u);
+    CHECK(scheduler_set_ads_v2_config(s, NULL) == OWL_ERR_STATE,
+          "E01 late reset after release -> STATE");
+    CHECK(scheduler_set_ads_v2_config(s, &v2) == OWL_ERR_STATE,
+          "E01 late reconfigure after release -> STATE");
+    {
+        sched_impl_t *impl = sched_impl_from_public(s);
+        CHECK(impl->v2_cfg.flags == ADS_FLAG_ENHANCED_ALL &&
+              impl->jobs[0].vdeadline_ms == 75u,
+              "E01 live v2 flags and virtual deadline untouched by rejected call");
+    }
     scheduler_destroy(edf);
     scheduler_destroy(s);
 }
@@ -220,19 +233,24 @@ static void test_e04_hi_mode_race_and_safe_exit(void)
     CHECK(impl->jobs[1].vdeadline_ms == impl->jobs[1].deadline_ms,
           "E04 HIGH2 restored to true deadline 100 in HI mode");
 
-    /* Clean feedback while HIGH2 is STILL active must NOT exit HI mode */
+    /* Clean feedback while HIGH2 is STILL active must NOT exit HI mode or unsuppress LOW5 */
     memset(&st, 0, sizeof(st));
     st.now_ms = 20u; st.window_ms = 20u; st.utilization_pm = 200u;
     ops->on_feedback(s, &st);
-    CHECK(impl->ads_hi_mode == 1u,
-          "E04 stays in HI mode while HIGH2 is still active");
+    CHECK(impl->ads_hi_mode == 1u && impl->suppressed[2] == 1u,
+          "E04 stays in HI mode and keeps LOW5 suppressed while HIGH2 is active");
+    ops->on_release(s, TASK_ID_MONITOR, 20u);
+    CHECK(impl->jobs[2].state == JOB_STATE_DROPPED,
+          "E04 LOW5 re-release dropped while still in HI mode");
+    CHECK(ops->pick_next(s, 20u) == (int)TASK_ID_SENSOR,
+          "E04 pick_next remains HIGH2 while still in HI mode");
 
-    /* Complete HIGH2, then clean feedback exits HI mode */
+    /* Complete HIGH2, then clean feedback exits HI mode and re-admits LOW5 */
     ops->on_job_complete(s, TASK_ID_SENSOR, 25u);
     st.now_ms = 40u; st.window_ms = 20u; st.utilization_pm = 200u;
     ops->on_feedback(s, &st);
-    CHECK(impl->ads_hi_mode == 0u,
-          "E04 exits HI mode cleanly after active HIGH jobs finish");
+    CHECK(impl->ads_hi_mode == 0u && impl->suppressed[2] == 0u,
+          "E04 exits HI mode cleanly and unsuppresses LOW5 after HIGH2 finishes");
 
     /* New HIGH2 release in LC mode gets virtual deadline again (40 + 75 = 115) */
     ops->on_release(s, TASK_ID_SENSOR, 40u);

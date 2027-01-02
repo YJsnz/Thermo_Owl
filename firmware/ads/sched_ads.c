@@ -23,6 +23,7 @@ int scheduler_set_ads_v2_config(scheduler_t *s, const ads_v2_config_t *cfg)
     if (s == NULL) return OWL_ERR_PARAM;
     if (impl == NULL || impl->initialized == 0u) return OWL_ERR_STATE;
     if (impl->policy != SCHED_ADS) return OWL_ERR_PARAM;
+    if (impl->next_job_id != 1u || impl->heap_size != 0u) return OWL_ERR_STATE;
     if (cfg == NULL) {
         memset(&impl->v2_cfg, 0, sizeof(impl->v2_cfg));
         impl->ads_hi_mode = 0u;
@@ -462,8 +463,10 @@ static void ads_on_feedback(scheduler_t *s, const load_stats_t *stats)
         if (impl->ads_recover_count >= impl->cfg.recover_windows)
             impl->ads_in_recovery = 1u;
         if (impl->ads_in_recovery) {
-            if (use_vd && impl->ads_hi_mode != 0u &&
-                stats->high_miss_jobs == 0u && !has_active_high_job(impl)) {
+            if (use_vd && impl->ads_hi_mode != 0u) {
+                if (stats->high_miss_jobs != 0u || has_active_high_job(impl)) {
+                    return;
+                }
                 impl->ads_hi_mode = 0u;
             }
             if (use_elastic) {

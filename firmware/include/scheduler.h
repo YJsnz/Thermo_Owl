@@ -127,6 +127,7 @@ int scheduler_get_effective_param(scheduler_t *s, uint16_t task_id,
                                   ads_task_param_t *out);
 int scheduler_set_event_sink(scheduler_t *s, sched_event_sink_t sink, void *user);
 void ads_v2_config_init_default(ads_v2_config_t *out);
+/* Configure optional ADS v2 behavior after ops->init() and before first on_release(); late calls return OWL_ERR_STATE. */
 int scheduler_set_ads_v2_config(scheduler_t *s, const ads_v2_config_t *cfg);
 int scheduler_abort_job(scheduler_t *s, uint16_t task_id, uint32_t now_ms);
 
