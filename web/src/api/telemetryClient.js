@@ -157,12 +157,36 @@ export function createTelemetryStream({
   let ws = null
   let stopped = false
   let attempt = 0
+  let replayAttempt = 0
   let reconnectTimer = null
+  let replayTimer = null
   let generation = 0
   let replaying = false
   let gapBlocked = false
   let liveBuffer = []
   let replayController = null
+
+  function clearReplayTimer() {
+    if (replayTimer) {
+      clearTimeout(replayTimer)
+      replayTimer = null
+    }
+  }
+
+  function scheduleReplayRetry(gen) {
+    if (stopped || gen !== generation) return
+    clearReplayTimer()
+    const delay = Math.min(baseDelayMs * 2 ** replayAttempt, maxDelayMs)
+    replayAttempt += 1
+    replayTimer = setTimeout(() => {
+      replayTimer = null
+      if (!stopped && gen === generation && ws) {
+        replaying = true
+        onStatus('replaying')
+        replayMissed(gen)
+      }
+    }, delay)
+  }
 
   function ingest(ev) {
     if (!ev || typeof ev !== 'object') return
@@ -224,14 +248,14 @@ export function createTelemetryStream({
       if (stopped || gen !== generation || controller.signal.aborted) return
 
       if (truncated) {
-        // Keep cursor strictly at the contiguous verified boundary; never jump over an unconfirmed gap.
-        liveBuffer = []
+        // Keep cursor strictly at the contiguous verified boundary; retry with backoff to continue.
         replaying = false
         gapBlocked = true
         for (const item of replayed) {
           ingest(item)
         }
         onStatus('degraded')
+        scheduleReplayRetry(gen)
         return
       }
 
@@ -243,6 +267,7 @@ export function createTelemetryStream({
         })
         .map((x) => x.ev)
 
+      replayAttempt = 0
       liveBuffer = []
       replaying = false
       gapBlocked = false
@@ -252,10 +277,10 @@ export function createTelemetryStream({
       onStatus('live')
     } catch {
       if (stopped || gen !== generation) return
-      liveBuffer = []
       replaying = false
       gapBlocked = true
       onStatus('degraded')
+      scheduleReplayRetry(gen)
     } finally {
       if (replayController === controller) {
         replayController = null
@@ -294,23 +319,22 @@ export function createTelemetryStream({
     sock.onopen = () => {
       if (stopped || gen !== generation || ws !== sock) return
       attempt = 0
-      if (cursor > 0) {
-        replaying = true
-        liveBuffer = []
-        onStatus('replaying')
-        replayMissed(gen)
-      } else {
-        replaying = false
-        onStatus('live')
-      }
+      replayAttempt = 0
+      replaying = true
+      liveBuffer = []
+      onStatus('replaying')
+      replayMissed(gen)
     }
     sock.onmessage = (msg) => {
       if (stopped || gen !== generation || ws !== sock) return
       try {
         const parsed = JSON.parse(msg.data)
-        if (replaying) {
+        if (replaying || gapBlocked) {
           liveBuffer.push(parsed)
-        } else if (!gapBlocked) {
+          if (liveBuffer.length > 2000) {
+            liveBuffer.shift()
+          }
+        } else {
           ingest(parsed)
         }
       } catch {
@@ -323,6 +347,7 @@ export function createTelemetryStream({
     }
     sock.onclose = () => {
       if (stopped || gen !== generation || ws !== sock) return
+      clearReplayTimer()
       if (replayController) {
         replayController.abort()
         replayController = null
@@ -335,6 +360,7 @@ export function createTelemetryStream({
   }
 
   function teardown() {
+    clearReplayTimer()
     if (reconnectTimer) {
       clearTimeout(reconnectTimer)
       reconnectTimer = null

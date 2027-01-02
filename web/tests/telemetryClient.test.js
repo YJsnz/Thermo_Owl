@@ -54,16 +54,21 @@ describe('telemetryClient', () => {
 
   it('deduplicates events, tracks cursor, and replays missed items on reconnect', async () => {
     const { sockets, urls, wsFactory } = makeWsHarness()
-    const replayFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        items: [
-          { event_id: 2, type: 'env' }, // duplicate
-          { event_id: 3, type: 'point' }, // missed during disconnect
-        ],
-        next_cursor: 3,
-      }),
-    })
+    const replayFetch = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ items: [], next_cursor: 0 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          items: [
+            { event_id: 2, type: 'env' }, // duplicate
+            { event_id: 3, type: 'point' }, // missed during disconnect
+          ],
+          next_cursor: 3,
+        }),
+      })
     const events = []
     const statuses = []
     const stream = createTelemetryStream({
@@ -76,6 +81,7 @@ describe('telemetryClient', () => {
 
     stream.start()
     sockets[0].onopen()
+    await new Promise((r) => setTimeout(r, 10))
     sockets[0].onmessage({ data: JSON.stringify({ event_id: 2, type: 'env' }) })
     sockets[0].onmessage({ data: JSON.stringify({ event_id: 2, type: 'env' }) })
     expect(events).toEqual([2])
@@ -88,7 +94,8 @@ describe('telemetryClient', () => {
     expect(urls[1]).toContain('after_id=2')
     sockets[1].onopen()
     await new Promise((r) => setTimeout(r, 10))
-    expect(replayFetch).toHaveBeenCalledTimes(1)
+    expect(replayFetch).toHaveBeenCalledTimes(2)
+    expect(replayFetch.mock.calls[0][0]).toBe('/api/v1/events?after_id=0&limit=200')
     expect(events).toEqual([2, 3])
     expect(stream.getCursor()).toBe(3)
     expect(statuses).toContain('live')
@@ -161,11 +168,16 @@ describe('telemetryClient', () => {
     expect(events).toEqual([])
   })
 
-  it('ignores stale socket callbacks after repeated start()', () => {
+  it('ignores stale socket callbacks after repeated start()', async () => {
     const { sockets, wsFactory } = makeWsHarness()
+    const emptyFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ items: [], next_cursor: 0 }),
+    })
     const events = []
     const stream = createTelemetryStream({
       wsFactory,
+      fetchImpl: emptyFetch,
       onEvent: (e) => events.push(e.event_id),
     })
 
@@ -179,8 +191,84 @@ describe('telemetryClient', () => {
     expect(events).toEqual([])
 
     sockets[1].onopen()
+    await new Promise((r) => setTimeout(r, 10))
     sockets[1].onmessage({ data: JSON.stringify({ event_id: 100 }) })
     expect(events).toEqual([100])
+    stream.stop()
+  })
+
+  it('auto-retries replay after HTTP 500 while WS stays open and recovers buffered events', async () => {
+    const { sockets, wsFactory } = makeWsHarness()
+    const replayFetch = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 500 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ items: [{ event_id: 11 }, { event_id: 12 }], next_cursor: 12 }),
+      })
+    const events = []
+    const statuses = []
+    const stream = createTelemetryStream({
+      wsFactory,
+      fetchImpl: replayFetch,
+      initialCursor: 10,
+      baseDelayMs: 5,
+      onEvent: (e) => events.push(e.event_id),
+      onStatus: (s) => statuses.push(s),
+    })
+
+    stream.start()
+    sockets[0].onopen()
+    sockets[0].onmessage({ data: JSON.stringify({ event_id: 11 }) })
+    sockets[0].onmessage({ data: JSON.stringify({ event_id: 12 }) })
+    await new Promise((r) => setTimeout(r, 40))
+    expect(replayFetch.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(statuses).toContain('degraded')
+    expect(statuses[statuses.length - 1]).toBe('live')
+    expect(events).toEqual([11, 12])
+    expect(stream.getCursor()).toBe(12)
+    stream.stop()
+  })
+
+  it('continues from verified cursor after maxReplayPages truncation and reaches live', async () => {
+    const { sockets, wsFactory } = makeWsHarness()
+    const replayFetch = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ items: [{ event_id: 11 }, { event_id: 12 }], next_cursor: 12 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ items: [{ event_id: 13 }, { event_id: 14 }], next_cursor: 14 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ items: [{ event_id: 15 }, { event_id: 16 }], next_cursor: 16 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ items: [], next_cursor: 16 }),
+      })
+    const events = []
+    const statuses = []
+    const stream = createTelemetryStream({
+      wsFactory,
+      fetchImpl: replayFetch,
+      initialCursor: 10,
+      pageLimit: 2,
+      maxReplayPages: 2,
+      baseDelayMs: 5,
+      onEvent: (e) => events.push(e.event_id),
+      onStatus: (s) => statuses.push(s),
+    })
+
+    stream.start()
+    sockets[0].onopen()
+    sockets[0].onmessage({ data: JSON.stringify({ event_id: 16 }) })
+    await new Promise((r) => setTimeout(r, 45))
+    expect(events).toEqual([11, 12, 13, 14, 15, 16])
+    expect(stream.getCursor()).toBe(16)
+    expect(statuses).toContain('degraded')
+    expect(statuses[statuses.length - 1]).toBe('live')
     stream.stop()
   })
 
@@ -193,6 +281,7 @@ describe('telemetryClient', () => {
       wsFactory,
       fetchImpl: replayFetch,
       initialCursor: 10,
+      baseDelayMs: 200,
       onEvent: (e) => events.push(e.event_id),
       onStatus: (s) => statuses.push(s),
     })
@@ -228,6 +317,7 @@ describe('telemetryClient', () => {
       initialCursor: 10,
       pageLimit: 2,
       maxReplayPages: 2,
+      baseDelayMs: 200,
       onEvent: (e) => events.push(e.event_id),
       onStatus: (s) => statuses.push(s),
     })

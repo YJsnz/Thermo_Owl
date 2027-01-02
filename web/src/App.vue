@@ -158,7 +158,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 import LucideIcon from './components/LucideIcon.vue'
 import OwlMascot from './components/OwlMascot.vue'
@@ -173,7 +173,9 @@ const unreadCount = computed(
   () => workbenchStore.notifications.filter((n) => !n.read).length,
 )
 
-onMounted(async () => {
+let probeTimer = null
+
+async function probeBackendStatus() {
   try {
     const h = await fetchHealth({ timeoutMs: 1800 })
     const ok = Boolean(h?.ok)
@@ -197,6 +199,18 @@ onMounted(async () => {
     workbenchStore.mqttConnected = false
     workbenchStore.hi3861Online = null
     workbenchStore.esp32Online = null
+  }
+}
+
+onMounted(() => {
+  probeBackendStatus()
+  probeTimer = setInterval(probeBackendStatus, 30000)
+})
+
+onBeforeUnmount(() => {
+  if (probeTimer) {
+    clearInterval(probeTimer)
+    probeTimer = null
   }
 })
 </script>
