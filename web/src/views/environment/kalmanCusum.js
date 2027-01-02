@@ -79,10 +79,11 @@ export function runKalmanCusum(
     if (prevT === null || rawDt > 0) prevT = curT
     const dt2 = dt * dt
     const dt3 = dt2 * dt
-    const q00 = qVar * dt3 / 3 + qVar * 0.1
+    const q00 = qVar * dt3 / 3
     const q01 = qVar * dt2 / 2
-    const q11 = qVar * dt * 0.22
+    const q11 = qVar * dt
     const isValid =
+      !isDuplicateT &&
       sample != null &&
       !sample.missing &&
       typeof sample.temp === 'number' &&
@@ -132,9 +133,9 @@ export function runKalmanCusum(
         p01 = pp01
         p10 = pp10
         p11 = pp11
-        kfStates.push({ xT, xV, p00, p01, p10, p11, predT, predV, pp00, pp01, pp10, pp11 })
+        kfStates.push({ xT, xV, p00, p01, p10, p11, predT, predV, pp00, pp01, pp10, pp11, dt })
       } else {
-        kfStates.push(initialized ? { xT, xV, p00, p01, p10, p11, predT: xT, predV: xV, pp00: p00, pp01: p01, pp10: p10, pp11: p11 } : null)
+        kfStates.push(initialized ? { xT, xV, p00, p01, p10, p11, predT: xT, predV: xV, pp00: p00, pp01: p01, pp10: p10, pp11: p11, dt } : null)
       }
 
       points.push({
@@ -181,6 +182,7 @@ export function runKalmanCusum(
         pp01: p01,
         pp10: p10,
         pp11: p11,
+        dt: 1.0,
       })
       points.push({
         t: sample.t ?? i,
@@ -299,10 +301,11 @@ export function runKalmanCusum(
         points[i].smoothedVelocity = cur.xV
         continue
       }
-      // A = P_k * F^T, F = [[1, 1], [0, 1]] -> F^T = [[1, 0], [1, 1]]
-      const a00 = cur.p00 + cur.p01
+      // A = P_k * F(dt)^T, F(dt) = [[1, fDt], [0, 1]] -> F^T = [[1, 0], [fDt, 1]]
+      const fDt = next.dt ?? 1.0
+      const a00 = cur.p00 + cur.p01 * fDt
       const a01 = cur.p01
-      const a10 = cur.p10 + cur.p11
+      const a10 = cur.p10 + cur.p11 * fDt
       const a11 = cur.p11
 
       // Invert predicted covariance P_{k+1|k}

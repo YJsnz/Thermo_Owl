@@ -124,6 +124,18 @@ describe('buildLiveEnvSeries contract semantics', () => {
     expect(res.latestLux).toBe(120)
     expect(res.latestTemp).toBe(24)
   })
+
+  it('does not switch back to an older boot on late out-of-order packets', () => {
+    const events = [
+      { event_id: 1, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'old-boot', t_mono_ms: 1000, kind: 'air_temperature', value: 2100, unit: 'centi_celsius', flags: 0 } },
+      { event_id: 2, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'new-boot', t_mono_ms: 1000, kind: 'air_temperature', value: 2500, unit: 'centi_celsius', flags: 0 } },
+      { event_id: 3, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'old-boot', t_mono_ms: 2000, kind: 'air_temperature', value: 2150, unit: 'centi_celsius', flags: 0 } },
+    ]
+    const res = buildLiveEnvSeries(events)
+    expect(res.bootId).toBe('new-boot')
+    expect(res.latestTemp).toBe(25)
+    expect(res.series).toHaveLength(1)
+  })
 })
 
 describe('parseThermalScanState', () => {

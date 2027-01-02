@@ -28,20 +28,32 @@ export function buildLiveEnvSeries(events, maxPoints = 120) {
     }
   }
 
-  // Anchor on the highest event_id (fallback to last event) so late old-boot
-  // frames never hijack the active track.
-  let anchor = events[events.length - 1]
-  let bestId = -1
+  // Anchor on the (device, boot_id) with the highest FIRST-seen event_id so a
+  // late packet from an older boot (e.g. old@1, new@2, old@3) never hijacks it.
+  const firstSeen = new Map()
   for (let i = 0; i < events.length; i += 1) {
-    const id = Number(events[i]?.event_id ?? events[i]?.id ?? -1)
-    if (Number.isFinite(id) && id > bestId) {
-      bestId = id
-      anchor = events[i]
+    const ev = events[i]
+    const p = ev?.payload || ev || {}
+    const d = p.device ?? ev?.device ?? ''
+    const b = p.boot_id ?? ev?.boot_id ?? ''
+    const key = `${d}\u0000${b}`
+    if (!firstSeen.has(key)) {
+      const id = Number(ev?.event_id ?? ev?.id ?? i)
+      firstSeen.set(key, {
+        device: p.device ?? ev?.device ?? null,
+        bootId: p.boot_id ?? ev?.boot_id ?? null,
+        firstOrder: Number.isFinite(id) ? id : i,
+      })
     }
   }
-  const anchorPayload = anchor?.payload || anchor || {}
-  const device = anchorPayload.device ?? anchor?.device ?? null
-  const bootId = anchorPayload.boot_id ?? anchor?.boot_id ?? null
+  let chosen = { device: null, bootId: null, firstOrder: -Infinity }
+  for (const entry of firstSeen.values()) {
+    if (entry.firstOrder >= chosen.firstOrder) {
+      chosen = entry
+    }
+  }
+  const device = chosen.device
+  const bootId = chosen.bootId
 
   const filtered = events.filter((ev) => {
     const p = ev?.payload || ev || {}

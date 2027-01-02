@@ -275,7 +275,7 @@ const liveLatest = reactive({
   luxQuality: 'missing',
 })
 const nowTickMs = ref(Date.now())
-const isLiveMode = computed(() => liveBuffer.value.length > 0 || liveLatest.humidity !== null || liveLatest.lux !== null)
+const isLiveMode = computed(() => workbenchStore.liveEnvEvents.length > 0)
 const isEnvStale = computed(() => isLiveMode.value && workbenchStore.lastEnvEventMs > 0 && nowTickMs.value - workbenchStore.lastEnvEventMs > 15000)
 const isLiveActive = computed(() => isLiveMode.value && workbenchStore.streamStatus === 'open' && !isEnvStale.value)
 const envStreamBadgeText = computed(() => {
@@ -1389,6 +1389,7 @@ onMounted(() => {
   window.addEventListener('resize', drawCharts)
   lastBaseline = captureBaseline()
   tickTimer = setInterval(() => {
+    nowTickMs.value = Date.now()
     pushNextSample()
   }, 1000)
   monitorTimer = setInterval(() => {

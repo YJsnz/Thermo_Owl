@@ -1203,8 +1203,13 @@ function loop() {
   rafId = requestAnimationFrame(loop)
 }
 
+let osClockTimer = null
+
 onMounted(() => {
   rafId = requestAnimationFrame(loop)
+  osClockTimer = setInterval(() => {
+    nowOsTickMs.value = Date.now()
+  }, 1000)
   monitorTimer = setInterval(() => {
     checkKernelProactiveAlert()
   }, 10000)
@@ -1215,6 +1220,10 @@ onBeforeUnmount(() => {
   if (rafId !== null) {
     cancelAnimationFrame(rafId)
     rafId = null
+  }
+  if (osClockTimer) {
+    clearInterval(osClockTimer)
+    osClockTimer = null
   }
   if (monitorTimer) {
     clearInterval(monitorTimer)

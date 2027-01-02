@@ -116,4 +116,17 @@ describe('kalmanCusum', () => {
     expect(fast.summary.latestVelocity).not.toBeCloseTo(slow.summary.latestVelocity, 2)
     expect(fast.summary.latestVelocity).toBeGreaterThan(slow.summary.latestVelocity * 3)
   })
+
+  it('rejects duplicate timestamps without mutating state or velocity', () => {
+    const res = runKalmanCusum([
+      { t: 0, temp: 24, missing: false },
+      { t: 10, temp: 26, missing: false },
+      { t: 10, temp: 30, missing: false },
+    ], { R: 0.45, Q: 0.015 })
+
+    expect(res.points[2].missing).toBe(true)
+    expect(res.points[2].filtered).toBeCloseTo(res.points[1].filtered, 10)
+    expect(res.points[2].velocity).toBeCloseTo(res.points[1].velocity, 10)
+    expect(res.points[1].std).toBeGreaterThan(0)
+  })
 })

@@ -1389,7 +1389,13 @@ async function startThermalScan() {
         use_ir_offset: opts.irOffset,
         use_mpc: opts.useMpc,
       }, { timeoutMs: 4000 })
-      if (pollGen !== scanPollGen || mapUnmounted) return
+      if (pollGen !== scanPollGen || mapUnmounted) {
+        // Compensate STOP if user cancelled or left while start request was in flight
+        stopThermalScanApi({ timeoutMs: 2000 }).catch((err) => {
+          logTerm(`[ERR] 启动竞态补偿 STOP 失败: ${err?.message || '请核验物理急停开关'}`)
+        })
+        return
+      }
       logTerm(`[RX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
       scanPollTimer = setInterval(async () => {
         if (pollInFlight || pollGen !== scanPollGen || mapUnmounted) return
@@ -1477,7 +1483,7 @@ function stopThermalScan(revertMascot = true) {
     clearInterval(scanPollTimer)
     scanPollTimer = null
   }
-  if (isRealHardware.value && revertMascot) {
+  if (realConnected.value && revertMascot) {
     stopThermalScanApi({ timeoutMs: 2000 }).catch((err) => {
       logTerm(`[ERR] STOP 失败: ${err?.message || '设备未确认停止，请核验物理急停开关'}`)
       workbenchStore.showToast(`STOP 未获设备确认：${err?.message || '请核验物理开关'}`)
