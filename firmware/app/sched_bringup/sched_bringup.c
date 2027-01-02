@@ -631,11 +631,14 @@ int thermo_owl_sched_bringup_stop(void)
     int rc;
 
 #ifdef THERMO_OWL_ENABLE_NET
-    owl_hi3861_net_stop_thread();
+    if (owl_hi3861_net_stop_thread() != 0) {
+        /* Network thread did not confirm exit; retain shared locks/state. */
+        return OWL_ERR_TIMEOUT;
+    }
 #endif
     if (g_compact_running) {
         g_compact_stop_req = 1;
-        for (int i = 0; i < 30 && g_compact_running; ++i) {
+        for (int i = 0; i < 50 && g_compact_running; ++i) {
             osal_sleep_ms(10u);
         }
         if (g_compact_running) return OWL_ERR_TIMEOUT;
@@ -665,8 +668,6 @@ static void owl_compact_loop_entry(void *arg)
 {
     uint32_t tick = 0u;
     (void)arg;
-    g_compact_stop_req = 0;
-    g_compact_running = 1;
     printf("[Thermo_Owl] OwlCompactLoop fallback started (non-ADS cooperative mode)\n");
     while (!g_compact_stop_req) {
         uint32_t start_ms = osal_time_now_ms();
@@ -719,9 +720,12 @@ static void ThermoOwlSchedBringup(void)
             attr.name = "OwlCompactLoop";
             attr.stack_size = 4096u;
             attr.priority = osPriorityNormal;
+            g_compact_stop_req = 0;
+            g_compact_running = 1;
             if (osThreadNew(owl_compact_loop_entry, NULL, &attr) != NULL) {
                 data_ready = 1;
             } else {
+                g_compact_running = 0;
                 printf("[Thermo_Owl] OwlCompactLoop create failed\n");
             }
         }
