@@ -410,23 +410,23 @@
           </div>
           <div class="dev-list">
             <div class="dev-row">
-              <span class="dev-dot" :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'is-ok' : 'is-sim'"></span>
+              <span class="dev-dot" :class="workbenchStore.backendOnline && workbenchStore.hi3861Online === true ? 'is-ok' : 'is-sim'"></span>
               <div class="dev-meta">
                 <span class="dev-name">Hi3861 主控板</span>
                 <span class="dev-sub">LiteOS-M · 9 线程</span>
               </div>
-              <span class="dev-badge" :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'is-ok' : 'is-sim'">
-                {{ workbenchStore.backendOnline ? (workbenchStore.onlineDeviceCount > 0 ? '在线' : '未检测到') : '未知 (SIM)' }}
+              <span class="dev-badge" :class="workbenchStore.backendOnline && workbenchStore.hi3861Online === true ? 'is-ok' : 'is-sim'">
+                {{ workbenchStore.backendOnline ? (workbenchStore.hi3861Online === true ? '在线' : workbenchStore.hi3861Online === false ? '离线' : '未知') : '未知 (SIM)' }}
               </span>
             </div>
             <div class="dev-row">
-              <span class="dev-dot" :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'is-ok' : 'is-sim'"></span>
+              <span class="dev-dot" :class="workbenchStore.backendOnline && workbenchStore.esp32Online === true ? 'is-ok' : 'is-sim'"></span>
               <div class="dev-meta">
                 <span class="dev-name">ESP32 彩屏终端</span>
                 <span class="dev-sub">UART {{ workbenchStore.settings.baudRate }} · ST7796S</span>
               </div>
-              <span class="dev-badge" :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'is-ok' : 'is-sim'">
-                {{ workbenchStore.backendOnline ? (workbenchStore.onlineDeviceCount > 0 ? '在线' : '未检测到') : '未知 (SIM)' }}
+              <span class="dev-badge" :class="workbenchStore.backendOnline && workbenchStore.esp32Online === true ? 'is-ok' : 'is-sim'">
+                {{ workbenchStore.backendOnline ? (workbenchStore.esp32Online === true ? '在线' : workbenchStore.esp32Online === false ? '离线' : '未知') : '未知 (SIM)' }}
               </span>
             </div>
             <div class="dev-row">
@@ -1175,6 +1175,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   if (rafId !== null) {
     cancelAnimationFrame(rafId)
     rafId = null

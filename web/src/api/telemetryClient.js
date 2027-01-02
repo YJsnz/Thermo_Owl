@@ -160,6 +160,7 @@ export function createTelemetryStream({
   let reconnectTimer = null
   let generation = 0
   let replaying = false
+  let gapBlocked = false
   let liveBuffer = []
   let replayController = null
 
@@ -183,6 +184,7 @@ export function createTelemetryStream({
     const controller = new AbortController()
     replayController = controller
     const replayed = []
+    let truncated = false
 
     try {
       for (let page = 0; page < maxReplayPages; page += 1) {
@@ -214,9 +216,25 @@ export function createTelemetryStream({
           break
         }
         pageCursor = nextCursor
+        if (page === maxReplayPages - 1) {
+          truncated = true
+        }
       }
 
       if (stopped || gen !== generation || controller.signal.aborted) return
+
+      if (truncated) {
+        // Keep cursor strictly at the contiguous verified boundary; never jump over an unconfirmed gap.
+        liveBuffer = []
+        replaying = false
+        gapBlocked = true
+        for (const item of replayed) {
+          ingest(item)
+        }
+        onStatus('degraded')
+        return
+      }
+
       const merged = [...replayed, ...liveBuffer]
         .map((ev, index) => ({ ev, index, id: eventIdOf(ev) }))
         .sort((a, b) => {
@@ -227,6 +245,7 @@ export function createTelemetryStream({
 
       liveBuffer = []
       replaying = false
+      gapBlocked = false
       for (const item of merged) {
         ingest(item)
       }
@@ -235,6 +254,7 @@ export function createTelemetryStream({
       if (stopped || gen !== generation) return
       liveBuffer = []
       replaying = false
+      gapBlocked = true
       onStatus('degraded')
     } finally {
       if (replayController === controller) {
@@ -290,7 +310,7 @@ export function createTelemetryStream({
         const parsed = JSON.parse(msg.data)
         if (replaying) {
           liveBuffer.push(parsed)
-        } else {
+        } else if (!gapBlocked) {
           ingest(parsed)
         }
       } catch {
@@ -303,7 +323,14 @@ export function createTelemetryStream({
     }
     sock.onclose = () => {
       if (stopped || gen !== generation || ws !== sock) return
-      scheduleReconnect(gen)
+      if (replayController) {
+        replayController.abort()
+        replayController = null
+      }
+      liveBuffer = []
+      replaying = false
+      generation += 1
+      scheduleReconnect(generation)
     }
   }
 
@@ -323,6 +350,7 @@ export function createTelemetryStream({
     }
     liveBuffer = []
     replaying = false
+    gapBlocked = false
   }
 
   return {

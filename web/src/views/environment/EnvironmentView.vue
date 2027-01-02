@@ -1353,6 +1353,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   window.removeEventListener('resize', drawCharts)
   if (tickTimer) {
     clearInterval(tickTimer)

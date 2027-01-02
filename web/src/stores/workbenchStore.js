@@ -68,7 +68,9 @@ export const workbenchStore = reactive({
   theme: 'light',
   backendOnline: false,
   mqttConnected: false,
-  onlineDeviceCount: null,
+  hi3861Online: null,
+  esp32Online: null,
+  lastProbeAt: '',
   toastMsg: '',
   toastVisible: false,
   emergencyStopSeq: 0,
@@ -195,7 +197,20 @@ export const workbenchStore = reactive({
     }
   },
 
-  async triggerEmergencyStop() {
+  applyDevicesSnapshot(items) {
+    if (!Array.isArray(items)) {
+      this.hi3861Online = null
+      this.esp32Online = null
+      return
+    }
+    const labelOf = (x) => String(x?.device_id ?? x?.device ?? x?.name ?? '')
+    const hi = items.find((x) => /hi3861|bearpi/i.test(labelOf(x)))
+    const esp = items.find((x) => /esp32|gimbal|display/i.test(labelOf(x)))
+    this.hi3861Online = hi ? Boolean(hi.online) : false
+    this.esp32Online = esp ? Boolean(esp.online) : false
+  },
+
+  async triggerEmergencyStop(fetchOpts = {}) {
     this.emergencyStopSeq += 1
     this.setMascotState('alert', 'STOP 急停触发', 5000)
 
@@ -207,19 +222,34 @@ export const workbenchStore = reactive({
         detail: '当前处于离线 SIM 演示模式，未向云台或板端发送真实急停指令，仅停止本地模拟动画。',
       })
       this.showToast('演示模式：已停止本地模拟（未发送真实硬件急停）')
-      return false
+      return { ok: false, deviceConfirmed: false }
     }
 
     try {
-      await fetchJson('/api/v1/gimbal/stop', { method: 'POST', timeoutMs: 2500 })
-      this.addNotification({
-        level: 'critical',
-        module: '急停',
-        title: '全局 STOP 急停已下发至后端',
-        detail: '后端已接收 /api/v1/gimbal/stop 急停请求（独立供电激光请使用物理开关关闭）。',
+      const resp = await fetchJson('/api/v1/gimbal/stop', {
+        method: 'POST',
+        timeoutMs: 2500,
+        ...fetchOpts,
       })
-      this.showToast('STOP 急停已下发至后端')
-      return true
+      const deviceConfirmed = resp?.device_confirmed === true
+      if (deviceConfirmed) {
+        this.addNotification({
+          level: 'critical',
+          module: '急停',
+          title: '全局 STOP 急停已确认',
+          detail: '后端已接收 /api/v1/gimbal/stop 且设备已确认停机（独立供电激光请使用物理开关关闭）。',
+        })
+        this.showToast('STOP 急停已下发并获设备确认')
+      } else {
+        this.addNotification({
+          level: 'warn',
+          module: '急停',
+          title: '后端已收到 STOP，但设备未确认',
+          detail: '后端已接收 /api/v1/gimbal/stop，但返回 device_confirmed=false，请使用独立物理开关确认停机。',
+        })
+        this.showToast('后端已收到 STOP（设备未确认，请物理核验）')
+      }
+      return { ok: true, deviceConfirmed }
     } catch {
       this.addNotification({
         level: 'warn',
@@ -228,7 +258,7 @@ export const workbenchStore = reactive({
         detail: '向 /api/v1/gimbal/stop 发送急停请求失败，请检查串口/后端连接并使用物理开关断开危险负载。',
       })
       this.showToast('急停请求失败：仅已停止本地模拟动画')
-      return false
+      return { ok: false, deviceConfirmed: false }
     }
   },
 })

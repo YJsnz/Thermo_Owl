@@ -43,13 +43,13 @@
         <div class="hw-pills" aria-label="链路状态">
           <span
             class="hw-pill"
-            :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'hw-pill--ok' : 'hw-pill--sim'"
+            :class="workbenchStore.backendOnline && workbenchStore.hi3861Online === true ? 'hw-pill--ok' : 'hw-pill--sim'"
           >
             Hi3861
           </span>
           <span
             class="hw-pill"
-            :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'hw-pill--ok' : 'hw-pill--sim'"
+            :class="workbenchStore.backendOnline && workbenchStore.esp32Online === true ? 'hw-pill--ok' : 'hw-pill--sim'"
           >
             ESP32
           </span>
@@ -179,20 +179,24 @@ onMounted(async () => {
     const ok = Boolean(h?.ok)
     workbenchStore.backendOnline = ok
     workbenchStore.mqttConnected = Boolean(ok && h?.mqtt_connected)
+    workbenchStore.lastProbeAt = new Date().toLocaleTimeString()
     if (ok) {
       try {
         const d = await fetchDevices({ timeoutMs: 1800 })
-        workbenchStore.onlineDeviceCount = Array.isArray(d?.items)
-          ? d.items.filter((x) => Boolean(x?.online)).length
-          : 0
+        workbenchStore.applyDevicesSnapshot(d?.items)
       } catch {
-        workbenchStore.onlineDeviceCount = null
+        workbenchStore.hi3861Online = null
+        workbenchStore.esp32Online = null
       }
+    } else {
+      workbenchStore.hi3861Online = null
+      workbenchStore.esp32Online = null
     }
   } catch {
     workbenchStore.backendOnline = false
     workbenchStore.mqttConnected = false
-    workbenchStore.onlineDeviceCount = null
+    workbenchStore.hi3861Online = null
+    workbenchStore.esp32Online = null
   }
 })
 </script>

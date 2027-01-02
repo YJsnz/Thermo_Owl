@@ -944,6 +944,7 @@ function calcValidation() {
 }
 
 function saveCalibration() {
+  calcValidation()
   if (!valResult.pass || valResult.rmse === null || !clearanceVerified.value) {
     workbenchStore.showToast('请先完成验收计算（通过）并勾选机械限位确认后再保存')
     return
@@ -1088,6 +1089,16 @@ function moveArenaAim(ev) {
 function endArenaAim() {
   arenaDragging = false
 }
+
+watch(
+  validationPoints,
+  () => {
+    valResult.pass = false
+    valResult.rmse = null
+    valResult.text = '误差已修改，请重新点击「计算误差」验收'
+  },
+  { deep: true },
+)
 
 watch([palette, () => opts.contours, () => opts.pointLabels], () => {
   drawThermal()

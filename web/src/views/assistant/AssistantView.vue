@@ -329,6 +329,7 @@ import LucideIcon from '../../components/LucideIcon.vue'
 import OwlMascot from '../../components/OwlMascot.vue'
 import { requestAssistantAgent } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
+import { computeNextMemoryId } from './memoryHelpers.js'
 
 const STORAGE_KEY = 'owllab_memories_v1'
 
@@ -434,7 +435,7 @@ const promptItems = [
 
 const reactionPalette = ['💗', '👍', '👎', '‼️', '😂', '✅']
 
-let nextId = Math.max(20, ...memories.value.map((m) => Number(m.id) || 0) + 1)
+let nextId = computeNextMemoryId(memories.value, 20)
 let giftTimer = null
 const lastPatrolCheck = ref(nowStr())
 
