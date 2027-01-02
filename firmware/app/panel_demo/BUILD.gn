@@ -1,0 +1,27 @@
+static_library("thermo_panel_demo") {
+  sources = [
+    "firmware/app/panel_demo/main.c",
+    "firmware/app/panel_demo/panel.c",
+    "firmware/app/tasks/input_task.c",
+    "firmware/app/tasks/input_dispatch.c",
+    "firmware/signal/air_handoff.c",
+    "firmware/signal/kalman_temp.c",
+    "firmware/board/button_debounce.c",
+    "firmware/board/buttons.c",
+    "firmware/board/oled_i2c.c",
+    "firmware/drivers/ssd1309.c",
+    "firmware/signal/cusum.c",
+    "firmware/signal/validate.c",
+  ]
+  include_dirs = [
+    "//utils/native/lite/include",
+    "//kernel/liteos_m/components/cmsis/2.0",
+    "//base/iot_hardware/interfaces/kits/wifiiot_lite",
+    "firmware/app/panel_demo",
+    "firmware/app/tasks",
+    "firmware/core",
+    "firmware/signal",
+    "firmware/drivers",
+    "firmware/board",
+  ]
+}
