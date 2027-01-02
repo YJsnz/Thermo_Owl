@@ -15,14 +15,23 @@ static_library("thermo_sched_bringup") {
     "ads/sched_fp.c",
     "ads/sched_edf.c",
     "ads/sched_ads.c",
+    "network/net_provision_cfg.c",
+    "network/mqtt_v1_codec.c",
+    "network/hi3861_wifi_mqtt.c",
   ]
-  defines = [ "THERMO_OWL_OPENHARMONY" ]
+  defines = [
+    "THERMO_OWL_OPENHARMONY",
+    "THERMO_OWL_ENABLE_NET",
+  ]
   include_dirs = [
     "//utils/native/lite/include",
     "//kernel/liteos_m/components/cmsis/2.0",
     "//base/iot_hardware/interfaces/kits/wifiiot_lite",
+    "//foundation/communication/interfaces/kits/wifi_lite/wifiservice",
+    "//third_party/lwip/src/include",
     "include",
     "runtime",
     "ads",
+    "network",
   ]
 }

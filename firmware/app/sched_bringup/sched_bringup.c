@@ -23,6 +23,12 @@
 #include "ohos_init.h"
 #endif
 
+#ifdef THERMO_OWL_ENABLE_NET
+#include "net_provision_cfg.h"
+#include "mqtt_v1_codec.h"
+#include "hi3861_wifi_mqtt.h"
+#endif
+
 #ifndef THERMO_OWL_SCHED_POLICY
 #define THERMO_OWL_SCHED_POLICY SCHED_ADS
 #endif
@@ -79,6 +85,84 @@ static void idle_task_entry(void *arg)
 {
     (void)arg;
 }
+
+#ifdef THERMO_OWL_ENABLE_NET
+static owl_net_config_t g_net_cfg;
+static int g_net_state = 0; /* 0=init, 1=wifi_ok, 2=mqtt_ok */
+static uint32_t g_mqtt_seq = 1u;
+static uint32_t g_ping_ticks = 0u;
+
+static void network_task_entry(void *arg)
+{
+    (void)arg;
+    if (g_net_state == 0) {
+        if (owl_hi3861_net_load_config(&g_net_cfg) != 0) {
+            osal_log(OWL_LOG_INFO, "net", "no saved wifi config; starting SoftAP %s", OWL_NET_DEFAULT_AP_SSID);
+            if (owl_hi3861_net_start_softap_portal(&g_net_cfg, &g_net_cfg) != 0) {
+                return;
+            }
+        }
+        if (owl_hi3861_net_connect_sta(&g_net_cfg) == 0) {
+            osal_log(OWL_LOG_INFO, "net", "STA connected to %s", g_net_cfg.ssid);
+            g_net_state = 1;
+        }
+        return;
+    }
+
+    if (g_net_state == 1) {
+        if (owl_hi3861_mqtt_connect(&g_net_cfg) == 0) {
+            osal_log(OWL_LOG_INFO, "net", "MQTT connected %s:%u", g_net_cfg.broker_host, (unsigned)g_net_cfg.broker_port);
+            g_net_state = 2;
+            g_ping_ticks = 0u;
+        }
+        return;
+    }
+
+    owl_sensor_snapshot_t snap;
+    if (owl_shared_read_sensor(&snap) == OWL_OK && snap.valid) {
+        char topic[96];
+        char json[256];
+        uint32_t now_ms = osal_time_now_ms();
+        int tlen = snprintf(topic, sizeof(topic), "ts/v1/%s/env", g_net_cfg.device_id);
+        if (tlen > 0 && (size_t)tlen < sizeof(topic)) {
+            int jlen = owl_mqtt_format_env_json(
+                json, sizeof(json), g_net_cfg.device_id, "hi3861-boot",
+                g_mqtt_seq++, now_ms, "air_temperature", snap.temp_mc / 10, "centi_celsius", 0u);
+            if (jlen > 0 && owl_hi3861_mqtt_publish(topic, json, (size_t)jlen, 1u) != 0) {
+                owl_hi3861_mqtt_close();
+                g_net_state = 1;
+                return;
+            }
+            jlen = owl_mqtt_format_env_json(
+                json, sizeof(json), g_net_cfg.device_id, "hi3861-boot",
+                g_mqtt_seq++, now_ms, "humidity", (int32_t)(snap.rh_permil / 10u), "percent_rh", 0u);
+            if (jlen > 0 && owl_hi3861_mqtt_publish(topic, json, (size_t)jlen, 1u) != 0) {
+                owl_hi3861_mqtt_close();
+                g_net_state = 1;
+                return;
+            }
+            jlen = owl_mqtt_format_env_json(
+                json, sizeof(json), g_net_cfg.device_id, "hi3861-boot",
+                g_mqtt_seq++, now_ms, "illuminance", (int32_t)snap.lux, "lux", 0u);
+            if (jlen > 0 && owl_hi3861_mqtt_publish(topic, json, (size_t)jlen, 1u) != 0) {
+                owl_hi3861_mqtt_close();
+                g_net_state = 1;
+                return;
+            }
+        }
+    }
+
+    if (++g_ping_ticks >= 15u) {
+        g_ping_ticks = 0u;
+        owl_hi3861_mqtt_ping();
+    }
+}
+#else
+static void network_task_entry(void *arg)
+{
+    (void)arg;
+}
+#endif
 
 static void monitor_task_entry(void *arg)
 {
@@ -170,6 +254,7 @@ int thermo_owl_sched_bringup_start(void)
     }
     (void)task_config_set_entry(TASK_ID_SENSOR, sensor_task_entry, NULL);
     (void)task_config_set_entry(TASK_ID_ALGORITHM, algorithm_task_entry, NULL);
+    (void)task_config_set_entry(TASK_ID_NETWORK, network_task_entry, NULL);
     (void)task_config_set_entry(TASK_ID_MONITOR, monitor_task_entry, NULL);
 
     if (task_config_register_all() != TASK_ID_COUNT) {
