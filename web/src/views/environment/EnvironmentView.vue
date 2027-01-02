@@ -139,59 +139,97 @@
         </div>
       </div>
 
-      <aside class="hig-card env-controls">
-        <h2 class="panel-title">滤波与漂移检测参数</h2>
+      <aside class="env-sidebar">
+        <div class="hig-card env-controls">
+          <h2 class="panel-title">滤波与漂移检测参数</h2>
 
-        <div class="slider-group">
-          <div class="slider-label">
-            <span>观测噪声 R</span>
-            <strong class="tabular">{{ params.R.toFixed(2) }}</strong>
+          <div class="slider-group">
+            <div class="slider-label">
+              <span>观测噪声 R</span>
+              <strong class="tabular">{{ params.R.toFixed(2) }}</strong>
+            </div>
+            <input v-model.number="params.R" type="range" min="0.05" max="1.2" step="0.05" class="ios-range" />
+            <span class="slider-hint">越大越平滑，滞后略增</span>
           </div>
-          <input v-model.number="params.R" type="range" min="0.05" max="1.2" step="0.05" class="ios-range" />
-          <span class="slider-hint">越大越平滑，滞后略增</span>
+
+          <div class="slider-group">
+            <div class="slider-label">
+              <span>过程噪声 Q</span>
+              <strong class="tabular">{{ params.Q.toFixed(3) }}</strong>
+            </div>
+            <input v-model.number="params.Q" type="range" min="0.005" max="0.15" step="0.005" class="ios-range" />
+            <span class="slider-hint">越大越敏感，预测锥更宽</span>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label">
+              <span>CUSUM 阈值 h</span>
+              <strong class="tabular">{{ params.hThresh.toFixed(2) }}</strong>
+            </div>
+            <input v-model.number="params.hThresh" type="range" min="0.6" max="3.5" step="0.1" class="ios-range" />
+            <span class="slider-hint">拖动可实时移动中轨阈值线</span>
+          </div>
+
+          <div class="cusum-meters">
+            <h3 class="meter-head">当前累计漂移量</h3>
+            <div class="meter-row">
+              <span>S⁺ (升温漂移)</span>
+              <strong class="tabular">{{ analysis.summary.sPos.toFixed(2) }} / {{ params.hThresh.toFixed(2) }}</strong>
+            </div>
+            <div class="meter-bar">
+              <div
+                class="meter-fill meter-fill--pos"
+                :style="{ width: `${Math.min(100, (analysis.summary.sPos / params.hThresh) * 100)}%` }"
+              ></div>
+            </div>
+
+            <div class="meter-row" style="margin-top: 10px">
+              <span>S⁻ (降温漂移)</span>
+              <strong class="tabular">{{ analysis.summary.sNeg.toFixed(2) }} / {{ params.hThresh.toFixed(2) }}</strong>
+            </div>
+            <div class="meter-bar">
+              <div
+                class="meter-fill meter-fill--neg"
+                :style="{ width: `${Math.min(100, (analysis.summary.sNeg / params.hThresh) * 100)}%` }"
+              ></div>
+            </div>
+          </div>
         </div>
 
-        <div class="slider-group">
-          <div class="slider-label">
-            <span>过程噪声 Q</span>
-            <strong class="tabular">{{ params.Q.toFixed(3) }}</strong>
-          </div>
-          <input v-model.number="params.Q" type="range" min="0.005" max="0.15" step="0.005" class="ios-range" />
-          <span class="slider-hint">越大越敏感，预测锥更宽</span>
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-label">
-            <span>CUSUM 阈值 h</span>
-            <strong class="tabular">{{ params.hThresh.toFixed(2) }}</strong>
-          </div>
-          <input v-model.number="params.hThresh" type="range" min="0.6" max="3.5" step="0.1" class="ios-range" />
-          <span class="slider-hint">拖动可实时移动中轨阈值线</span>
-        </div>
-
-        <div class="cusum-meters">
-          <h3 class="meter-head">当前累计漂移量</h3>
-          <div class="meter-row">
-            <span>S⁺ (升温漂移)</span>
-            <strong class="tabular">{{ analysis.summary.sPos.toFixed(2) }} / {{ params.hThresh.toFixed(2) }}</strong>
-          </div>
-          <div class="meter-bar">
-            <div
-              class="meter-fill meter-fill--pos"
-              :style="{ width: `${Math.min(100, (analysis.summary.sPos / params.hThresh) * 100)}%` }"
-            ></div>
+        <div class="hig-card ai-advisor-card">
+          <div class="ai-head">
+            <div class="ai-title-wrap">
+              <span class="ai-icon">
+                <LucideIcon name="sparkles" :size="15" :stroke-width="2.2" />
+              </span>
+              <h2 class="panel-title">DeepSeek 环境顾问</h2>
+            </div>
+            <button type="button" class="mini-toggle mini-toggle--on" :disabled="aiLoading" @click="refreshAiAdvice">
+              {{ aiLoading ? '分析中…' : '刷新建议' }}
+            </button>
           </div>
 
-          <div class="meter-row" style="margin-top: 10px">
-            <span>S⁻ (降温漂移)</span>
-            <strong class="tabular">{{ analysis.summary.sNeg.toFixed(2) }} / {{ params.hThresh.toFixed(2) }}</strong>
+          <div class="ai-status-row">
+            <span class="hig-badge" :class="aiOnline ? 'hig-badge--live' : 'hig-badge--sim'">
+              {{ aiOnline ? 'DeepSeek 在线' : '待接 API · 规则预演' }}
+            </span>
+            <span class="ai-snapshot tabular">
+              {{ fmtTemp(analysis.summary.latestTemp) }} ·
+              {{ analysis.summary.latestHumidity === null ? '--' : `${analysis.summary.latestHumidity.toFixed(0)}%` }} ·
+              {{ analysis.summary.latestLux === null ? '--' : `${analysis.summary.latestLux}lx` }}
+            </span>
           </div>
-          <div class="meter-bar">
-            <div
-              class="meter-fill meter-fill--neg"
-              :style="{ width: `${Math.min(100, (analysis.summary.sNeg / params.hThresh) * 100)}%` }"
-            ></div>
+
+          <div class="ai-advice-list">
+            <div v-for="item in displayedAdvice" :key="item.category" class="ai-advice-item">
+              <span class="ai-cat">{{ item.category }}</span>
+              <p class="ai-text">{{ item.text }}</p>
+            </div>
           </div>
+
+          <p class="ai-footnote">
+            已预留接口 <code>/api/v1/assistant/environment-advice</code>，接入 DeepSeek Key 后将实时解读采集与 +30s 预测数据。
+          </p>
         </div>
       </aside>
     </div>
@@ -200,11 +238,16 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import LucideIcon from '../../components/LucideIcon.vue'
+import { requestEnvironmentAdvice } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
 
 const rawBuffer = ref(seedEnvHistory(120))
 const useRtsSmooth = ref(true)
+const aiOnline = ref(false)
+const aiLoading = ref(false)
+const remoteAdvice = ref(null)
 const showHindcast = ref(true)
 const showResiduals = ref(true)
 const params = reactive({
@@ -284,6 +327,95 @@ const tooltipData = computed(() => {
 function fmtTemp(v) {
   if (v === null || v === undefined || Number.isNaN(v)) return '—'
   return `${v.toFixed(2)} °C`
+}
+
+const localAdvice = computed(() => {
+  const s = analysis.value.summary
+  const t = s.latestTemp ?? 23
+  const fc = s.forecastEndMean ?? t
+  const rh = s.latestHumidity ?? 52
+  const lux = s.latestLux ?? 400
+  const vel = s.latestVelocity ?? 0
+
+  let comfortText
+  if (t >= 27 || fc >= 28) {
+    comfortText = `当前偏暖（预测 +30s 至 ${fc.toFixed(1)}°C），建议穿着轻薄透气衣物并适度开启散热或风扇。`
+  } else if (t <= 18 || fc <= 17) {
+    comfortText = `当前偏凉（预测 +30s 至 ${fc.toFixed(1)}°C），建议添置薄外套并避免冷风直吹。`
+  } else {
+    comfortText = `体感舒适（${t.toFixed(1)}°C，预测稳定在 ${fc.toFixed(1)}°C 附近），适合日常办公或学习。`
+  }
+
+  let humidityText
+  if (rh >= 68) {
+    humidityText = `湿度偏高（${rh.toFixed(0)}%），建议开窗通风或开启除湿，防止桌面与电子器件结露。`
+  } else if (rh <= 38) {
+    humidityText = `空气偏干（${rh.toFixed(0)}%），建议适当补水并使用加湿器，减少呼吸道不适。`
+  } else {
+    humidityText = `湿度适宜（${rh.toFixed(0)}%），当前处于人体舒适区间（40%–65%），无需额外干预。`
+  }
+
+  let lightText
+  if (lux >= 750) {
+    lightText = `光照充足偏强（${lux} lx），注意避免屏幕反光，长时间阅读可略微拉合百叶窗。`
+  } else if (lux < 200) {
+    lightText = `光照偏弱（${lux} lx），建议开启台灯补光至 300–500 lx，减轻眼部疲劳。`
+  } else {
+    lightText = `照度理想（${lux} lx），符合桌面阅读与屏幕办公的护眼亮度区间。`
+  }
+
+  let safetyText
+  if (Math.abs(vel) >= 0.08 || s.alertCount > 0) {
+    safetyText = `检测到 ${s.alertCount} 次 CUSUM 漂移告警（当前斜率 ${vel >= 0 ? '+' : ''}${vel.toFixed(3)}°C/s），建议关注热源变化。`
+  } else if (s.missingCount > 0) {
+    safetyText = `历史窗口含 ${s.missingCount}s 信号中断，系统已按断线处理不补零，建议检查传感器供电与通信。`
+  } else {
+    safetyText = '环境温度与趋势平稳，暂未发现异常漂移或通信中断。'
+  }
+
+  return [
+    { category: '体感穿衣', text: comfortText },
+    { category: '通风湿度', text: humidityText },
+    { category: '照明护眼', text: lightText },
+    { category: '安全看护', text: safetyText },
+  ]
+})
+
+const displayedAdvice = computed(() =>
+  Array.isArray(remoteAdvice.value) && remoteAdvice.value.length > 0
+    ? remoteAdvice.value
+    : localAdvice.value,
+)
+
+async function refreshAiAdvice() {
+  aiLoading.value = true
+  const s = analysis.value.summary
+  try {
+    const data = await requestEnvironmentAdvice({
+      temp: s.latestTemp,
+      humidity: s.latestHumidity,
+      lux: s.latestLux,
+      velocity: s.latestVelocity,
+      forecastTemp: s.forecastEndMean,
+      cusumAlerts: s.alertCount,
+      missingSeconds: s.missingCount,
+    })
+    if (Array.isArray(data?.items) && data.items.length > 0) {
+      remoteAdvice.value = data.items
+      aiOnline.value = true
+      workbenchStore.showToast('DeepSeek 环境建议已更新')
+    } else {
+      aiOnline.value = false
+      remoteAdvice.value = null
+      workbenchStore.showToast('后端暂未返回 DeepSeek 建议，已切换本地规则预演')
+    }
+  } catch {
+    aiOnline.value = false
+    remoteAdvice.value = null
+    workbenchStore.showToast('DeepSeek API 尚未接入，当前展示本地动态预演建议')
+  } finally {
+    aiLoading.value = false
+  }
 }
 
 function pushNextSample() {
@@ -401,7 +533,7 @@ function onTrackMove(ev, wrapEl) {
   const rect = wrap.getBoundingClientRect()
   const x = ev.clientX - rect.left
   const padL = 48
-  const padR = 16
+  const padR = 38
   const plotW = Math.max(1, rect.width - padL - padR)
   const totalSlots = analysis.value.points.length + analysis.value.forecast.length
   const ratio = (x - padL) / plotW
@@ -428,7 +560,7 @@ function drawCharts() {
   const hindcasts = analysis.value.hindcasts || []
   const total = pts.length + fc.length
   const padL = 48
-  const padR = 16
+  const padR = 38
 
   // ===== Track 1: Temperature + Kalman + Two-Tier Fan Chart =====
   const tc = setupCanvas(tempCanvasRef.value, tempWrapRef.value)
@@ -874,8 +1006,8 @@ function drawCharts() {
     // Right axis labels for RH %
     ctx.fillStyle = isDark ? '#7dd3fc' : '#0284c7'
     ctx.textAlign = 'left'
-    ctx.fillText('100%', w - padR + 2, padT + 8)
-    ctx.fillText('0%', w - padR + 2, padT + plotH)
+    ctx.fillText('100%', w - padR + 4, padT + 8)
+    ctx.fillText('0%', w - padR + 4, padT + plotH)
 
     const luxGrad = ctx.createLinearGradient(0, padT, 0, padT + plotH)
     luxGrad.addColorStop(0, 'rgba(255, 196, 46, 0.28)')
@@ -1170,10 +1302,98 @@ onBeforeUnmount(() => {
   line-height: 1.5;
 }
 
+.env-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 .env-controls {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.ai-advisor-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ai-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  background: linear-gradient(135deg, #007aff, #af52de);
+}
+
+.ai-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ai-snapshot {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.ai-advice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-advice-item {
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+
+.ai-cat {
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--ios-blue);
+  margin-bottom: 2px;
+}
+
+.ai-text {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.48;
+  color: var(--ink-soft);
+}
+
+.ai-footnote {
+  margin: 0;
+  font-size: 0.69rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.ai-footnote code {
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
 }
 
 .panel-title {

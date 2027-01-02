@@ -84,6 +84,18 @@ export function fetchGimbalStatus(opts) {
   return fetchJson('/api/v1/gimbal/status', opts)
 }
 
+export function requestEnvironmentAdvice(snapshot, { timeoutMs = 4500, ...rest } = {}) {
+  return fetchJson('/api/v1/assistant/environment-advice', {
+    method: 'POST',
+    timeoutMs,
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(snapshot),
+    ...rest,
+  })
+}
+
 export function createTelemetryStream({
   onEvent = () => {},
   onStatus = () => {},
