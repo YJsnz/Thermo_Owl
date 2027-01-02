@@ -25,6 +25,8 @@ extern void LOS_GetCpuCycle(uint32_t *cntHi, uint32_t *cntLo);
 #define owl_htons(p)  ((uint16_t)(((uint16_t)(p) >> 8) | ((uint16_t)(p) << 8)))
 
 #define OWL_CFG_FILE_PATH "owl_net.cfg"
+#define OWL_CFG_TMP_PATH  "owl_net.tmp"
+#define OWL_PORTAL_TIMEOUT_MS 180000u
 
 static int g_mqtt_sock = -1;
 static uint16_t g_pkt_id = 1;
@@ -66,20 +68,46 @@ int owl_hi3861_net_load_config(owl_net_config_t *cfg) {
 
 int owl_hi3861_net_save_config(const owl_net_config_t *cfg) {
     if (!cfg || !cfg->valid) return -1;
+    /* Write and verify temp file first so a write failure never destroys the previous valid config. */
+    UtilsFileDelete(OWL_CFG_TMP_PATH);
+    int tfd = UtilsFileOpen(OWL_CFG_TMP_PATH, O_RDWR_FS | O_CREAT_FS | O_TRUNC_FS, 0);
+    if (tfd < 0) return -1;
+    int tn = UtilsFileWrite(tfd, (const char *)cfg, sizeof(*cfg));
+    UtilsFileClose(tfd);
+    if (tn != (int)sizeof(*cfg)) {
+        UtilsFileDelete(OWL_CFG_TMP_PATH);
+        return -1;
+    }
     UtilsFileDelete(OWL_CFG_FILE_PATH);
     int fd = UtilsFileOpen(OWL_CFG_FILE_PATH, O_RDWR_FS | O_CREAT_FS | O_TRUNC_FS, 0);
-    if (fd < 0) return -1;
+    if (fd < 0) {
+        UtilsFileDelete(OWL_CFG_TMP_PATH);
+        return -1;
+    }
     int n = UtilsFileWrite(fd, (const char *)cfg, sizeof(*cfg));
     UtilsFileClose(fd);
+    UtilsFileDelete(OWL_CFG_TMP_PATH);
     return (n == (int)sizeof(*cfg)) ? 0 : -1;
 }
 
-static void owl_set_sock_timeout(int fd, int sec) {
+static int owl_set_sock_timeout(int fd, int sec) {
     struct timeval tv;
     tv.tv_sec = sec;
     tv.tv_usec = 0;
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) return -1;
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) return -1;
+    return 0;
+}
+
+static int owl_recv_exact(int fd, uint8_t *buf, size_t len) {
+    size_t got = 0u;
+    while (got < len) {
+        if (g_net_stop_req) return -1;
+        int n = recv(fd, buf + got, len - got, 0);
+        if (n <= 0) return -1;
+        got += (size_t)n;
+    }
+    return 0;
 }
 
 int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_config_t *out) {
@@ -118,15 +146,19 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
         err_t r2 = netifapi_dhcps_start(ap, 0, 0);
         printf("[Thermo_Owl][NET] ap0 set_addr=%d dhcps_start=%d\r\n", (int)r1, (int)r2);
     }
-    printf("[Thermo_Owl][NET] SoftAP %s (psk=%s) ready at http://192.168.4.1\r\n",
-           OWL_NET_DEFAULT_AP_SSID, OWL_NET_DEFAULT_AP_PSK);
+    printf("[Thermo_Owl][NET] SoftAP %s ready at http://192.168.4.1 (timeout %us)\r\n",
+           OWL_NET_DEFAULT_AP_SSID, (unsigned)(OWL_PORTAL_TIMEOUT_MS / 1000u));
 
     int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd < 0) {
         DisableHotspot();
         return -1;
     }
-    owl_set_sock_timeout(listen_fd, 1);
+    if (owl_set_sock_timeout(listen_fd, 1) != 0) {
+        owl_close(listen_fd);
+        DisableHotspot();
+        return -1;
+    }
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -139,10 +171,14 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
     }
 
     int done = 0;
-    while (!done && !g_net_stop_req) {
+    uint32_t portal_t0 = osal_time_now_ms();
+    while (!done && !g_net_stop_req && (uint32_t)(osal_time_now_ms() - portal_t0) < OWL_PORTAL_TIMEOUT_MS) {
         int cli = accept(listen_fd, NULL, NULL);
         if (cli < 0) continue;
-        owl_set_sock_timeout(cli, 2);
+        if (owl_set_sock_timeout(cli, 2) != 0) {
+            owl_close(cli);
+            continue;
+        }
         int rlen = recv(cli, g_http_rx, sizeof(g_http_rx) - 1, 0);
         if (rlen > 0) {
             g_http_rx[rlen] = '\0';
@@ -215,7 +251,10 @@ int owl_hi3861_mqtt_connect(const owl_net_config_t *cfg) {
     owl_hi3861_mqtt_close();
     int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) return -1;
-    owl_set_sock_timeout(s, 2);
+    if (owl_set_sock_timeout(s, 2) != 0) {
+        owl_close(s);
+        return -1;
+    }
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -230,12 +269,12 @@ int owl_hi3861_mqtt_connect(const owl_net_config_t *cfg) {
         owl_close(s);
         return -1;
     }
-    /* Wait for MQTT 3.1.1 CONNACK (0x20 0x02 <sp> <rc=0x00>). */
+    /* Loop exact read for MQTT 3.1.1 CONNACK (0x20 0x02 <sp> <rc=0x00>) to handle TCP fragmentation. */
     uint8_t ack[4];
-    int got = recv(s, ack, sizeof(ack), 0);
-    if (got != 4 || ack[0] != 0x20u || ack[1] != 0x02u || ack[3] != 0x00u) {
-        printf("[Thermo_Owl][NET] MQTT CONNACK rejected/timeout got=%d rc=%u\r\n",
-               got, (unsigned)(got == 4 ? ack[3] : 0xFFu));
+    if (owl_recv_exact(s, ack, sizeof(ack)) != 0 ||
+        ack[0] != 0x20u || ack[1] != 0x02u || ack[3] != 0x00u) {
+        printf("[Thermo_Owl][NET] MQTT CONNACK rejected/timeout rc=%u\r\n",
+               (unsigned)ack[3]);
         owl_close(s);
         return -1;
     }
@@ -250,12 +289,11 @@ int owl_hi3861_mqtt_publish(const char *topic, const char *payload, size_t paylo
     int len = owl_mqtt_encode_publish(g_mqtt_pkt, sizeof(g_mqtt_pkt), topic, payload, payload_len, qos, pid);
     if (len < 0 || send(g_mqtt_sock, g_mqtt_pkt, len, 0) != len) return -1;
     if (qos == 1u) {
-        /* Read MQTT fixed header byte-by-byte so 2-byte PINGRESP never shifts 4-byte PUBACK. */
+        /* Read MQTT fixed header via owl_recv_exact so 2-byte PINGRESP never shifts 4-byte PUBACK. */
         uint8_t hdr[2];
         int tries = 0;
         while (tries < 4) {
-            if (recv(g_mqtt_sock, &hdr[0], 1, 0) != 1 ||
-                recv(g_mqtt_sock, &hdr[1], 1, 0) != 1) {
+            if (owl_recv_exact(g_mqtt_sock, hdr, sizeof(hdr)) != 0) {
                 return -1;
             }
             if (hdr[0] == 0xD0u && hdr[1] == 0x00u) {
@@ -264,8 +302,7 @@ int owl_hi3861_mqtt_publish(const char *topic, const char *payload, size_t paylo
             }
             if (hdr[0] == 0x40u && hdr[1] == 0x02u) {
                 uint8_t pid_b[2];
-                if (recv(g_mqtt_sock, &pid_b[0], 1, 0) != 1 ||
-                    recv(g_mqtt_sock, &pid_b[1], 1, 0) != 1) {
+                if (owl_recv_exact(g_mqtt_sock, pid_b, sizeof(pid_b)) != 0) {
                     return -1;
                 }
                 if (pid_b[0] == (uint8_t)((pid >> 8) & 0xFFu) &&
@@ -297,7 +334,7 @@ void owl_hi3861_mqtt_close(void) {
 }
 
 static int publish_env_metric(const char *device, const char *boot_id,
-                              uint32_t *env_seq, uint32_t t_mono_ms,
+                              uint32_t seq, uint32_t t_mono_ms,
                               const char *kind, int32_t value,
                               const char *unit, uint32_t flags,
                               char *topic, size_t topic_cap,
@@ -305,9 +342,8 @@ static int publish_env_metric(const char *device, const char *boot_id,
     int tlen = snprintf(topic, topic_cap, "ts/v1/%s/env", device);
     if (tlen <= 0 || (size_t)tlen >= topic_cap) return -1;
     int32_t v = (flags & 1u) ? 0 : value;
-    uint32_t cur_seq = (*env_seq)++;
     int jlen = owl_mqtt_format_env_json(
-        json, json_cap, device, boot_id, cur_seq, t_mono_ms, kind, v, unit, flags);
+        json, json_cap, device, boot_id, seq, t_mono_ms, kind, v, unit, flags);
     if (jlen <= 0) return -1;
     return owl_hi3861_mqtt_publish(topic, json, (size_t)jlen, 1u);
 }
@@ -342,6 +378,14 @@ static void owl_net_thread_entry(void *arg) {
     uint32_t last_pub_temp_seq = 0u;
     uint32_t last_pub_rh_seq = 0u;
     uint32_t last_pub_bh_seq = 0u;
+    uint32_t temp_pending_env_seq = 0u;
+    uint32_t rh_pending_env_seq = 0u;
+    uint32_t bh_pending_env_seq = 0u;
+    uint32_t os_pending_seq = 0u;
+    uint8_t temp_has_pending = 0u;
+    uint8_t rh_has_pending = 0u;
+    uint8_t bh_has_pending = 0u;
+    uint8_t os_has_pending = 0u;
     uint32_t last_temp_stale_ms = 0u;
     uint32_t last_rh_stale_ms = 0u;
     uint32_t last_bh_stale_ms = 0u;
@@ -403,13 +447,18 @@ static void owl_net_thread_entry(void *arg) {
         }
 
         int pub_err = 0;
-        /* Only advance each channel's published seq AFTER its own publish succeeds. */
+        /* Reuse pending env_seq on retry so server deduplicates lost-PUBACK retransmits. */
         int temp_fresh = (snap.dht_seq != 0u && snap.dht_seq != last_pub_temp_seq);
         if (temp_fresh || (dht_stale && (uint32_t)(now_ms - last_temp_stale_ms) >= 5000u)) {
             uint32_t t_temp = (temp_fresh && snap.dht_ts_ms <= now_ms) ? snap.dht_ts_ms : now_ms;
-            if (publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, t_temp,
+            if (!temp_has_pending) {
+                temp_pending_env_seq = env_seq++;
+                temp_has_pending = 1u;
+            }
+            if (publish_env_metric(g_thread_cfg.device_id, boot_id, temp_pending_env_seq, t_temp,
                                    "air_temperature", temp_cc, "centi_celsius", dht_flags,
                                    topic, sizeof(topic), json, sizeof(json)) == 0) {
+                temp_has_pending = 0u;
                 if (temp_fresh) last_pub_temp_seq = snap.dht_seq;
                 if (dht_stale) last_temp_stale_ms = now_ms;
             } else {
@@ -420,9 +469,14 @@ static void owl_net_thread_entry(void *arg) {
         int rh_fresh = (snap.dht_seq != 0u && snap.dht_seq != last_pub_rh_seq);
         if (!pub_err && (rh_fresh || (dht_stale && (uint32_t)(now_ms - last_rh_stale_ms) >= 5000u))) {
             uint32_t t_rh = (rh_fresh && snap.dht_ts_ms <= now_ms) ? snap.dht_ts_ms : now_ms;
-            if (publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, t_rh,
+            if (!rh_has_pending) {
+                rh_pending_env_seq = env_seq++;
+                rh_has_pending = 1u;
+            }
+            if (publish_env_metric(g_thread_cfg.device_id, boot_id, rh_pending_env_seq, t_rh,
                                    "humidity", rh_pct, "percent_rh", dht_flags,
                                    topic, sizeof(topic), json, sizeof(json)) == 0) {
+                rh_has_pending = 0u;
                 if (rh_fresh) last_pub_rh_seq = snap.dht_seq;
                 if (dht_stale) last_rh_stale_ms = now_ms;
             } else {
@@ -433,9 +487,14 @@ static void owl_net_thread_entry(void *arg) {
         int bh_fresh = (snap.bh_seq != 0u && snap.bh_seq != last_pub_bh_seq);
         if (!pub_err && (bh_fresh || (bh_stale && (uint32_t)(now_ms - last_bh_stale_ms) >= 5000u))) {
             uint32_t t_bh = (bh_fresh && snap.bh_ts_ms <= now_ms) ? snap.bh_ts_ms : now_ms;
-            if (publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, t_bh,
+            if (!bh_has_pending) {
+                bh_pending_env_seq = env_seq++;
+                bh_has_pending = 1u;
+            }
+            if (publish_env_metric(g_thread_cfg.device_id, boot_id, bh_pending_env_seq, t_bh,
                                    "illuminance", lux, "lux", bh_flags,
                                    topic, sizeof(topic), json, sizeof(json)) == 0) {
+                bh_has_pending = 0u;
                 if (bh_fresh) last_pub_bh_seq = snap.bh_seq;
                 if (bh_stale) last_bh_stale_ms = now_ms;
             } else {
@@ -453,7 +512,6 @@ static void owl_net_thread_entry(void *arg) {
         owl_os_trace_snapshot_t tr;
         memset(&tr, 0, sizeof(tr));
         if (owl_shared_read_os_trace(&tr) == OWL_OK && tr.valid && tr.seq != last_os_trace_seq) {
-            last_os_trace_seq = tr.seq;
             uint32_t t_msg = osal_time_now_ms();
             if (t_msg < last_mono_ms) t_msg = last_mono_ms;
             if (tr.release_ms > t_msg) tr.release_ms = t_msg;
@@ -466,13 +524,19 @@ static void owl_net_thread_entry(void *arg) {
 
             int otlen = snprintf(topic, sizeof(topic), "ts/v1/%s/os", g_thread_cfg.device_id);
             if (otlen > 0 && (size_t)otlen < sizeof(topic)) {
-                uint32_t cur_os_seq = os_seq++;
+                if (!os_has_pending) {
+                    os_pending_seq = os_seq++;
+                    os_has_pending = 1u;
+                }
                 int ojlen = owl_mqtt_format_os_json(
                     json, sizeof(json), g_thread_cfg.device_id, boot_id,
-                    cur_os_seq, t_msg, tr.task, tr.instance,
+                    os_pending_seq, t_msg, tr.task, tr.instance,
                     tr.release_ms, tr.start_ms, tr.finish_ms, tr.due_ms,
                     tr.wait_ms, tr.budget_ms, tr.reason);
-                if (ojlen > 0 && owl_hi3861_mqtt_publish(topic, json, (size_t)ojlen, 1u) != 0) {
+                if (ojlen > 0 && owl_hi3861_mqtt_publish(topic, json, (size_t)ojlen, 1u) == 0) {
+                    os_has_pending = 0u;
+                    last_os_trace_seq = tr.seq;
+                } else {
                     owl_hi3861_mqtt_close();
                     mqtt_ok = 0;
                     osDelay(200);
