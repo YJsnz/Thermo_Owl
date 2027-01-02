@@ -1,7 +1,9 @@
 """Unit and integration tests for the secure server-side DeepSeek assistant proxy."""
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 import tempfile
 import unittest
 import urllib.error
@@ -10,6 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from server.app.assistant import router as assistant_router
 from server.app.assistant.service import AssistantService, _NoRedirectHandler
 from server.app.calibration.router import get_control_token
 from server.app.config import Settings
@@ -43,6 +46,7 @@ class AssistantProxyTests(unittest.TestCase):
             settings = Settings(database_path=Path(tmp) / "t.db", mqtt_enabled=False, mqtt_host="")
             app = create_app(settings=settings)
             with TestClient(app) as client:
+                self.assertEqual(client.get("/api/v1/assistant/config").status_code, 403)
                 for path in (
                     "/api/v1/assistant/config",
                     "/api/v1/assistant/test",
@@ -67,7 +71,7 @@ class AssistantProxyTests(unittest.TestCase):
                     headers=headers,
                 )
                 self.assertEqual(r_bad.status_code, 422)
-                status = client.get("/api/v1/assistant/config").json()
+                status = client.get("/api/v1/assistant/config", headers=headers).json()
                 self.assertEqual(status["masked_key"], "sk-****abcd")
                 self.assertEqual(status["model"], "deepseek-reasoner")
 
@@ -113,6 +117,41 @@ class AssistantProxyTests(unittest.TestCase):
         adv = svc_live.environment_advice({"prompt": "穿衣建议", "source": "SIM", "temp": 24.5}, None)
         self.assertEqual(adv["mode"], "deepseek")
         self.assertEqual(adv["reply"], "建议穿轻薄长袖。")
+
+    def test_gather_evidence_samples_latest_20_of_500_real_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            settings = Settings(database_path=db_path, mqtt_enabled=False, mqtt_host="")
+            app = create_app(settings=settings)
+            with TestClient(app):
+                with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
+                    conn.executemany(
+                        "INSERT INTO events (message_type, device, boot_id, seq, t_mono_ms, received_utc, payload_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        [("env", "bearpi-01", "b1", i, i * 1000, "2027-01-02T00:00:00Z", "{}") for i in range(500)],
+                    )
+                    conn.commit()
+                ev = app.state.assistant_service.gather_evidence(app.state.repository)
+                self.assertIsNone(ev["db_error"])
+                self.assertEqual(ev["total_event_count"], 500)
+                self.assertEqual(ev["event_count"], 20)
+                self.assertEqual(ev["evidence_ids"], list(range(481, 501)))
+
+    def test_inflight_limit_returns_429(self) -> None:
+        acquired = [assistant_router._inflight_sem.acquire(blocking=False) for _ in range(assistant_router.MAX_INFLIGHT_CALLS)]
+        try:
+            self.assertTrue(all(acquired))
+            with tempfile.TemporaryDirectory() as tmp:
+                settings = Settings(database_path=Path(tmp) / "t.db", mqtt_enabled=False, mqtt_host="")
+                app = create_app(settings=settings)
+                with TestClient(app) as client:
+                    headers = {"X-Thermo-Token": get_control_token()}
+                    r = client.post("/api/v1/assistant/chat", json={"prompt": "hi"}, headers=headers)
+                    self.assertEqual(r.status_code, 429)
+        finally:
+            for ok in acquired:
+                if ok:
+                    assistant_router._inflight_sem.release()
 
 
 if __name__ == "__main__":

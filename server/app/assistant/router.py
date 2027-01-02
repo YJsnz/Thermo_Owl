@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import json
 import secrets
 import threading
@@ -18,9 +19,21 @@ router = APIRouter()
 MAX_BODY_BYTES = 16_384
 RATE_LIMIT_WINDOW_S = 60.0
 RATE_LIMIT_MAX_CALLS = 30
+MAX_INFLIGHT_CALLS = 4
 
 _rate_lock = threading.Lock()
 _rate_hits: collections.deque[float] = collections.deque()
+_inflight_sem = threading.BoundedSemaphore(MAX_INFLIGHT_CALLS)
+
+
+@contextlib.contextmanager
+def _acquire_inflight():
+    if not _inflight_sem.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="并发模型请求已达上限，请稍后重试")
+    try:
+        yield
+    finally:
+        _inflight_sem.release()
 
 
 class AssistantConfigReq(BaseModel):
@@ -60,6 +73,7 @@ def _validate_body_size(body: dict[str, Any]) -> None:
 
 @router.get("/config")
 def get_config(request: Request) -> dict[str, Any]:
+    _require_control_auth(request)
     return request.app.state.assistant_service.get_status()
 
 
@@ -80,7 +94,8 @@ def update_config(request: Request, req: AssistantConfigReq) -> dict[str, Any]:
 def test_connection(request: Request) -> dict[str, Any]:
     _require_control_auth(request)
     _check_rate_limit()
-    return request.app.state.assistant_service.test_connection()
+    with _acquire_inflight():
+        return request.app.state.assistant_service.test_connection()
 
 
 @router.post("/environment-advice")
@@ -88,7 +103,8 @@ def environment_advice(request: Request, body: dict[str, Any]) -> dict[str, Any]
     _require_control_auth(request)
     _validate_body_size(body)
     _check_rate_limit()
-    return request.app.state.assistant_service.environment_advice(body, getattr(request.app.state, "repository", None))
+    with _acquire_inflight():
+        return request.app.state.assistant_service.environment_advice(body, getattr(request.app.state, "repository", None))
 
 
 @router.post("/scheduler-agent")
@@ -96,7 +112,8 @@ def scheduler_agent(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     _require_control_auth(request)
     _validate_body_size(body)
     _check_rate_limit()
-    return request.app.state.assistant_service.scheduler_agent(body, getattr(request.app.state, "repository", None))
+    with _acquire_inflight():
+        return request.app.state.assistant_service.scheduler_agent(body, getattr(request.app.state, "repository", None))
 
 
 @router.post("/chat")
@@ -104,4 +121,5 @@ def assistant_chat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     _require_control_auth(request)
     _validate_body_size(body)
     _check_rate_limit()
-    return request.app.state.assistant_service.chat(body, getattr(request.app.state, "repository", None))
+    with _acquire_inflight():
+        return request.app.state.assistant_service.chat(body, getattr(request.app.state, "repository", None))
