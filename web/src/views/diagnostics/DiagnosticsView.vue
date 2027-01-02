@@ -44,7 +44,9 @@
           <div class="card-head">
             <div class="head-left">
               <h2 class="panel-title">{{ mainView === 'timeline' ? '九线程调度示意甘特图 (SIM)' : 'IPC 线程通信与资源拓扑 (SIM)' }}</h2>
-              <span class="pill-tag">ADS v2 · EDF-VD · SIM</span>
+              <span class="pill-tag" :class="isLiveOs ? (isLiveOsActive ? 'pill-tag--lo' : 'pill-tag--hi') : ''">
+                {{ !isLiveOs ? 'ADS v2 · EDF-VD · SIM' : (workbenchStore.streamStatus !== 'open' ? 'DISCONNECTED · 实测断流' : (isOsStale ? 'STALE · 设备超时' : 'LIVE · 板端事件（甘特为SIM）')) }}
+              </span>
               <span class="pill-tag" :class="hiCrit ? 'pill-tag--hi' : 'pill-tag--lo'">
                 {{ hiCrit ? 'HI-CRIT 模式' : 'LO-CRIT 模式' }}
               </span>
@@ -490,8 +492,42 @@ const kernelEvents = ref([
   { id: 3, ts: '+00:00.418', tag: 'VD_OK', level: 'ok', detail: 'HI task set passed virtual deadline check (Miss=0)' },
 ])
 let nextEvId = 4
+const nowOsTickMs = ref(Date.now())
+const isLiveOs = computed(() => workbenchStore.liveOsEvents.length > 0)
+const isOsStale = computed(() => isLiveOs.value && workbenchStore.lastOsEventMs > 0 && nowOsTickMs.value - workbenchStore.lastOsEventMs > 15000)
+const isLiveOsActive = computed(() => isLiveOs.value && workbenchStore.streamStatus === 'open' && !isOsStale.value)
+
+function formatOsEvent(ev, fallbackId) {
+  const p = ev?.payload || ev
+  const task = p?.task || 'Task'
+  const reason = p?.reason || 'run'
+  const dur =
+    typeof p?.finish_ms === 'number' && typeof p?.start_ms === 'number'
+      ? `${(p.finish_ms - p.start_ms).toFixed(1)}ms`
+      : ''
+  const ts = typeof p?.t_mono_ms === 'number' ? `+${(p.t_mono_ms / 1000).toFixed(2)}s` : '+LIVE'
+  const isWarn = reason === 'miss' || reason === 'deadline_miss' || reason === 'overrun'
+  return {
+    id: ev?.event_id ?? fallbackId,
+    ts,
+    tag: isLiveOsActive.value ? 'LIVE' : 'STALE',
+    level: isWarn ? 'warn' : 'ok',
+    detail: `${task} (${reason}) ${dur}`.trim(),
+  }
+}
+
+watch(
+  () => [workbenchStore.liveOsSeq, workbenchStore.streamStatus],
+  () => {
+    if (workbenchStore.liveOsEvents.length === 0) return
+    const latest = workbenchStore.liveOsEvents.slice(-3).reverse()
+    kernelEvents.value = latest.map((ev) => formatOsEvent(ev, nextEvId++))
+  },
+  { immediate: true },
+)
 
 function pushKernelEvent(tag, detail, level = 'info') {
+  if (isLiveOs.value) return
   const s = (simTime / 1000).toFixed(3).padStart(6, '0')
   kernelEvents.value = [
     { id: nextEvId++, ts: `+00:${s}`, tag, level, detail },
@@ -1167,8 +1203,13 @@ function loop() {
   rafId = requestAnimationFrame(loop)
 }
 
+let osClockTimer = null
+
 onMounted(() => {
   rafId = requestAnimationFrame(loop)
+  osClockTimer = setInterval(() => {
+    nowOsTickMs.value = Date.now()
+  }, 1000)
   monitorTimer = setInterval(() => {
     checkKernelProactiveAlert()
   }, 10000)
@@ -1179,6 +1220,10 @@ onBeforeUnmount(() => {
   if (rafId !== null) {
     cancelAnimationFrame(rafId)
     rafId = null
+  }
+  if (osClockTimer) {
+    clearInterval(osClockTimer)
+    osClockTimer = null
   }
   if (monitorTimer) {
     clearInterval(monitorTimer)

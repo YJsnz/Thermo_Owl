@@ -183,6 +183,7 @@ async function probeBackendStatus() {
     workbenchStore.mqttConnected = Boolean(ok && h?.mqtt_connected)
     workbenchStore.lastProbeAt = new Date().toLocaleTimeString()
     if (ok) {
+      workbenchStore.startLiveTelemetry()
       try {
         const d = await fetchDevices({ timeoutMs: 1800 })
         workbenchStore.applyDevicesSnapshot(d?.items)
@@ -191,6 +192,7 @@ async function probeBackendStatus() {
         workbenchStore.esp32Online = null
       }
     } else {
+      workbenchStore.stopLiveTelemetry()
       workbenchStore.hi3861Online = null
       workbenchStore.esp32Online = null
     }
@@ -199,6 +201,7 @@ async function probeBackendStatus() {
     workbenchStore.mqttConnected = false
     workbenchStore.hi3861Online = null
     workbenchStore.esp32Online = null
+    workbenchStore.stopLiveTelemetry()
   }
 }
 
@@ -212,6 +215,7 @@ onBeforeUnmount(() => {
     clearInterval(probeTimer)
     probeTimer = null
   }
+  workbenchStore.stopLiveTelemetry()
 })
 </script>
 

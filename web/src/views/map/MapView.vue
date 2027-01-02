@@ -91,12 +91,17 @@
               <button
                 type="button"
                 class="mini-btn mini-btn--primary"
-                :disabled="scanning"
+                :disabled="scanning || scanTransitioning || workbenchStore.realScanPhase !== 'IDLE'"
                 @click="startThermalScan"
               >
                 ▶ 7×7 红外扫描
               </button>
-              <button type="button" class="mini-btn" :disabled="!scanning" @click="stopThermalScan">
+              <button
+                type="button"
+                class="mini-btn"
+                :disabled="!scanning && workbenchStore.realScanPhase === 'IDLE'"
+                @click="stopThermalScan(true)"
+              >
                 ■ 停止
               </button>
             </div>
@@ -136,7 +141,7 @@
 
                 <!-- Floating Liquid Glass HUD Pill -->
                 <div class="stage-hud glass3d">
-                  <span class="sh-item"><strong>GD60914F</strong> 31×21 (SIM 演示场)</span>
+                  <span class="sh-item"><strong>GD60914F</strong> {{ isLiveThermalFrame ? '31×21 LIVE 实测' : '31×21 (SIM 演示场)' }}</span>
                   <span class="sh-dot"></span>
                   <span class="sh-item">{{ scanCount }}/49 · {{ scanning ? '扫描中' : scanCount === 49 ? '完成' : '待命' }}</span>
                 </div>
@@ -457,7 +462,32 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { fetchJson } from '../../api/telemetryClient.js'
+import { parseThermalScanState, createScanLifecycleController } from './thermalScanHelpers.js'
+import {
+  aimGimbal,
+  applyGimbalHomography,
+  armGimbal,
+  buildWsUrl,
+  checkGimbalCorners,
+  connectGimbal,
+  disconnectGimbal,
+  drawGimbalSquare,
+  fetchCalibrationVersions,
+  fetchGimbalPorts,
+  fetchGimbalStatus,
+  fetchThermalHistory,
+  fetchThermalHistoryItem,
+  fetchThermalState,
+  homeGimbal,
+  initGimbal,
+  jogGimbal,
+  sendGimbalRaw,
+  setGimbalIrOffset,
+  setGimbalSpeed,
+  solveCalibrationHomography,
+  startThermalScanApi,
+  stopThermalScanApi,
+} from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 
 const step = ref(1)
@@ -467,7 +497,11 @@ const safetyOpen = ref(true)
 
 const ports = ref(['COM6 (SIM)', 'COM3 (SIM)'])
 const selectedPort = ref('COM6 (SIM)')
-const connected = ref(false)
+const realConnected = ref(false)
+const simConnected = ref(false)
+const connected = computed(() =>
+  workbenchStore.backendOnline ? realConnected.value : simConnected.value,
+)
 const calApplied = ref(false)
 const armed = ref(false)
 const pwmOn = ref(false)
@@ -548,8 +582,31 @@ const arenaSvgRef = ref(null)
 const scanning = ref(false)
 const scanCount = ref(49)
 const probe = ref(null)
+const isRealHardware = computed(() => workbenchStore.backendOnline && realConnected.value)
+const solvedHomography = ref(null)
+const activeCalId = ref(null)
+const isLiveThermalFrame = ref(false)
+const scanTransitioning = computed(() =>
+  workbenchStore.realScanPhase === 'STARTING' || workbenchStore.realScanPhase === 'STOPPING',
+)
+const scanLifecycle = workbenchStore._scanLifecycle || (workbenchStore._scanLifecycle = createScanLifecycleController({
+  getPhase: () => workbenchStore.realScanPhase,
+  setPhase: (p) => { workbenchStore.realScanPhase = p },
+  startApi: (payload) => startThermalScanApi(payload, { timeoutMs: 4000 }),
+  stopApi: () => stopThermalScanApi({ timeoutMs: 2500 }),
+}))
 let scanTimer = null
+let scanPollTimer = null
+let scanPollGen = 0
+let statusPollTimer = null
+let gimbalWs = null
+let gimbalHbTimer = null
+let gimbalWsReconnectTimer = null
+let latestGimbalStatus = null
+let logsHydrated = false
+let mapUnmounted = false
 let arenaDragging = false
+let lastMotionCallAt = 0
 
 const GW = 31
 const GH = 21
@@ -824,46 +881,244 @@ function onThermalMove(ev) {
   }
 }
 
+function normalizePortList(rawPorts) {
+  if (!Array.isArray(rawPorts)) return []
+  return rawPorts
+    .map((p) => (typeof p === 'string' ? p : p?.device || p?.port || ''))
+    .filter(Boolean)
+}
+
+function applyRealGimbalStatus(st) {
+  if (!st || typeof st !== 'object') return
+  latestGimbalStatus = st
+  realConnected.value = Boolean(st.connected)
+  if (typeof st.port === 'string' && st.port) selectedPort.value = st.port
+  if (typeof st.calibrated === 'boolean' || typeof st.cal_applied === 'boolean') {
+    calApplied.value = Boolean(st.calibrated ?? st.cal_applied)
+  }
+  if (typeof st.armed === 'boolean') armed.value = st.armed
+  if (typeof st.pwm === 'boolean' || typeof st.pwm_on === 'boolean') {
+    pwmOn.value = Boolean(st.pwm ?? st.pwm_on)
+  }
+  if (typeof st.pan_deg === 'number') panDeg.value = st.pan_deg
+  if (typeof st.tilt_deg === 'number') tiltDeg.value = st.tilt_deg
+  const obj = typeof st.t_obj_c === 'number' ? st.t_obj_c : (typeof st.ir_obj_c === 'number' ? st.ir_obj_c : null)
+  if (obj !== null) {
+    irObj.value = obj
+    if (obj > irPeak.value) irPeak.value = obj
+  }
+  const amb = typeof st.t_amb_c === 'number' ? st.t_amb_c : (typeof st.ir_amb_c === 'number' ? st.ir_amb_c : null)
+  if (amb !== null) irAmb.value = amb
+  if (typeof st.ir_offset_pan_deg === 'number') irOffset.pan = st.ir_offset_pan_deg
+  if (typeof st.ir_offset_tilt_deg === 'number') irOffset.tilt = st.ir_offset_tilt_deg
+}
+
+function disconnectGimbalWs() {
+  if (gimbalWsReconnectTimer) {
+    clearTimeout(gimbalWsReconnectTimer)
+    gimbalWsReconnectTimer = null
+  }
+  if (gimbalHbTimer) {
+    clearInterval(gimbalHbTimer)
+    gimbalHbTimer = null
+  }
+  if (gimbalWs) {
+    const prev = gimbalWs
+    gimbalWs = null
+    prev.onclose = null
+    prev.close()
+  }
+}
+
+function connectGimbalWs({ forceSwap = false } = {}) {
+  if (mapUnmounted || !workbenchStore.backendOnline) return
+  if (
+    !forceSwap &&
+    gimbalWs &&
+    (gimbalWs.readyState === WebSocket.OPEN || gimbalWs.readyState === WebSocket.CONNECTING)
+  ) {
+    return
+  }
+  if (gimbalWsReconnectTimer) {
+    clearTimeout(gimbalWsReconnectTimer)
+    gimbalWsReconnectTimer = null
+  }
+  const prevSock = gimbalWs
+  const meta = typeof document !== 'undefined' ? document.querySelector('meta[name="thermo-token"]') : null
+  const token = meta ? meta.getAttribute('content') || '' : ''
+  let sock = null
+  try {
+    sock = new WebSocket(buildWsUrl('/api/v1/ws/gimbal', token ? { token } : {}))
+  } catch {
+    return
+  }
+  gimbalWs = sock
+  sock.onopen = () => {
+    if (gimbalWs !== sock) {
+      sock.close()
+      return
+    }
+    // Make-before-break: close the old socket only after the new lease is registered
+    // so the server's _active_ws_ids never drops to 0 and triggers client_disconnected STOP.
+    if (prevSock && prevSock !== sock) {
+      prevSock.onclose = null
+      prevSock.close()
+    }
+    if (gimbalHbTimer) clearInterval(gimbalHbTimer)
+    sock.send(JSON.stringify({ type: 'heartbeat' }))
+    gimbalHbTimer = setInterval(() => {
+      if (gimbalWs === sock && sock.readyState === WebSocket.OPEN) {
+        sock.send(JSON.stringify({ type: 'heartbeat' }))
+      }
+    }, 1000)
+  }
+  sock.onmessage = (ev) => {
+    if (gimbalWs !== sock) return
+    try {
+      const msg = JSON.parse(ev.data)
+      if (msg?.status) applyRealGimbalStatus(msg.status)
+      if (msg?.revoked) {
+        logTerm('[INFO] 控制会话已因急停/重授权刷新，正在无中断切换新租约…')
+        connectGimbalWs({ forceSwap: true })
+      } else if (msg?.ok === false && msg?.error) {
+        logTerm(`[ERR] ${msg.error}`)
+      }
+    } catch {
+      // ignore malformed frames
+    }
+  }
+  sock.onclose = () => {
+    if (gimbalWs === sock) {
+      gimbalWs = null
+      if (gimbalHbTimer) {
+        clearInterval(gimbalHbTimer)
+        gimbalHbTimer = null
+      }
+      if (!mapUnmounted && workbenchStore.backendOnline) {
+        gimbalWsReconnectTimer = setTimeout(() => connectGimbalWs(), 1500)
+      }
+    }
+  }
+}
+
 async function refreshPorts() {
   try {
-    const data = await fetchJson('/api/v1/gimbal/ports', { timeoutMs: 1200 })
-    if (Array.isArray(data?.ports) && data.ports.length > 0) {
-      ports.value = data.ports
-      selectedPort.value = data.ports[0]
-      logTerm(`[RX] PORTS ${data.ports.join(', ')}`)
+    const data = await fetchGimbalPorts({ timeoutMs: 1800 })
+    const list = normalizePortList(data?.ports)
+    if (list.length > 0) {
+      ports.value = list
+      if (!list.includes(selectedPort.value)) {
+        selectedPort.value = list[0]
+      }
+      logTerm(`[RX] PORTS ${list.join(', ')}`)
       return
     }
   } catch {
     // SIM fallback
   }
-  logTerm('[INFO] 后端离线，使用本地模拟串口 COM6 (SIM)')
+  logTerm('[INFO] 后端离线或无可用串口，使用本地模拟串口 COM6 (SIM)')
 }
 
-function toggleConnect() {
-  connected.value = !connected.value
-  logTerm(connected.value ? `[SIM] 模拟连接 ${selectedPort.value}（未打开真实串口）` : '[SIM] 断开模拟连接')
-  workbenchStore.showToast(connected.value ? `[SIM] 已切换模拟连接 ${selectedPort.value}` : '[SIM] 已断开模拟连接')
+async function syncGimbalStatus() {
+  if (!workbenchStore.backendOnline) return
+  try {
+    const data = await fetchGimbalStatus({ timeoutMs: 1800 })
+    if (data?.status) applyRealGimbalStatus(data.status)
+    if (!logsHydrated && Array.isArray(data?.logs) && data.logs.length > 0) {
+      logsHydrated = true
+      termLogs.value = data.logs.slice(-40).map((l) => `[${l.ts || ''}] [${l.dir || 'RX'}] ${l.text || ''}`)
+    }
+  } catch {
+    // keep current state
+  }
 }
 
-function initAndArm() {
+async function toggleConnect() {
+  if (workbenchStore.backendOnline && !selectedPort.value.includes('(SIM)')) {
+    try {
+      if (connected.value) {
+        const data = await disconnectGimbal({ timeoutMs: 2500 })
+        applyRealGimbalStatus(data?.status || { connected: false, armed: false, pwm_on: false })
+        logTerm('[RX] DISCONNECTED')
+        workbenchStore.showToast('已断开真实云台串口')
+      } else {
+        const data = await connectGimbal(selectedPort.value, Number(workbenchStore.settings.baudRate) || 115200, { timeoutMs: 3500 })
+        applyRealGimbalStatus(data?.status)
+        connectGimbalWs()
+        logTerm(`[RX] CONNECTED ${selectedPort.value}${data?.status?.mock ? ' (MOCK)' : ''}`)
+        workbenchStore.showToast(`已连接 ${selectedPort.value}`)
+      }
+      return
+    } catch (err) {
+      logTerm(`[ERR] 串口操作失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`串口操作失败：${err?.message || '请检查端口号与权限'}`)
+      return
+    }
+  }
+  simConnected.value = !simConnected.value
+  logTerm(simConnected.value ? `[SIM] 模拟连接 ${selectedPort.value}（未打开真实串口）` : '[SIM] 断开模拟连接')
+  workbenchStore.showToast(simConnected.value ? `[SIM] 已切换模拟连接 ${selectedPort.value}` : '[SIM] 已断开模拟连接')
+}
+
+async function initAndArm() {
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      const data = await initGimbal({ timeoutMs: 3500 })
+      applyRealGimbalStatus(data?.status)
+      connectGimbalWs({ forceSwap: true })
+      logTerm('[RX] INIT & ARM → OK')
+      workbenchStore.showToast('真实云台 INIT & ARM 已就绪')
+      return
+    } catch (err) {
+      logTerm(`[ERR] INIT & ARM 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`INIT & ARM 失败：${err?.message || '请检查串口'}`)
+      return
+    }
+  }
   armed.value = true
   pwmOn.value = true
   logTerm('[SIM] INIT & ARM → 仅本地状态就绪（未下发真实舵机）')
   workbenchStore.showToast('[SIM] INIT & ARM 本地模拟就绪')
 }
 
-function reArm() {
+async function reArm() {
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      const data = await armGimbal({ timeoutMs: 2500 })
+      applyRealGimbalStatus(data?.status)
+      connectGimbalWs({ forceSwap: true })
+      logTerm('[RX] ARM → OK')
+      workbenchStore.showToast('真实云台已重新授权 ARM')
+      return
+    } catch (err) {
+      logTerm(`[ERR] ARM 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`ARM 失败：${err?.message || '请检查状态'}`)
+      return
+    }
+  }
   armed.value = true
   pwmOn.value = true
   logTerm('[SIM] ARM → 仅本地状态授权')
   workbenchStore.showToast('[SIM] 已模拟重新授权 ARM')
 }
 
-function goHome() {
+async function goHome() {
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      const data = await homeGimbal({ timeoutMs: 3000 })
+      applyRealGimbalStatus(data?.status || data)
+      logTerm('[RX] HOME → OK')
+      return
+    } catch (err) {
+      logTerm(`[ERR] HOME 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`HOME 失败：${err?.message || '请检查授权'}`)
+      return
+    }
+  }
   panDeg.value = 0
   tiltDeg.value = 0
   irObj.value = sampleField(0.5, 0.5)
-  logTerm('[TX] HOME → PAN=+0.0 TILT=+0.0')
+  logTerm('[SIM] HOME → PAN=+0.0 TILT=+0.0')
 }
 
 function markLaserRef() {
@@ -876,13 +1131,78 @@ function markPeakRef() {
   logTerm(`[CAL] 记录红外峰值点 (${fmtDeg(panDeg.value)}, ${fmtDeg(tiltDeg.value)})`)
 }
 
-function applyIrOffset() {
+function applyRealThermalField(state) {
+  const parsedScan = parseThermalScanState(state)
+  if (parsedScan.done > 0 || parsedScan.total > 0) {
+    scanCount.value = parsedScan.done
+  }
+  const fieldGrid = state?.field?.grid
+  if (!Array.isArray(fieldGrid) || fieldGrid.length === 0) return
+  let minV = Infinity
+  let maxV = -Infinity
+  const h = Math.min(GH, fieldGrid.length)
+  grid.fill(NaN)
+  for (let y = 0; y < h; y += 1) {
+    const row = fieldGrid[y]
+    if (!Array.isArray(row)) continue
+    const w = Math.min(GW, row.length)
+    for (let x = 0; x < w; x += 1) {
+      const val = row[x]
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        grid[y * GW + x] = val
+        if (val < minV) minV = val
+        if (val > maxV) maxV = val
+      }
+    }
+  }
+  if (Number.isFinite(minV)) {
+    tStats.min = minV
+    tStats.max = maxV
+    tStats.mid = (minV + maxV) / 2
+  } else {
+    tStats.min = NaN
+    tStats.max = NaN
+    tStats.mid = NaN
+  }
+  isLiveThermalFrame.value = true
+  drawThermal()
+}
+
+async function refreshThermalHistory() {
+  if (!workbenchStore.backendOnline) return
+  try {
+    const data = await fetchThermalHistory({ timeoutMs: 2000 })
+    if (Array.isArray(data?.scans)) {
+      thermalHistory.value = data.scans.map((s) => ({
+        id: String(s.scan_id ?? s.id),
+        label: `#${s.scan_id ?? s.id} · ${s.created_at || '实测热场'}`,
+        real: true,
+      }))
+    }
+  } catch {
+    // keep existing list
+  }
+}
+
+async function applyIrOffset() {
   if (laserRef && peakRef) {
     irOffset.pan = Number((peakRef.pan - laserRef.pan).toFixed(2))
     irOffset.tilt = Number((peakRef.tilt - laserRef.tilt).toFixed(2))
   }
-  logTerm(`[TX] IROFFSET ${irOffset.pan} ${irOffset.tilt}`)
-  workbenchStore.showToast('已应用红外-激光视差补偿')
+  if (isRealHardware.value) {
+    try {
+      await setGimbalIrOffset(irOffset.pan, irOffset.tilt, { timeoutMs: 3000 })
+      logTerm(`[RX] IROFFSET ${irOffset.pan} ${irOffset.tilt} → OK`)
+      workbenchStore.showToast('真实云台已保存红外-激光视差补偿')
+      return
+    } catch (err) {
+      logTerm(`[ERR] IROFFSET 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`IROFFSET 失败：${err?.message || '设备未确认'}`)
+      return
+    }
+  }
+  logTerm(`[SIM] IROFFSET ${irOffset.pan} ${irOffset.tilt}`)
+  workbenchStore.showToast('[SIM] 已应用红外-激光视差补偿')
 }
 
 function recordNextPoint() {
@@ -899,25 +1219,89 @@ function selectAndRecordHint(idx) {
   tiltDeg.value = cp.tilt
 }
 
-function applyHomography() {
+async function applyHomography() {
+  if (isRealHardware.value) {
+    try {
+      const corners = controlPoints.slice(0, 4).map((c) => ({
+        u: c.u,
+        v: c.v,
+        pan_deg: c.pan,
+        tilt_deg: c.tilt,
+      }))
+      const center = controlPoints[4]?.recorded
+        ? { u: controlPoints[4].u, v: controlPoints[4].v, pan_deg: controlPoints[4].pan, tilt_deg: controlPoints[4].tilt }
+        : null
+      const solved = await solveCalibrationHomography(corners, center, { timeoutMs: 3000 })
+      solvedHomography.value = solved?.homography || solved
+      await applyGimbalHomography({
+        homography: solvedHomography.value,
+        clearance_verified: clearanceVerified.value,
+        cal_id: activeCalId.value,
+        allow_unverified_preview: activeCalId.value === null,
+      }, { timeoutMs: 3000 })
+      calApplied.value = true
+      logTerm('[RX] SQHOMOG → OK (real 3×3 homography active)')
+      workbenchStore.showToast('真实单应标定矩阵已下发')
+      return
+    } catch (err) {
+      logTerm(`[ERR] SQHOMOG 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`单应下发失败：${err?.message || '请勾选机械限位确认或检查串口'}`)
+      return
+    }
+  }
   calApplied.value = true
-  logTerm('[TX] SQHOMOG → OK (3×3 projective homography active)')
-  workbenchStore.showToast('单应标定矩阵已下发')
+  logTerm('[SIM] SQHOMOG → OK (local preview only)')
+  workbenchStore.showToast('[SIM] 单应标定矩阵已本地模拟就绪')
 }
 
-function drawSquare() {
-  logTerm('[TX] SQDRAW 1 → 正在绘制标定正方形 1 圈')
-  workbenchStore.showToast('正在执行正方形轨迹演示')
+async function drawSquare() {
+  if (isRealHardware.value) {
+    try {
+      await drawGimbalSquare(1, { timeoutMs: 4000 })
+      logTerm('[RX] SQDRAW 1 → OK')
+      workbenchStore.showToast('真实云台正在执行正方形轨迹')
+      return
+    } catch (err) {
+      logTerm(`[ERR] SQDRAW 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`SQDRAW 失败：${err?.message || '请先标定并授权'}`)
+      return
+    }
+  }
+  logTerm('[SIM] SQDRAW 1 → 正在模拟绘制标定正方形 1 圈')
+  workbenchStore.showToast('[SIM] 正在执行正方形轨迹演示')
 }
 
-function fivePointCheck() {
-  logTerm('[TX] CHECK5 → 五点校验完成')
+async function fivePointCheck() {
+  if (isRealHardware.value) {
+    try {
+      await checkGimbalCorners({ timeoutMs: 4000 })
+      logTerm('[RX] CORNERS → OK')
+      workbenchStore.showToast('真实云台正在执行五点/四角校验')
+      return
+    } catch (err) {
+      logTerm(`[ERR] CORNERS 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`五点校验失败：${err?.message || '请先授权并标定'}`)
+      return
+    }
+  }
+  logTerm('[SIM] CHECK5 → 五点校验完成')
   workbenchStore.showToast('五点校验完成（SIM）')
 }
 
-function applySpeed() {
-  logTerm(`[TX] SQSPEED ${speedDegS.value}`)
-  workbenchStore.showToast(`梯形参考角速度已设为 ${speedDegS.value} °/s`)
+async function applySpeed() {
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      await setGimbalSpeed(Number(speedDegS.value), { timeoutMs: 2500 })
+      logTerm(`[RX] SQSPEED ${speedDegS.value} → OK`)
+      workbenchStore.showToast(`已下发角速度 ${speedDegS.value} °/s`)
+      return
+    } catch (err) {
+      logTerm(`[ERR] SQSPEED 失败: ${err?.message || 'Unknown error'}`)
+      return
+    }
+  }
+  logTerm(`[SIM] SQSPEED ${speedDegS.value}`)
+  workbenchStore.showToast(`[SIM] 梯形参考角速度已设为 ${speedDegS.value} °/s`)
 }
 
 function gotoValidation(vp) {
@@ -963,24 +1347,130 @@ function exportJson() {
   a.click()
 }
 
-function refreshHistory() {
-  logTerm('[RX] CAL LIST refreshed (SQLite)')
+async function refreshHistory() {
+  if (workbenchStore.backendOnline) {
+    try {
+      const data = await fetchCalibrationVersions({ timeoutMs: 2000 })
+      if (Array.isArray(data?.versions)) {
+        calVersions.value = data.versions.map((v) => ({
+          id: v.cal_id ?? v.id,
+          name: v.name || `cal_v${v.cal_id ?? v.id}`,
+          rmse: v.rmse_mm ?? v.rmse ?? '—',
+          time: v.created_at || 'SQLite',
+          active: Boolean(v.is_active ?? v.active),
+          homography: v.homography || null,
+          clearanceVerified: Boolean(v.clearance_verified),
+        }))
+        const activeVer = calVersions.value.find((v) => v.active && v.homography)
+        if (activeVer) {
+          activeCalId.value = activeVer.id
+          solvedHomography.value = activeVer.homography
+          if (activeVer.clearanceVerified) clearanceVerified.value = true
+          calApplied.value = true
+        }
+        logTerm(`[RX] CAL LIST refreshed (${calVersions.value.length} versions${activeVer ? `, active=#${activeVer.id}` : ''})`)
+        return
+      }
+    } catch {
+      // fall back to log
+    }
+  }
+  logTerm('[SIM] CAL LIST refreshed (local preview)')
 }
 
 function activateVersion(v) {
   calVersions.value.forEach((x) => { x.active = x.id === v.id })
+  activeCalId.value = v.id
+  solvedHomography.value = v.homography || null
+  if (v.clearanceVerified) clearanceVerified.value = true
   calApplied.value = true
-  workbenchStore.showToast(`已激活版本 #${v.id}`)
+  workbenchStore.showToast(`已选中版本 #${v.id}`)
 }
 
-function startThermalScan() {
-  if (scanning.value) return
+async function startThermalScan() {
+  if (scanning.value || scanTransitioning.value) return
+  if (workbenchStore.realScanPhase !== 'IDLE') {
+    workbenchStore.showToast(`当前扫描状态为 ${workbenchStore.realScanPhase}，请等待后端确认后再启动`)
+    return
+  }
+  if (isRealHardware.value) {
+    const pollGen = ++scanPollGen
+    let pollInFlight = false
+    scanning.value = true
+    workbenchStore.setMascotState('scanning', '7×7 实测扫描中…')
+    const startRes = await scanLifecycle.start({
+      homography: solvedHomography.value,
+      cal_id: activeCalId.value,
+      clearance_verified: clearanceVerified.value,
+      allow_unverified_preview: activeCalId.value === null,
+      rows: 7,
+      cols: 7,
+      use_ir_offset: opts.irOffset,
+      use_mpc: opts.useMpc,
+    })
+    if (!startRes.ok) {
+      scanning.value = false
+      if (startRes.reason === 'stop_failed') {
+        workbenchStore.setMascotState('alert', 'STOP 未确认（状态未知）', 5000)
+        logTerm(`[ERR] 补偿 STOP 失败，状态已锁定为 UNKNOWN: ${startRes.error?.message || '请核验物理急停'}`)
+        workbenchStore.showToast('STOP 未获设备确认，状态未知，请核验物理开关')
+      } else if (startRes.reason === 'start_failed') {
+        workbenchStore.setMascotState('idle')
+        logTerm(`[ERR] SCAN_START 失败: ${startRes.error?.message || 'Unknown error'}`)
+        workbenchStore.showToast(`启动实测扫描失败：${startRes.error?.message || '请先下发单应标定并确认限位'}`)
+      }
+      return
+    }
+    if (pollGen !== scanPollGen || mapUnmounted) {
+      return
+    }
+    logTerm(`[RX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
+    scanPollTimer = setInterval(async () => {
+      if (pollInFlight || pollGen !== scanPollGen || mapUnmounted) return
+      pollInFlight = true
+      try {
+        const st = await fetchThermalState({ timeoutMs: 2000 })
+        if (pollGen !== scanPollGen || mapUnmounted) return
+        const parsed = scanLifecycle.syncPhaseFromBackend(st, latestGimbalStatus)
+        applyRealThermalField(st)
+        if (parsed.phase !== 'running') {
+          stopThermalScan(false)
+          if (parsed.phase === 'completed') {
+            workbenchStore.setMascotState('success', '实测热场扫描完成', 3500)
+            logTerm(`[RX] SCAN_DONE ${parsed.done}/${parsed.total || parsed.done} real thermal field updated`)
+            refreshThermalHistory()
+          } else if (parsed.phase === 'partial') {
+            workbenchStore.setMascotState('alert', '扫描部分完成（有效点不足）', 4500)
+            logTerm(`[WARN] SCAN_PARTIAL ${parsed.done}/${parsed.total || '?'} 有效点不足，未标为完整扫描`)
+            workbenchStore.showToast(`实测扫描部分完成（${parsed.done}/${parsed.total || '?'}，有效点不足）`)
+            refreshThermalHistory()
+          } else if (parsed.phase === 'cancelled') {
+            workbenchStore.setMascotState('idle', '实测扫描已取消')
+            logTerm(`[RX] SCAN_CANCELLED at ${parsed.done}/${parsed.total || '?'}`)
+          } else if (parsed.phase === 'failed') {
+            workbenchStore.setMascotState('alert', '实测扫描失败', 4500)
+            logTerm(`[ERR] SCAN_FAILED: ${parsed.error || '设备返回失败终态'}`)
+            workbenchStore.showToast(`实测扫描失败：${parsed.error || '请检查串口与限位'}`)
+          } else {
+            workbenchStore.setMascotState('idle')
+            logTerm('[RX] SCAN_IDLE 未收到完成确认')
+          }
+        }
+      } catch {
+        // keep polling until stopped or superseded
+      } finally {
+        pollInFlight = false
+      }
+    }, 350)
+    return
+  }
   scanning.value = true
+  isLiveThermalFrame.value = false
   scanCount.value = 0
   workbenchStore.setMascotState('scanning', '7×7 红外扫描中…')
   buildGrid(0)
   drawThermal()
-  logTerm(`[TX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
+  logTerm(`[SIM] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
   scanTimer = setInterval(() => {
     scanCount.value += 1
     const r = Math.floor((scanCount.value - 1) / 7)
@@ -995,36 +1485,79 @@ function startThermalScan() {
     buildGrid(scanCount.value)
     drawThermal()
     if (scanCount.value >= 49) {
-      stopThermalScan(false)
+      stopThermalScan(false, { fromSim: true })
       workbenchStore.setMascotState('success', '热场扫描完成（SIM）', 3500)
       logTerm('[SIM] SCAN_DONE 49/49 points reconstructed')
     }
   }, 110)
 }
 
-function stopThermalScan(revertMascot = true) {
+async function stopThermalScan(revertMascot = true, opts = {}) {
+  const fromSim = Boolean(opts?.fromSim)
+  scanPollGen += 1
   scanning.value = false
   if (scanTimer) {
     clearInterval(scanTimer)
     scanTimer = null
+  }
+  if (scanPollTimer) {
+    clearInterval(scanPollTimer)
+    scanPollTimer = null
+  }
+  if (!fromSim) {
+    if (revertMascot && (realConnected.value || workbenchStore.realScanPhase !== 'IDLE')) {
+      const res = await scanLifecycle.stop()
+      if (!res.ok && res.reason !== 'cancelled') {
+        workbenchStore.setMascotState('alert', 'STOP 未确认（状态未知）', 5000)
+        logTerm(`[ERR] STOP 失败: ${res.error?.message || '设备未确认停止，请核验物理急停开关'}`)
+        workbenchStore.showToast(`STOP 未获设备确认：${res.error?.message || '请核验物理开关'}`)
+      }
+    } else if (!revertMascot && workbenchStore.realScanPhase === 'RUNNING') {
+      workbenchStore.realScanPhase = 'IDLE'
+    }
   }
   if (revertMascot && workbenchStore.mascotState === 'scanning') {
     workbenchStore.setMascotState('idle')
   }
 }
 
-function replayHistory() {
+async function replayHistory() {
+  if (selectedHistory.value !== 'live' && workbenchStore.backendOnline) {
+    const item = thermalHistory.value.find((h) => h.id === selectedHistory.value)
+    if (item?.real) {
+      try {
+        const data = await fetchThermalHistoryItem(item.id, { timeoutMs: 2500 })
+        applyRealThermalField(data)
+        logTerm(`[RX] 加载历史实测热场 #${item.id}`)
+        return
+      } catch (err) {
+        logTerm(`[ERR] 加载历史热场失败: ${err?.message || 'Unknown error'}`)
+      }
+    }
+  }
+  isLiveThermalFrame.value = false
   const shift = selectedHistory.value === 'h1' ? -0.06 : selectedHistory.value === 'h2' ? 0.05 : 0
   scanCount.value = 49
   buildGrid(49, shift)
   drawThermal()
 }
 
-function sendRawCmd() {
+async function sendRawCmd() {
   const c = rawCmd.value.trim()
   if (!c) return
   rawCmd.value = ''
   logTerm(`[TX] ${c}`)
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      const data = await sendGimbalRaw(c, { timeoutMs: 3000 })
+      if (data?.status) applyRealGimbalStatus(data.status)
+      logTerm(`[RX] ${data?.reply ?? 'OK'}`)
+      return
+    } catch (err) {
+      logTerm(`[ERR] ${err?.message || 'Command failed'}`)
+      return
+    }
+  }
   const head = c.split(/\s+/)[0].toUpperCase()
   const known = ['STATUS', 'HOME', 'SQSPEED', 'SQDRAW', 'CHECK5', 'ARM', 'STOP', 'IROFFSET', 'SQHOMOG']
   if (known.includes(head)) {
@@ -1053,9 +1586,25 @@ function updateJoy(ev) {
   const k = d > maxR ? maxR / d : 1
   joyOffset.x = dx * k
   joyOffset.y = dy * k
-  panDeg.value = Math.max(-45, Math.min(45, panDeg.value + (joyOffset.x / maxR) * joyScale.value * 1.4))
-  tiltDeg.value = Math.max(-24, Math.min(24, tiltDeg.value - (joyOffset.y / maxR) * joyScale.value * 1.1))
-  irObj.value = sampleField((panDeg.value + 45) / 90, (24 - tiltDeg.value) / 48)
+  const dpan = (joyOffset.x / maxR) * joyScale.value * 1.4
+  const dtilt = -(joyOffset.y / maxR) * joyScale.value * 1.1
+  panDeg.value = Math.max(-45, Math.min(45, panDeg.value + dpan))
+  tiltDeg.value = Math.max(-24, Math.min(24, tiltDeg.value + dtilt))
+  if (isRealHardware.value) {
+    const now = performance.now()
+    if (now - lastMotionCallAt >= 120) {
+      lastMotionCallAt = now
+      const dp = Number(dpan.toFixed(2))
+      const dt = Number(dtilt.toFixed(2))
+      if (gimbalWs && gimbalWs.readyState === WebSocket.OPEN) {
+        gimbalWs.send(JSON.stringify({ type: 'jog', dpan_deg: dp, dtilt_deg: dt }))
+      } else {
+        jogGimbal(dp, dt, { timeoutMs: 1200 }).catch(() => {})
+      }
+    }
+  } else {
+    irObj.value = sampleField((panDeg.value + 45) / 90, (24 - tiltDeg.value) / 48)
+  }
 }
 
 function endJoy() {
@@ -1076,7 +1625,21 @@ function aimArena(ev) {
   const v = Math.max(0, Math.min(1, (y - 24) / 312))
   panDeg.value = -45 + u * 90
   tiltDeg.value = 24 - v * 48
-  irObj.value = sampleField(u, v)
+  if (isRealHardware.value) {
+    const now = performance.now()
+    if (now - lastMotionCallAt >= 120) {
+      lastMotionCallAt = now
+      const p = Number(panDeg.value.toFixed(2))
+      const t = Number(tiltDeg.value.toFixed(2))
+      if (gimbalWs && gimbalWs.readyState === WebSocket.OPEN) {
+        gimbalWs.send(JSON.stringify({ type: 'aim', pan_deg: p, tilt_deg: t }))
+      } else {
+        aimGimbal(p, t, { timeoutMs: 1200 }).catch(() => {})
+      }
+    }
+  } else {
+    irObj.value = sampleField(u, v)
+  }
 }
 
 function startArenaAim(ev) {
@@ -1114,12 +1677,58 @@ watch(
   },
 )
 
+watch(
+  () => workbenchStore.backendOnline,
+  (online) => {
+    if (online) {
+      refreshPorts()
+      syncGimbalStatus()
+      connectGimbalWs()
+      refreshHistory()
+      refreshThermalHistory()
+    } else {
+      disconnectGimbalWs()
+    }
+  },
+)
+
 onMounted(() => {
+  mapUnmounted = false
   buildGrid(49)
   drawThermal()
+  if (workbenchStore.backendOnline) {
+    refreshPorts()
+    connectGimbalWs()
+    refreshHistory()
+    refreshThermalHistory()
+    Promise.all([
+      syncGimbalStatus(),
+      fetchThermalState({ timeoutMs: 2000 }),
+    ])
+      .then(([, st]) => {
+        if (mapUnmounted) return
+        const parsed = scanLifecycle.syncPhaseFromBackend(st, latestGimbalStatus)
+        scanning.value = parsed.phase === 'running'
+        applyRealThermalField(st)
+      })
+      .catch(() => {
+        // leave existing realScanPhase untouched on transient failure
+      })
+  }
+  statusPollTimer = setInterval(() => {
+    if (workbenchStore.backendOnline && isRealHardware.value && !scanning.value) {
+      syncGimbalStatus()
+    }
+  }, 2000)
 })
 
 onBeforeUnmount(() => {
+  mapUnmounted = true
+  if (statusPollTimer) {
+    clearInterval(statusPollTimer)
+    statusPollTimer = null
+  }
+  disconnectGimbalWs()
   stopThermalScan()
   endJoy()
 })

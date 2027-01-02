@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { fetchJson } from '../api/telemetryClient.js'
+import { createTelemetryStream, fetchJson, initSession } from '../api/telemetryClient.js'
 
 const SETTINGS_KEY = 'owllab_settings_v1'
 const MEMORIES_KEY = 'owllab_memories_v1'
@@ -71,6 +71,24 @@ export const workbenchStore = reactive({
   hi3861Online: null,
   esp32Online: null,
   lastProbeAt: '',
+  streamStatus: 'idle',
+  liveEnvEvents: [],
+  liveOsEvents: [],
+  livePointEvents: [],
+  liveEnvSeq: 0,
+  liveOsSeq: 0,
+  livePointSeq: 0,
+  liveEventCount: 0,
+  lastEventId: 0,
+  bootFirstSeen: new Map(),
+  realScanPhase: 'IDLE',
+  _scanLifecycle: null,
+  lastLiveEventAt: '',
+  lastEnvEventMs: 0,
+  lastOsEventMs: 0,
+  _telemetryStream: null,
+  _streamGen: 0,
+  _streamStarting: false,
   toastMsg: '',
   toastVisible: false,
   emergencyStopSeq: 0,
@@ -208,6 +226,79 @@ export const workbenchStore = reactive({
     const esp = items.find((x) => /esp32|gimbal|display/i.test(labelOf(x)))
     this.hi3861Online = hi ? Boolean(hi.online) : false
     this.esp32Online = esp ? Boolean(esp.online) : false
+  },
+
+  ingestTelemetryEvent(ev) {
+    if (!ev || typeof ev !== 'object') return
+    const evId = Number(ev.event_id ?? ev.id ?? 0)
+    if (Number.isFinite(evId) && evId > 0) {
+      if (evId <= this.lastEventId) return
+      this.lastEventId = evId
+    }
+    const type = ev.message_type || ev.type || ''
+    const nowMs = Date.now()
+    if (type === 'env') {
+      const p = ev.payload || ev
+      const d = p.device ?? ev.device ?? ''
+      const b = p.boot_id ?? ev.boot_id ?? ''
+      const key = `${d}\u0000${b}`
+      if (!this.bootFirstSeen.has(key)) {
+        const order = Number.isFinite(evId) && evId > 0 ? evId : this.liveEnvSeq + 1
+        this.bootFirstSeen.set(key, {
+          device: p.device ?? ev.device ?? null,
+          bootId: p.boot_id ?? ev.boot_id ?? null,
+          firstOrder: order,
+        })
+      }
+      this.liveEnvEvents.push(ev)
+      if (this.liveEnvEvents.length > 240) this.liveEnvEvents.shift()
+      this.liveEnvSeq += 1
+      this.lastEnvEventMs = nowMs
+    } else if (type === 'os') {
+      this.liveOsEvents.push(ev)
+      if (this.liveOsEvents.length > 120) this.liveOsEvents.shift()
+      this.liveOsSeq += 1
+      this.lastOsEventMs = nowMs
+    } else if (type === 'point') {
+      this.livePointEvents.push(ev)
+      if (this.livePointEvents.length > 200) this.livePointEvents.shift()
+      this.livePointSeq += 1
+    }
+    this.liveEventCount += 1
+    this.lastLiveEventAt = nowClock()
+  },
+
+  async startLiveTelemetry(opts = {}) {
+    if (this._telemetryStream || this._streamStarting) return
+    const gen = ++this._streamGen
+    this._streamStarting = true
+    try {
+      await initSession({ timeoutMs: 2000 })
+    } catch {
+      // Session cookie may already be set via HTML response or backend unavailable
+    }
+    if (gen !== this._streamGen || !this._streamStarting) {
+      return
+    }
+    const stream = createTelemetryStream({
+      initialCursor: this.lastEventId,
+      onEvent: (ev) => this.ingestTelemetryEvent(ev),
+      onStatus: (status) => { this.streamStatus = status },
+      ...opts,
+    })
+    this._telemetryStream = stream
+    this._streamStarting = false
+    stream.start()
+  },
+
+  stopLiveTelemetry() {
+    this._streamGen += 1
+    this._streamStarting = false
+    if (this._telemetryStream) {
+      this._telemetryStream.stop()
+      this._telemetryStream = null
+    }
+    this.streamStatus = 'idle'
   },
 
   async triggerEmergencyStop(fetchOpts = {}) {

@@ -102,4 +102,44 @@ describe('kalmanCusum', () => {
     expect(missingOnly.summary.latestTemp).toBeNull()
     expect(missingOnly.summary.forecastEndMean).toBeNull()
   })
+
+  it('scales velocity estimate using real dt between samples', () => {
+    const fast = runKalmanCusum(
+      [0, 1, 2, 3, 4, 5].map((i) => ({ t: i, temp: 24 + i, missing: false })),
+      { R: 0.25, Q: 0.05 },
+    )
+    const slow = runKalmanCusum(
+      [0, 10, 20, 30, 40, 50].map((t, i) => ({ t, temp: 24 + i, missing: false })),
+      { R: 0.25, Q: 0.05 },
+    )
+
+    expect(fast.summary.latestVelocity).not.toBeCloseTo(slow.summary.latestVelocity, 2)
+    expect(fast.summary.latestVelocity).toBeGreaterThan(slow.summary.latestVelocity * 3)
+  })
+
+  it('rejects duplicate timestamps without mutating state or velocity', () => {
+    const res = runKalmanCusum([
+      { t: 0, temp: 24, missing: false },
+      { t: 10, temp: 26, missing: false },
+      { t: 10, temp: 30, missing: false },
+    ], { R: 0.45, Q: 0.015 })
+
+    expect(res.points[2].missing).toBe(true)
+    expect(res.points[2].filtered).toBeCloseTo(res.points[1].filtered, 10)
+    expect(res.points[2].velocity).toBeCloseTo(res.points[1].velocity, 10)
+    expect(res.points[1].std).toBeGreaterThan(0)
+  })
+
+  it('produces finite RTS smoothed estimates over uneven dt (0, 10, 12s)', () => {
+    const res = runKalmanCusum([
+      { t: 0, temp: 24, missing: false },
+      { t: 10, temp: 26, missing: false },
+      { t: 12, temp: 26.2, missing: false },
+    ], { R: 0.45, Q: 0.015 })
+    expect(Number.isFinite(res.points[0].smoothed)).toBe(true)
+    expect(Number.isFinite(res.points[1].smoothed)).toBe(true)
+    expect(Number.isFinite(res.points[2].smoothed)).toBe(true)
+    expect(res.points[0].smoothed).toBeGreaterThanOrEqual(24)
+    expect(res.points[0].smoothed).toBeLessThanOrEqual(26)
+  })
 })

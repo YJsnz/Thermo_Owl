@@ -57,7 +57,14 @@ export async function fetchJson(path, options = {}) {
       },
     })
     if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status} for ${path}`)
+      let detail = ''
+      try {
+        const errBody = await resp.json()
+        if (errBody?.detail) detail = `: ${String(errBody.detail)}`
+      } catch {
+        // non-JSON error body
+      }
+      throw new Error(`HTTP ${resp.status} for ${path}${detail}`)
     }
     return await resp.json()
   } finally {
@@ -98,6 +105,153 @@ export function fetchThermalState(opts) {
 
 export function fetchGimbalStatus(opts) {
   return fetchJson('/api/v1/gimbal/status', opts)
+}
+
+export function initSession(opts) {
+  return fetchJson('/api/v1/session', opts)
+}
+
+export function fetchGimbalPorts(opts) {
+  return fetchJson('/api/v1/gimbal/ports', opts)
+}
+
+export function connectGimbal(port, baud = 115200, opts = {}) {
+  return fetchJson('/api/v1/gimbal/connect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ port, baud }),
+    ...opts,
+  })
+}
+
+export function disconnectGimbal(opts = {}) {
+  return fetchJson('/api/v1/gimbal/disconnect', { method: 'POST', ...opts })
+}
+
+export function initGimbal(opts = {}) {
+  return fetchJson('/api/v1/gimbal/init', { method: 'POST', ...opts })
+}
+
+export function armGimbal(opts = {}) {
+  return fetchJson('/api/v1/gimbal/arm', { method: 'POST', ...opts })
+}
+
+export function homeGimbal(opts = {}) {
+  return fetchJson('/api/v1/gimbal/home', { method: 'POST', ...opts })
+}
+
+export function jogGimbal(dpan_deg, dtilt_deg, opts = {}) {
+  return fetchJson('/api/v1/gimbal/jog', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dpan_deg, dtilt_deg }),
+    ...opts,
+  })
+}
+
+export function setGimbalSpeed(deg_s, opts = {}) {
+  return fetchJson('/api/v1/gimbal/sqspeed', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deg_s }),
+    ...opts,
+  })
+}
+
+export function sendGimbalRaw(command, opts = {}) {
+  return fetchJson('/api/v1/gimbal/raw', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command }),
+    ...opts,
+  })
+}
+
+export function startThermalScanApi(payload = {}, opts = {}) {
+  return fetchJson('/api/v1/thermal-scan/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    ...opts,
+  })
+}
+
+export function stopThermalScanApi(opts = {}) {
+  return fetchJson('/api/v1/thermal-scan/stop', { method: 'POST', ...opts })
+}
+
+export function fetchCalibrationVersions(opts = {}) {
+  return fetchJson('/api/v1/calibration/versions', opts)
+}
+
+export function aimGimbal(pan_deg, tilt_deg, opts = {}) {
+  return fetchJson('/api/v1/gimbal/aim', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pan_deg, tilt_deg }),
+    ...opts,
+  })
+}
+
+export function readGimbalIr(opts = {}) {
+  return fetchJson('/api/v1/gimbal/ir', opts)
+}
+
+export function setGimbalIrOffset(dpan_deg, dtilt_deg, opts = {}) {
+  return fetchJson('/api/v1/gimbal/ir-offset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dpan_deg, dtilt_deg }),
+    ...opts,
+  })
+}
+
+export function solveCalibrationHomography(corners, center_point = null, opts = {}) {
+  return fetchJson('/api/v1/calibration/solve-homography', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ corners, center_point }),
+    ...opts,
+  })
+}
+
+export function applyGimbalHomography(payload = {}, opts = {}) {
+  return fetchJson('/api/v1/gimbal/apply-homography', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    ...opts,
+  })
+}
+
+export function drawGimbalSquare(laps = 1, opts = {}) {
+  return fetchJson('/api/v1/gimbal/square', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ laps }),
+    ...opts,
+  })
+}
+
+export function checkGimbalCorners(opts = {}) {
+  return fetchJson('/api/v1/gimbal/corners', { method: 'POST', ...opts })
+}
+
+export function fetchThermalHistory(opts = {}) {
+  return fetchJson('/api/v1/thermal-scan/history', opts)
+}
+
+export function fetchThermalHistoryItem(scanId, opts = {}) {
+  return fetchJson(`/api/v1/thermal-scan/history/${encodeURIComponent(scanId)}`, opts)
+}
+
+export function saveCalibrationApi(payload = {}, opts = {}) {
+  return fetchJson('/api/v1/calibration/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    ...opts,
+  })
 }
 
 export function requestEnvironmentAdvice(snapshot, { timeoutMs = 16000, ...rest } = {}) {
