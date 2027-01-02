@@ -10,7 +10,8 @@
 extern "C" {
 #endif
 
-#define OWL_NET_DEFAULT_AP_PSK "12345678"
+/* No hardcoded default public SoftAP PSK. Supply THERMO_OWL_AP_PSK via build flags
+ * or derive a per-device passphrase at runtime. */
 
 int owl_hi3861_net_load_config(owl_net_config_t *cfg);
 int owl_hi3861_net_save_config(const owl_net_config_t *cfg);

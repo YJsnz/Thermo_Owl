@@ -24,9 +24,58 @@ extern void LOS_GetCpuCycle(uint32_t *cntHi, uint32_t *cntLo);
 #define owl_close(fd) closesocket(fd)
 #define owl_htons(p)  ((uint16_t)(((uint16_t)(p) >> 8) | ((uint16_t)(p) << 8)))
 
-#define OWL_CFG_FILE_PATH "owl_net.cfg"
-#define OWL_CFG_TMP_PATH  "owl_net.tmp"
+#define OWL_CFG_FILE_PATH   "owl_net.cfg"
+#define OWL_CFG_SLOT_A_PATH "owl_net_a.cfg"
+#define OWL_CFG_SLOT_B_PATH "owl_net_b.cfg"
+#define OWL_CFG_SLOT_MAGIC  0x4F574C31u
 #define OWL_PORTAL_TIMEOUT_MS 180000u
+
+typedef struct {
+    uint32_t magic;
+    uint32_t gen;
+    owl_net_config_t cfg;
+    uint32_t checksum;
+} owl_cfg_slot_t;
+
+typedef struct {
+    uint8_t active;
+    uint8_t is_fresh;
+    uint32_t env_seq;
+    uint32_t src_seq;
+    uint32_t t_mono_ms;
+    int32_t value;
+    uint32_t flags;
+} owl_pending_env_t;
+
+typedef struct {
+    uint8_t active;
+    uint32_t os_seq;
+    uint32_t t_msg;
+    owl_os_trace_snapshot_t trace;
+} owl_pending_os_t;
+
+static uint32_t owl_cfg_checksum(const owl_cfg_slot_t *slot) {
+    const uint8_t *bytes = (const uint8_t *)slot;
+    size_t n = offsetof(owl_cfg_slot_t, checksum);
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; ++i) {
+        h ^= (uint32_t)bytes[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static int owl_cfg_read_slot(const char *path, owl_cfg_slot_t *out) {
+    int fd = UtilsFileOpen(path, O_RDONLY_FS, 0);
+    if (fd < 0) return -1;
+    int n = UtilsFileRead(fd, (char *)out, sizeof(*out));
+    UtilsFileClose(fd);
+    if (n != (int)sizeof(*out)) return -1;
+    if (out->magic != OWL_CFG_SLOT_MAGIC) return -1;
+    if (out->checksum != owl_cfg_checksum(out)) return -1;
+    if (!out->cfg.valid || out->cfg.ssid[0] == '\0' || out->cfg.broker_host[0] == '\0') return -1;
+    return 0;
+}
 
 static int g_mqtt_sock = -1;
 static uint16_t g_pkt_id = 1;
@@ -55,6 +104,16 @@ static void on_hotspot_sta_leave(StationInfo *info) {
 int owl_hi3861_net_load_config(owl_net_config_t *cfg) {
     if (!cfg) return -1;
     owl_net_config_init(cfg);
+    owl_cfg_slot_t sa, sb;
+    int ok_a = (owl_cfg_read_slot(OWL_CFG_SLOT_A_PATH, &sa) == 0);
+    int ok_b = (owl_cfg_read_slot(OWL_CFG_SLOT_B_PATH, &sb) == 0);
+    if (ok_a && ok_b) {
+        *cfg = (sb.gen >= sa.gen) ? sb.cfg : sa.cfg;
+        return 0;
+    }
+    if (ok_a) { *cfg = sa.cfg; return 0; }
+    if (ok_b) { *cfg = sb.cfg; return 0; }
+    /* Legacy single-file fallback for already-provisioned devices. */
     int fd = UtilsFileOpen(OWL_CFG_FILE_PATH, O_RDONLY_FS, 0);
     if (fd < 0) return -1;
     int n = UtilsFileRead(fd, (char *)cfg, sizeof(*cfg));
@@ -68,26 +127,40 @@ int owl_hi3861_net_load_config(owl_net_config_t *cfg) {
 
 int owl_hi3861_net_save_config(const owl_net_config_t *cfg) {
     if (!cfg || !cfg->valid) return -1;
-    /* Write and verify temp file first so a write failure never destroys the previous valid config. */
-    UtilsFileDelete(OWL_CFG_TMP_PATH);
-    int tfd = UtilsFileOpen(OWL_CFG_TMP_PATH, O_RDWR_FS | O_CREAT_FS | O_TRUNC_FS, 0);
-    if (tfd < 0) return -1;
-    int tn = UtilsFileWrite(tfd, (const char *)cfg, sizeof(*cfg));
-    UtilsFileClose(tfd);
-    if (tn != (int)sizeof(*cfg)) {
-        UtilsFileDelete(OWL_CFG_TMP_PATH);
-        return -1;
+    /* Dual-slot A/B commit: never delete the currently valid slot. */
+    owl_cfg_slot_t sa, sb;
+    int ok_a = (owl_cfg_read_slot(OWL_CFG_SLOT_A_PATH, &sa) == 0);
+    int ok_b = (owl_cfg_read_slot(OWL_CFG_SLOT_B_PATH, &sb) == 0);
+    const char *target = OWL_CFG_SLOT_A_PATH;
+    uint32_t next_gen = 1u;
+    if (ok_a && ok_b) {
+        if (sa.gen >= sb.gen) {
+            target = OWL_CFG_SLOT_B_PATH;
+            next_gen = sa.gen + 1u;
+        } else {
+            target = OWL_CFG_SLOT_A_PATH;
+            next_gen = sb.gen + 1u;
+        }
+    } else if (ok_a) {
+        target = OWL_CFG_SLOT_B_PATH;
+        next_gen = sa.gen + 1u;
+    } else if (ok_b) {
+        target = OWL_CFG_SLOT_A_PATH;
+        next_gen = sb.gen + 1u;
     }
-    UtilsFileDelete(OWL_CFG_FILE_PATH);
-    int fd = UtilsFileOpen(OWL_CFG_FILE_PATH, O_RDWR_FS | O_CREAT_FS | O_TRUNC_FS, 0);
-    if (fd < 0) {
-        UtilsFileDelete(OWL_CFG_TMP_PATH);
-        return -1;
-    }
-    int n = UtilsFileWrite(fd, (const char *)cfg, sizeof(*cfg));
+    owl_cfg_slot_t next;
+    memset(&next, 0, sizeof(next));
+    next.magic = OWL_CFG_SLOT_MAGIC;
+    next.gen = next_gen;
+    next.cfg = *cfg;
+    next.checksum = owl_cfg_checksum(&next);
+
+    UtilsFileDelete(target);
+    int fd = UtilsFileOpen(target, O_RDWR_FS | O_CREAT_FS | O_TRUNC_FS, 0);
+    if (fd < 0) return -1;
+    int n = UtilsFileWrite(fd, (const char *)&next, sizeof(next));
     UtilsFileClose(fd);
-    UtilsFileDelete(OWL_CFG_TMP_PATH);
-    return (n == (int)sizeof(*cfg)) ? 0 : -1;
+    return (n == (int)sizeof(next)) ? 0 : -1;
 }
 
 static int owl_set_sock_timeout(int fd, int sec) {
@@ -122,7 +195,21 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
     HotspotConfig ap_cfg;
     memset(&ap_cfg, 0, sizeof(ap_cfg));
     strncpy(ap_cfg.ssid, OWL_NET_DEFAULT_AP_SSID, sizeof(ap_cfg.ssid) - 1);
-    strncpy(ap_cfg.preSharedKey, OWL_NET_DEFAULT_AP_PSK, sizeof(ap_cfg.preSharedKey) - 1);
+#ifdef THERMO_OWL_AP_PSK
+    strncpy(ap_cfg.preSharedKey, THERMO_OWL_AP_PSK, sizeof(ap_cfg.preSharedKey) - 1);
+#else
+    {
+        unsigned char mac[WIFI_MAC_LEN];
+        memset(mac, 0, sizeof(mac));
+        if (GetDeviceMacAddress(mac) != WIFI_SUCCESS) {
+            printf("[Thermo_Owl][NET] SoftAP disabled: no THERMO_OWL_AP_PSK or MAC\r\n");
+            return -1;
+        }
+        snprintf(ap_cfg.preSharedKey, sizeof(ap_cfg.preSharedKey),
+                 "TO-%02X%02X%02X%02X%02X%02X",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    }
+#endif
     ap_cfg.securityType = WIFI_SEC_TYPE_PSK;
     ap_cfg.band = HOTSPOT_BAND_TYPE_2G;
     ap_cfg.channelNum = 7;
@@ -354,12 +441,18 @@ static void owl_net_thread_entry(void *arg) {
     printf("[Thermo_Owl][NET] OwlNetTask started\r\n");
 
     if (owl_hi3861_net_load_config(&g_thread_cfg) != 0) {
+#ifdef THERMO_OWL_ENABLE_SOFTAP_PORTAL
         printf("[Thermo_Owl][NET] No saved Wi-Fi config; starting SoftAP portal\r\n");
         if (owl_hi3861_net_start_softap_portal(&g_thread_cfg, &g_thread_cfg) != 0 || g_net_stop_req) {
             owl_hi3861_mqtt_close();
             g_net_running = 0;
             return;
         }
+#else
+        printf("[Thermo_Owl][NET] No saved Wi-Fi config and SoftAP portal disabled by build config\r\n");
+        g_net_running = 0;
+        return;
+#endif
     }
 
     uint32_t cyc_hi = 0u, cyc_lo = 0u;
@@ -378,14 +471,12 @@ static void owl_net_thread_entry(void *arg) {
     uint32_t last_pub_temp_seq = 0u;
     uint32_t last_pub_rh_seq = 0u;
     uint32_t last_pub_bh_seq = 0u;
-    uint32_t temp_pending_env_seq = 0u;
-    uint32_t rh_pending_env_seq = 0u;
-    uint32_t bh_pending_env_seq = 0u;
-    uint32_t os_pending_seq = 0u;
-    uint8_t temp_has_pending = 0u;
-    uint8_t rh_has_pending = 0u;
-    uint8_t bh_has_pending = 0u;
-    uint8_t os_has_pending = 0u;
+    owl_pending_env_t p_temp, p_rh, p_bh;
+    owl_pending_os_t p_os;
+    memset(&p_temp, 0, sizeof(p_temp));
+    memset(&p_rh, 0, sizeof(p_rh));
+    memset(&p_bh, 0, sizeof(p_bh));
+    memset(&p_os, 0, sizeof(p_os));
     uint32_t last_temp_stale_ms = 0u;
     uint32_t last_rh_stale_ms = 0u;
     uint32_t last_bh_stale_ms = 0u;
@@ -447,56 +538,74 @@ static void owl_net_thread_entry(void *arg) {
         }
 
         int pub_err = 0;
-        /* Reuse pending env_seq on retry so server deduplicates lost-PUBACK retransmits. */
-        int temp_fresh = (snap.dht_seq != 0u && snap.dht_seq != last_pub_temp_seq);
-        if (temp_fresh || (dht_stale && (uint32_t)(now_ms - last_temp_stale_ms) >= 5000u)) {
-            uint32_t t_temp = (temp_fresh && snap.dht_ts_ms <= now_ms) ? snap.dht_ts_ms : now_ms;
-            if (!temp_has_pending) {
-                temp_pending_env_seq = env_seq++;
-                temp_has_pending = 1u;
+        /* Freeze full (env_seq, src_seq, t_mono_ms, value, flags) per channel until PUBACK succeeds. */
+        if (!p_temp.active) {
+            int temp_fresh = (snap.dht_seq != 0u && snap.dht_seq != last_pub_temp_seq);
+            if (temp_fresh || (dht_stale && (uint32_t)(now_ms - last_temp_stale_ms) >= 5000u)) {
+                p_temp.active = 1u;
+                p_temp.is_fresh = (uint8_t)(temp_fresh ? 1u : 0u);
+                p_temp.env_seq = env_seq++;
+                p_temp.src_seq = temp_fresh ? snap.dht_seq : 0u;
+                p_temp.t_mono_ms = (temp_fresh && snap.dht_ts_ms <= now_ms) ? snap.dht_ts_ms : now_ms;
+                p_temp.value = temp_cc;
+                p_temp.flags = dht_flags;
             }
-            if (publish_env_metric(g_thread_cfg.device_id, boot_id, temp_pending_env_seq, t_temp,
-                                   "air_temperature", temp_cc, "centi_celsius", dht_flags,
+        }
+        if (p_temp.active) {
+            if (publish_env_metric(g_thread_cfg.device_id, boot_id, p_temp.env_seq, p_temp.t_mono_ms,
+                                   "air_temperature", p_temp.value, "centi_celsius", p_temp.flags,
                                    topic, sizeof(topic), json, sizeof(json)) == 0) {
-                temp_has_pending = 0u;
-                if (temp_fresh) last_pub_temp_seq = snap.dht_seq;
-                if (dht_stale) last_temp_stale_ms = now_ms;
+                if (p_temp.is_fresh) last_pub_temp_seq = p_temp.src_seq;
+                else last_temp_stale_ms = now_ms;
+                p_temp.active = 0u;
             } else {
                 pub_err = 1;
             }
         }
 
-        int rh_fresh = (snap.dht_seq != 0u && snap.dht_seq != last_pub_rh_seq);
-        if (!pub_err && (rh_fresh || (dht_stale && (uint32_t)(now_ms - last_rh_stale_ms) >= 5000u))) {
-            uint32_t t_rh = (rh_fresh && snap.dht_ts_ms <= now_ms) ? snap.dht_ts_ms : now_ms;
-            if (!rh_has_pending) {
-                rh_pending_env_seq = env_seq++;
-                rh_has_pending = 1u;
+        if (!pub_err && !p_rh.active) {
+            int rh_fresh = (snap.dht_seq != 0u && snap.dht_seq != last_pub_rh_seq);
+            if (rh_fresh || (dht_stale && (uint32_t)(now_ms - last_rh_stale_ms) >= 5000u)) {
+                p_rh.active = 1u;
+                p_rh.is_fresh = (uint8_t)(rh_fresh ? 1u : 0u);
+                p_rh.env_seq = env_seq++;
+                p_rh.src_seq = rh_fresh ? snap.dht_seq : 0u;
+                p_rh.t_mono_ms = (rh_fresh && snap.dht_ts_ms <= now_ms) ? snap.dht_ts_ms : now_ms;
+                p_rh.value = rh_pct;
+                p_rh.flags = dht_flags;
             }
-            if (publish_env_metric(g_thread_cfg.device_id, boot_id, rh_pending_env_seq, t_rh,
-                                   "humidity", rh_pct, "percent_rh", dht_flags,
+        }
+        if (!pub_err && p_rh.active) {
+            if (publish_env_metric(g_thread_cfg.device_id, boot_id, p_rh.env_seq, p_rh.t_mono_ms,
+                                   "humidity", p_rh.value, "percent_rh", p_rh.flags,
                                    topic, sizeof(topic), json, sizeof(json)) == 0) {
-                rh_has_pending = 0u;
-                if (rh_fresh) last_pub_rh_seq = snap.dht_seq;
-                if (dht_stale) last_rh_stale_ms = now_ms;
+                if (p_rh.is_fresh) last_pub_rh_seq = p_rh.src_seq;
+                else last_rh_stale_ms = now_ms;
+                p_rh.active = 0u;
             } else {
                 pub_err = 1;
             }
         }
 
-        int bh_fresh = (snap.bh_seq != 0u && snap.bh_seq != last_pub_bh_seq);
-        if (!pub_err && (bh_fresh || (bh_stale && (uint32_t)(now_ms - last_bh_stale_ms) >= 5000u))) {
-            uint32_t t_bh = (bh_fresh && snap.bh_ts_ms <= now_ms) ? snap.bh_ts_ms : now_ms;
-            if (!bh_has_pending) {
-                bh_pending_env_seq = env_seq++;
-                bh_has_pending = 1u;
+        if (!pub_err && !p_bh.active) {
+            int bh_fresh = (snap.bh_seq != 0u && snap.bh_seq != last_pub_bh_seq);
+            if (bh_fresh || (bh_stale && (uint32_t)(now_ms - last_bh_stale_ms) >= 5000u)) {
+                p_bh.active = 1u;
+                p_bh.is_fresh = (uint8_t)(bh_fresh ? 1u : 0u);
+                p_bh.env_seq = env_seq++;
+                p_bh.src_seq = bh_fresh ? snap.bh_seq : 0u;
+                p_bh.t_mono_ms = (bh_fresh && snap.bh_ts_ms <= now_ms) ? snap.bh_ts_ms : now_ms;
+                p_bh.value = lux;
+                p_bh.flags = bh_flags;
             }
-            if (publish_env_metric(g_thread_cfg.device_id, boot_id, bh_pending_env_seq, t_bh,
-                                   "illuminance", lux, "lux", bh_flags,
+        }
+        if (!pub_err && p_bh.active) {
+            if (publish_env_metric(g_thread_cfg.device_id, boot_id, p_bh.env_seq, p_bh.t_mono_ms,
+                                   "illuminance", p_bh.value, "lux", p_bh.flags,
                                    topic, sizeof(topic), json, sizeof(json)) == 0) {
-                bh_has_pending = 0u;
-                if (bh_fresh) last_pub_bh_seq = snap.bh_seq;
-                if (bh_stale) last_bh_stale_ms = now_ms;
+                if (p_bh.is_fresh) last_pub_bh_seq = p_bh.src_seq;
+                else last_bh_stale_ms = now_ms;
+                p_bh.active = 0u;
             } else {
                 pub_err = 1;
             }
@@ -509,33 +618,36 @@ static void owl_net_thread_entry(void *arg) {
             continue;
         }
 
-        owl_os_trace_snapshot_t tr;
-        memset(&tr, 0, sizeof(tr));
-        if (owl_shared_read_os_trace(&tr) == OWL_OK && tr.valid && tr.seq != last_os_trace_seq) {
-            uint32_t t_msg = osal_time_now_ms();
-            if (t_msg < last_mono_ms) t_msg = last_mono_ms;
-            if (tr.release_ms > t_msg) tr.release_ms = t_msg;
-            if (tr.start_ms < tr.release_ms) tr.start_ms = tr.release_ms;
-            if (tr.start_ms > t_msg) tr.start_ms = t_msg;
-            if (tr.finish_ms < tr.start_ms) tr.finish_ms = tr.start_ms;
-            if (tr.finish_ms > t_msg) tr.finish_ms = t_msg;
-            tr.wait_ms = tr.start_ms - tr.release_ms;
-            last_mono_ms = t_msg;
-
+        if (!p_os.active) {
+            owl_os_trace_snapshot_t tr;
+            memset(&tr, 0, sizeof(tr));
+            if (owl_shared_read_os_trace(&tr) == OWL_OK && tr.valid && tr.seq != last_os_trace_seq) {
+                uint32_t t_msg = osal_time_now_ms();
+                if (t_msg < last_mono_ms) t_msg = last_mono_ms;
+                if (tr.release_ms > t_msg) tr.release_ms = t_msg;
+                if (tr.start_ms < tr.release_ms) tr.start_ms = tr.release_ms;
+                if (tr.start_ms > t_msg) tr.start_ms = t_msg;
+                if (tr.finish_ms < tr.start_ms) tr.finish_ms = tr.start_ms;
+                if (tr.finish_ms > t_msg) tr.finish_ms = t_msg;
+                tr.wait_ms = tr.start_ms - tr.release_ms;
+                last_mono_ms = t_msg;
+                p_os.active = 1u;
+                p_os.os_seq = os_seq++;
+                p_os.t_msg = t_msg;
+                p_os.trace = tr;
+            }
+        }
+        if (p_os.active) {
             int otlen = snprintf(topic, sizeof(topic), "ts/v1/%s/os", g_thread_cfg.device_id);
             if (otlen > 0 && (size_t)otlen < sizeof(topic)) {
-                if (!os_has_pending) {
-                    os_pending_seq = os_seq++;
-                    os_has_pending = 1u;
-                }
                 int ojlen = owl_mqtt_format_os_json(
                     json, sizeof(json), g_thread_cfg.device_id, boot_id,
-                    os_pending_seq, t_msg, tr.task, tr.instance,
-                    tr.release_ms, tr.start_ms, tr.finish_ms, tr.due_ms,
-                    tr.wait_ms, tr.budget_ms, tr.reason);
+                    p_os.os_seq, p_os.t_msg, p_os.trace.task, p_os.trace.instance,
+                    p_os.trace.release_ms, p_os.trace.start_ms, p_os.trace.finish_ms, p_os.trace.due_ms,
+                    p_os.trace.wait_ms, p_os.trace.budget_ms, p_os.trace.reason);
                 if (ojlen > 0 && owl_hi3861_mqtt_publish(topic, json, (size_t)ojlen, 1u) == 0) {
-                    os_has_pending = 0u;
-                    last_os_trace_seq = tr.seq;
+                    last_os_trace_seq = p_os.trace.seq;
+                    p_os.active = 0u;
                 } else {
                     owl_hi3861_mqtt_close();
                     mqtt_ok = 0;
