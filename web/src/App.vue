@@ -16,7 +16,7 @@
           />
         </span>
         <span class="brand-copy">
-          <span class="brand-name">Thermo_Owl</span>
+          <span class="brand-name">OwlLAB</span>
           <span class="brand-subtitle">
             环境与热场工作台
             <span
@@ -96,7 +96,7 @@
     </main>
 
     <footer class="app-footer">
-      <span class="footer-brand">Thermo_Owl · Apple HIG / Liquid Glass 工作台</span>
+      <span class="footer-brand">OwlLAB · Apple HIG / Liquid Glass 工作台</span>
       <span class="footer-note">
         <span
           class="footer-dot"
