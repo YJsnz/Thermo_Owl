@@ -3,11 +3,6 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig({
   plugins: [vue()],
-  build: {
-    rollupOptions: {
-      external: ['mermaid'],
-    },
-  },
   server: {
     proxy: {
       '/api': {

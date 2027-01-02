@@ -196,62 +196,59 @@
           </div>
         </div>
 
-        <div class="hig-card ai-chat-card matechat-wrap">
-          <div class="ai-chat-head">
-            <McHeader
-              class="mc-owl-header"
-              logo-img="/branding/product-symbol.png"
-              title="DeepSeek 顾问"
-            />
-            <span class="ai-pill-status" :class="{ 'is-live': aiOnline }">
-              {{ aiOnline ? '在线' : '本地预演' }}
-            </span>
-          </div>
+        <ConfigProvider :theme="antdTheme">
+          <div class="hig-card ai-chat-card antx-wrap">
+            <div class="ai-chat-head">
+              <div class="ai-title-wrap">
+                <img
+                  class="ai-head-logo"
+                  src="/branding/product-symbol.png"
+                  alt="OwlLAB"
+                />
+                <span class="ai-chat-name">DeepSeek 顾问</span>
+              </div>
+              <span class="ai-pill-status" :class="{ 'is-live': aiOnline }">
+                {{ aiOnline ? '在线' : '本地预演' }}
+              </span>
+            </div>
 
-          <div ref="chatFeedRef" class="ai-chat-feed" aria-live="polite">
-            <div
-              v-for="msg in chatMessages"
-              :key="msg.id"
-              class="mc-msg-row"
-              :class="{ 'is-proactive': msg.proactive }"
-            >
-              <McBubble
+            <div ref="chatFeedRef" class="ai-chat-feed" aria-live="polite">
+              <Bubble
+                v-for="msg in chatMessages"
+                :key="msg.id"
+                class="antx-bubble"
+                :class="{ 'is-proactive': msg.proactive }"
+                :placement="msg.role === 'user' ? 'end' : 'start'"
+                :variant="msg.role === 'user' ? 'filled' : 'outlined'"
                 :content="msg.proactive ? `【主动提醒】${msg.text}` : msg.text"
-                :align="msg.role === 'user' ? 'right' : 'left'"
-                :variant="msg.role === 'user' ? 'filled' : 'bordered'"
-                :avatar-config="msg.role === 'user' ? userAvatar : aiAvatar"
+                :typing="msg.role === 'assistant' ? { step: 2, interval: 22 } : false"
               />
-            </div>
-            <div v-if="aiLoading" class="mc-msg-row">
-              <McBubble
-                content=""
-                align="left"
-                variant="bordered"
+              <Bubble
+                v-if="aiLoading"
+                class="antx-bubble"
+                placement="start"
+                variant="outlined"
                 :loading="true"
-                :avatar-config="aiAvatar"
+                content=""
               />
             </div>
+
+            <Prompts
+              class="antx-prompts"
+              :items="promptItems"
+              wrap
+              @item-click="(info) => sendChatPrompt(info?.data?.label)"
+            />
+
+            <Sender
+              v-model:value="chatInput"
+              class="antx-sender"
+              :loading="aiLoading"
+              placeholder="问问 DeepSeek 当前环境…"
+              @submit="onSenderSubmit"
+            />
           </div>
-
-          <McPrompt
-            class="mc-owl-prompt"
-            :list="promptList"
-            direction="horizontal"
-            variant="transparent"
-            @item-click="(item) => sendChatPrompt(item.label)"
-          />
-
-          <McInput
-            class="mc-owl-input"
-            :value="chatInput"
-            :loading="aiLoading"
-            display-type="simple"
-            variant="bordered"
-            placeholder="问问 DeepSeek 当前环境…"
-            @change="(val) => (chatInput = val)"
-            @submit="onMcSubmit"
-          />
-        </div>
+        </ConfigProvider>
       </aside>
     </div>
   </section>
@@ -259,6 +256,8 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { ConfigProvider, theme as antdThemeTokens } from 'ant-design-vue'
+import { Bubble, Prompts, Sender } from 'ant-design-x-vue'
 import { requestEnvironmentAdvice } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
@@ -269,24 +268,24 @@ const aiOnline = ref(false)
 const aiLoading = ref(false)
 const chatInput = ref('')
 const chatFeedRef = ref(null)
-const promptList = [
-  { value: 'comfort', label: '穿衣体感' },
-  { value: 'humidity', label: '通风除湿' },
-  { value: 'lighting', label: '护眼照明' },
-  { value: 'forecast', label: '预测解读' },
+const promptItems = [
+  { key: 'comfort', label: '穿衣体感' },
+  { key: 'humidity', label: '通风除湿' },
+  { key: 'lighting', label: '护眼照明' },
+  { key: 'forecast', label: '预测解读' },
 ]
-const aiAvatar = {
-  imgSrc: '/branding/product-symbol.png',
-  width: 24,
-  height: 24,
-  isRound: true,
-}
-const userAvatar = {
-  displayName: '我',
-  width: 24,
-  height: 24,
-  isRound: true,
-}
+const antdTheme = computed(() => ({
+  algorithm:
+    workbenchStore.theme === 'dark'
+      ? antdThemeTokens.darkAlgorithm
+      : antdThemeTokens.defaultAlgorithm,
+  token: {
+    colorPrimary: '#007aff',
+    fontFamily: 'var(--font-sans)',
+    borderRadius: 12,
+    fontSize: 12,
+  },
+}))
 let nextMsgId = 2
 
 function nowTimeLabel() {
@@ -503,7 +502,7 @@ async function sendChatPrompt(text) {
   }
 }
 
-function onMcSubmit(val) {
+function onSenderSubmit(val) {
   const text = typeof val === 'string' && val.trim() ? val : chatInput.value
   chatInput.value = ''
   sendChatPrompt(text)
@@ -1513,80 +1512,57 @@ onBeforeUnmount(() => {
 }
 
 .ai-chat-card {
-  padding: 12px 12px 10px;
+  padding: 13px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
 
-.matechat-wrap :deep(.mc-header) {
-  padding: 0;
-  min-height: 26px;
+.ai-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
 }
 
-.matechat-wrap :deep(.mc-header-title) {
-  font-family: var(--font-sans);
-  font-size: 0.84rem;
+.ai-head-logo {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  object-fit: contain;
+}
+
+.ai-chat-name {
+  font-size: 0.82rem;
   font-weight: 600;
   color: var(--ink);
 }
 
-.matechat-wrap :deep(.mc-header-logo) {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-}
-
-.mc-msg-row {
-  width: 100%;
-}
-
-.mc-msg-row :deep(.mc-bubble) {
-  gap: 6px;
-}
-
-.mc-msg-row :deep(.mc-bubble-content) {
+.antx-bubble :deep(.ant-bubble-content) {
   font-family: var(--font-sans);
   font-size: 0.74rem;
   line-height: 1.5;
   padding: 7px 11px;
-  border-radius: 12px;
+  min-height: 0;
 }
 
-.mc-msg-row.is-proactive :deep(.mc-bubble-content) {
+.antx-bubble.is-proactive :deep(.ant-bubble-content) {
   border-color: rgba(255, 149, 0, 0.45);
-  background: rgba(255, 149, 0, 0.09);
+  background: rgba(255, 149, 0, 0.08);
 }
 
-.mc-owl-prompt :deep(.mc-list) {
+.antx-prompts :deep(.ant-prompts-list) {
   gap: 5px;
-  flex-wrap: wrap;
 }
 
-.mc-owl-prompt :deep(.mc-prompt-item) {
+.antx-prompts :deep(.ant-prompts-item) {
   padding: 3px 9px;
   border-radius: 999px;
   font-size: 0.68rem;
-  border: 1px solid var(--border);
-  background: var(--surface-muted);
-  color: var(--ink-soft);
+  min-height: 0;
 }
 
-.mc-owl-prompt :deep(.mc-prompt-item:hover) {
-  border-color: rgba(0, 122, 255, 0.35);
-  color: var(--ios-blue);
-}
-
-.mc-owl-input :deep(.mc-input) {
-  border-radius: 14px;
-  background: var(--surface-muted);
-  border-color: var(--border);
-}
-
-.mc-owl-input :deep(textarea) {
-  font-family: var(--font-sans);
-  font-size: 0.74rem;
-  color: var(--ink);
+.antx-sender :deep(.ant-sender-content) {
+  padding: 4px 8px;
 }
 
 .ai-chat-head {
