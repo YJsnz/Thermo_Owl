@@ -282,16 +282,18 @@ watch(
       const ev = events[i]
       const payload = ev?.payload || ev
       const kind = payload?.kind
-      const val = typeof payload?.value === 'number' && Number.isFinite(payload.value) ? payload.value : null
+      const rawVal = typeof payload?.value === 'number' && Number.isFinite(payload.value) ? payload.value : null
+      const val = rawVal !== null && payload?.unit === 'centi_celsius' ? rawVal / 100 : rawVal
+      const isTemp = kind === 'air_temperature' || kind === 'air_temp'
       const invalid = val === null || Boolean(payload?.flags & 0x01)
       if (!invalid) {
-        if (kind === 'air_temp') lastTemp = val
+        if (isTemp) lastTemp = val
         else if (kind === 'humidity') lastRh = val
         else if (kind === 'illuminance') lastLux = val
       }
       next.push({
         t: i,
-        temp: kind === 'air_temp' ? (invalid ? null : val) : lastTemp,
+        temp: isTemp ? (invalid ? null : val) : lastTemp,
         humidity: kind === 'humidity' ? (invalid ? null : val) : lastRh,
         lux: kind === 'illuminance' ? (invalid ? null : val) : lastLux,
         missing: invalid && lastTemp === null,
