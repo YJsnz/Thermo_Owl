@@ -1116,6 +1116,10 @@ function markPeakRef() {
 }
 
 function applyRealThermalField(state) {
+  const parsedScan = parseThermalScanState(state)
+  if (parsedScan.done > 0 || parsedScan.total > 0) {
+    scanCount.value = parsedScan.done
+  }
   const fieldGrid = state?.field?.grid
   if (!Array.isArray(fieldGrid) || fieldGrid.length === 0) return
   let minV = Infinity
@@ -1143,10 +1147,6 @@ function applyRealThermalField(state) {
     tStats.min = NaN
     tStats.max = NaN
     tStats.mid = NaN
-  }
-  const parsedScan = parseThermalScanState(state)
-  if (parsedScan.done > 0 || parsedScan.total > 0) {
-    scanCount.value = parsedScan.done
   }
   isLiveThermalFrame.value = true
   drawThermal()
@@ -1374,6 +1374,8 @@ function activateVersion(v) {
 async function startThermalScan() {
   if (scanning.value) return
   if (isRealHardware.value) {
+    const pollGen = ++scanPollGen
+    let pollInFlight = false
     try {
       scanning.value = true
       workbenchStore.setMascotState('scanning', '7×7 实测扫描中…')
@@ -1387,9 +1389,11 @@ async function startThermalScan() {
         use_ir_offset: opts.irOffset,
         use_mpc: opts.useMpc,
       }, { timeoutMs: 4000 })
+      if (pollGen !== scanPollGen || mapUnmounted) return
       logTerm(`[RX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
-      const pollGen = ++scanPollGen
       scanPollTimer = setInterval(async () => {
+        if (pollInFlight || pollGen !== scanPollGen || mapUnmounted) return
+        pollInFlight = true
         try {
           const st = await fetchThermalState({ timeoutMs: 2000 })
           if (pollGen !== scanPollGen || mapUnmounted) return
@@ -1400,6 +1404,11 @@ async function startThermalScan() {
             if (parsed.phase === 'completed') {
               workbenchStore.setMascotState('success', '实测热场扫描完成', 3500)
               logTerm(`[RX] SCAN_DONE ${parsed.done}/${parsed.total || parsed.done} real thermal field updated`)
+              refreshThermalHistory()
+            } else if (parsed.phase === 'partial') {
+              workbenchStore.setMascotState('alert', '扫描部分完成（有效点不足）', 4500)
+              logTerm(`[WARN] SCAN_PARTIAL ${parsed.done}/${parsed.total || '?'} 有效点不足，未标为完整扫描`)
+              workbenchStore.showToast(`实测扫描部分完成（${parsed.done}/${parsed.total || '?'}，有效点不足）`)
               refreshThermalHistory()
             } else if (parsed.phase === 'cancelled') {
               workbenchStore.setMascotState('idle', '实测扫描已取消')
@@ -1415,10 +1424,13 @@ async function startThermalScan() {
           }
         } catch {
           // keep polling until stopped or superseded
+        } finally {
+          pollInFlight = false
         }
       }, 350)
       return
     } catch (err) {
+      if (pollGen !== scanPollGen || mapUnmounted) return
       scanning.value = false
       workbenchStore.setMascotState('idle')
       logTerm(`[ERR] SCAN_START 失败: ${err?.message || 'Unknown error'}`)
@@ -1466,7 +1478,10 @@ function stopThermalScan(revertMascot = true) {
     scanPollTimer = null
   }
   if (isRealHardware.value && revertMascot) {
-    stopThermalScanApi({ timeoutMs: 2000 }).catch(() => {})
+    stopThermalScanApi({ timeoutMs: 2000 }).catch((err) => {
+      logTerm(`[ERR] STOP 失败: ${err?.message || '设备未确认停止，请核验物理急停开关'}`)
+      workbenchStore.showToast(`STOP 未获设备确认：${err?.message || '请核验物理开关'}`)
+    })
   }
   if (revertMascot && workbenchStore.mascotState === 'scanning') {
     workbenchStore.setMascotState('idle')

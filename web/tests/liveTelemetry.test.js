@@ -14,6 +14,7 @@ describe('liveTelemetry store routing and bounds', () => {
     workbenchStore.liveEnvEvents.splice(0)
     workbenchStore.liveOsEvents.splice(0)
     workbenchStore.livePointEvents.splice(0)
+    workbenchStore.lastEventId = 0
     const envSeqBefore = workbenchStore.liveEnvSeq
     const osSeqBefore = workbenchStore.liveOsSeq
 
@@ -29,7 +30,7 @@ describe('liveTelemetry store routing and bounds', () => {
 
     for (let i = 0; i < 125; i += 1) {
       workbenchStore.ingestTelemetryEvent({
-        event_id: i + 1,
+        event_id: 245 + i + 1,
         message_type: 'os',
         payload: { task: 'sensor', reason: 'ok', start_ms: i, finish_ms: i + 1 },
       })
@@ -57,20 +58,42 @@ describe('liveTelemetry store routing and bounds', () => {
     expect(wsCtor).not.toHaveBeenCalled()
     expect(workbenchStore.streamStatus).toBe('idle')
   })
+
+  it('deduplicates replayed event_id across stop/start cycles using lastEventId', () => {
+    workbenchStore.liveEnvEvents.splice(0)
+    workbenchStore.lastEventId = 0
+    workbenchStore.ingestTelemetryEvent({
+      event_id: 100,
+      message_type: 'env',
+      payload: { device: 'bearpi-01', boot_id: 'b1', kind: 'air_temperature', value: 2300, unit: 'centi_celsius', flags: 0, t_mono_ms: 1000 },
+    })
+    workbenchStore.ingestTelemetryEvent({
+      event_id: 100,
+      message_type: 'env',
+      payload: { device: 'bearpi-01', boot_id: 'b1', kind: 'air_temperature', value: 2300, unit: 'centi_celsius', flags: 0, t_mono_ms: 1000 },
+    })
+    workbenchStore.ingestTelemetryEvent({
+      event_id: 99,
+      message_type: 'env',
+      payload: { device: 'bearpi-01', boot_id: 'b1', kind: 'air_temperature', value: 2200, unit: 'centi_celsius', flags: 0, t_mono_ms: 500 },
+    })
+    expect(workbenchStore.lastEventId).toBe(100)
+    expect(workbenchStore.liveEnvEvents).toHaveLength(1)
+  })
 })
 
 describe('buildLiveEnvSeries contract semantics', () => {
   it('converts centi_celsius, preserves legal 0 C, isolates devices, and never revives after INVALID/STALE', () => {
     const events = [
       // Foreign device must be filtered out when anchor is bearpi-01
-      { message_type: 'env', payload: { device: 'other-node', boot_id: 'b9', t_mono_ms: 500, kind: 'air_temperature', value: 9999, unit: 'centi_celsius', flags: 0 } },
-      { message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 1000, kind: 'air_temperature', value: 2350, unit: 'centi_celsius', flags: 0 } },
-      { message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 3000, kind: 'air_temperature', value: 0, unit: 'centi_celsius', flags: 0 } },
-      { message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 5000, kind: 'air_temperature', value: 0, unit: 'centi_celsius', flags: 1 } },
+      { event_id: 1, message_type: 'env', payload: { device: 'other-node', boot_id: 'b9', t_mono_ms: 500, kind: 'air_temperature', value: 9999, unit: 'centi_celsius', flags: 0 } },
+      { event_id: 2, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 1000, kind: 'air_temperature', value: 2350, unit: 'centi_celsius', flags: 0 } },
+      { event_id: 3, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 3000, kind: 'air_temperature', value: 0, unit: 'centi_celsius', flags: 0 } },
+      { event_id: 4, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 5000, kind: 'air_temperature', value: 0, unit: 'centi_celsius', flags: 1 } },
       // Humidity event must NOT emit a temperature point or revive previous temperature
-      { message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 6000, kind: 'humidity', value: 50, unit: 'percent_rh', flags: 0 } },
-      { message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 7000, kind: 'air_temperature', value: 2000, unit: 'centi_celsius', flags: 2 } },
-      { message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 7500, kind: 'illuminance', value: 120, unit: 'lux', flags: 0 } },
+      { event_id: 5, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 6000, kind: 'humidity', value: 50, unit: 'percent_rh', flags: 0 } },
+      { event_id: 6, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 7000, kind: 'air_temperature', value: 2000, unit: 'centi_celsius', flags: 2 } },
+      { event_id: 7, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 7500, kind: 'illuminance', value: 120, unit: 'lux', flags: 0 } },
     ]
 
     const res = buildLiveEnvSeries(events)
@@ -88,6 +111,19 @@ describe('buildLiveEnvSeries contract semantics', () => {
     expect(res.latestHumidity).toBe(50)
     expect(res.latestLux).toBe(120)
   })
+
+  it('keeps independent latest RH and lux updated even after temperature events', () => {
+    const events = [
+      { event_id: 1, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 1000, kind: 'humidity', value: 50, unit: 'percent_rh', flags: 0 } },
+      { event_id: 2, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 2000, kind: 'air_temperature', value: 2400, unit: 'centi_celsius', flags: 0 } },
+      { event_id: 3, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 3000, kind: 'humidity', value: 70, unit: 'percent_rh', flags: 0 } },
+      { event_id: 4, message_type: 'env', payload: { device: 'bearpi-01', boot_id: 'b1', t_mono_ms: 4000, kind: 'illuminance', value: 120, unit: 'lux', flags: 0 } },
+    ]
+    const res = buildLiveEnvSeries(events)
+    expect(res.latestHumidity).toBe(70)
+    expect(res.latestLux).toBe(120)
+    expect(res.latestTemp).toBe(24)
+  })
 })
 
 describe('parseThermalScanState', () => {
@@ -101,7 +137,8 @@ describe('parseThermalScanState', () => {
     expect(parsed).toEqual({ phase: 'running', done: 1, total: 49, error: null })
   })
 
-  it('distinguishes completed, cancelled, failed, and idle terminal states', () => {
+  it('distinguishes partial, completed, cancelled, failed, and idle terminal states', () => {
+    expect(parseThermalScanState({ running: false, status: 'partial', done: 49, total: 49 }).phase).toBe('partial')
     expect(parseThermalScanState({ running: false, status: 'completed', done: 49, total: 49 }).phase).toBe('completed')
     expect(parseThermalScanState({ running: false, status: 'cancelled', done: 12, total: 49 }).phase).toBe('cancelled')
     expect(parseThermalScanState({ running: false, status: 'failed', done: 5, total: 49, error: 'timeout' }).phase).toBe('failed')

@@ -45,7 +45,7 @@
             <div class="head-left">
               <h2 class="panel-title">{{ mainView === 'timeline' ? '九线程调度示意甘特图 (SIM)' : 'IPC 线程通信与资源拓扑 (SIM)' }}</h2>
               <span class="pill-tag" :class="isLiveOs ? (isLiveOsActive ? 'pill-tag--lo' : 'pill-tag--hi') : ''">
-                {{ !isLiveOs ? 'ADS v2 · EDF-VD · SIM' : (isLiveOsActive ? 'LIVE · 板端事件' : 'DISCONNECTED · 实测断流') }}
+                {{ !isLiveOs ? 'ADS v2 · EDF-VD · SIM' : (workbenchStore.streamStatus !== 'open' ? 'DISCONNECTED · 实测断流' : (isOsStale ? 'STALE · 设备超时' : 'LIVE · 板端事件（甘特为SIM）')) }}
               </span>
               <span class="pill-tag" :class="hiCrit ? 'pill-tag--hi' : 'pill-tag--lo'">
                 {{ hiCrit ? 'HI-CRIT 模式' : 'LO-CRIT 模式' }}
@@ -492,8 +492,10 @@ const kernelEvents = ref([
   { id: 3, ts: '+00:00.418', tag: 'VD_OK', level: 'ok', detail: 'HI task set passed virtual deadline check (Miss=0)' },
 ])
 let nextEvId = 4
+const nowOsTickMs = ref(Date.now())
 const isLiveOs = computed(() => workbenchStore.liveOsEvents.length > 0)
-const isLiveOsActive = computed(() => isLiveOs.value && workbenchStore.streamStatus === 'open')
+const isOsStale = computed(() => isLiveOs.value && workbenchStore.lastOsEventMs > 0 && nowOsTickMs.value - workbenchStore.lastOsEventMs > 15000)
+const isLiveOsActive = computed(() => isLiveOs.value && workbenchStore.streamStatus === 'open' && !isOsStale.value)
 
 function formatOsEvent(ev, fallbackId) {
   const p = ev?.payload || ev

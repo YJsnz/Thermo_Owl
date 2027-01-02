@@ -102,4 +102,18 @@ describe('kalmanCusum', () => {
     expect(missingOnly.summary.latestTemp).toBeNull()
     expect(missingOnly.summary.forecastEndMean).toBeNull()
   })
+
+  it('scales velocity estimate using real dt between samples', () => {
+    const fast = runKalmanCusum(
+      [0, 1, 2, 3, 4, 5].map((i) => ({ t: i, temp: 24 + i, missing: false })),
+      { R: 0.25, Q: 0.05 },
+    )
+    const slow = runKalmanCusum(
+      [0, 10, 20, 30, 40, 50].map((t, i) => ({ t, temp: 24 + i, missing: false })),
+      { R: 0.25, Q: 0.05 },
+    )
+
+    expect(fast.summary.latestVelocity).not.toBeCloseTo(slow.summary.latestVelocity, 2)
+    expect(fast.summary.latestVelocity).toBeGreaterThan(slow.summary.latestVelocity * 3)
+  })
 })

@@ -68,8 +68,20 @@ export function runKalmanCusum(
   const hindcasts = []
   const kfStates = []
 
+  let prevT = null
+
   for (let i = 0; i < rawBuffer.length; i += 1) {
     const sample = rawBuffer[i]
+    const curT = typeof sample?.t === 'number' && Number.isFinite(sample.t) ? sample.t : i
+    const rawDt = prevT === null ? 1.0 : curT - prevT
+    const isDuplicateT = prevT !== null && rawDt <= 0
+    const dt = rawDt > 0 ? Math.max(0.1, Math.min(60, rawDt)) : 1.0
+    if (prevT === null || rawDt > 0) prevT = curT
+    const dt2 = dt * dt
+    const dt3 = dt2 * dt
+    const q00 = qVar * dt3 / 3 + qVar * 0.1
+    const q01 = qVar * dt2 / 2
+    const q11 = qVar * dt * 0.22
     const isValid =
       sample != null &&
       !sample.missing &&
@@ -106,14 +118,14 @@ export function runKalmanCusum(
       let pp10 = p10
       let pp11 = p11
 
-      if (initialized) {
-        // Predict only when measurement is missing
-        predT = xT + xV
+      if (initialized && !isDuplicateT) {
+        // Predict only when measurement is missing and time advanced
+        predT = xT + dt * xV
         predV = xV
-        pp00 = p00 + p01 + p10 + p11 + qVar
-        pp01 = p01 + p11
-        pp10 = p10 + p11
-        pp11 = p11 + qVar * 0.22
+        pp00 = p00 + dt * (p01 + p10) + dt2 * p11 + q00
+        pp01 = p01 + dt * p11 + q01
+        pp10 = p10 + dt * p11 + q01
+        pp11 = p11 + q11
         xT = predT
         xV = predV
         p00 = pp00
@@ -122,7 +134,7 @@ export function runKalmanCusum(
         p11 = pp11
         kfStates.push({ xT, xV, p00, p01, p10, p11, predT, predV, pp00, pp01, pp10, pp11 })
       } else {
-        kfStates.push(null)
+        kfStates.push(initialized ? { xT, xV, p00, p01, p10, p11, predT: xT, predV: xV, pp00: p00, pp01: p01, pp10: p10, pp11: p11 } : null)
       }
 
       points.push({
@@ -192,13 +204,13 @@ export function runKalmanCusum(
       continue
     }
 
-    // Predict step: F = [[1, 1], [0, 1]]
-    const predT = xT + xV
+    // Predict step: F = [[1, dt], [0, 1]] with continuous-time Q(dt)
+    const predT = xT + dt * xV
     const predV = xV
-    const pp00 = p00 + p01 + p10 + p11 + qVar
-    const pp01 = p01 + p11
-    const pp10 = p10 + p11
-    const pp11 = p11 + qVar * 0.22
+    const pp00 = p00 + dt * (p01 + p10) + dt2 * p11 + q00
+    const pp01 = p01 + dt * p11 + q01
+    const pp10 = p10 + dt * p11 + q01
+    const pp11 = p11 + q11
 
     // Innovation
     const innov = z - predT

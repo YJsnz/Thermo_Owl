@@ -28,7 +28,17 @@ export function buildLiveEnvSeries(events, maxPoints = 120) {
     }
   }
 
-  const anchor = events[events.length - 1]
+  // Anchor on the highest event_id (fallback to last event) so late old-boot
+  // frames never hijack the active track.
+  let anchor = events[events.length - 1]
+  let bestId = -1
+  for (let i = 0; i < events.length; i += 1) {
+    const id = Number(events[i]?.event_id ?? events[i]?.id ?? -1)
+    if (Number.isFinite(id) && id > bestId) {
+      bestId = id
+      anchor = events[i]
+    }
+  }
   const anchorPayload = anchor?.payload || anchor || {}
   const device = anchorPayload.device ?? anchor?.device ?? null
   const bootId = anchorPayload.boot_id ?? anchor?.boot_id ?? null

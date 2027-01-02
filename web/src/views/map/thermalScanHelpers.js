@@ -34,6 +34,9 @@ export function parseThermalScanState(state) {
   if (rawStatus === 'failed' || rawStatus === 'error' || error) {
     return { phase: 'failed', done, total, error }
   }
+  if (rawStatus === 'partial') {
+    return { phase: 'partial', done, total, error }
+  }
   if (rawStatus === 'completed' || rawStatus === 'done' || (total > 0 && done >= total)) {
     return { phase: 'completed', done, total, error: null }
   }

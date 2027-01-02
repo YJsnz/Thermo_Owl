@@ -79,6 +79,7 @@ export const workbenchStore = reactive({
   liveOsSeq: 0,
   livePointSeq: 0,
   liveEventCount: 0,
+  lastEventId: 0,
   lastLiveEventAt: '',
   lastEnvEventMs: 0,
   lastOsEventMs: 0,
@@ -226,6 +227,11 @@ export const workbenchStore = reactive({
 
   ingestTelemetryEvent(ev) {
     if (!ev || typeof ev !== 'object') return
+    const evId = Number(ev.event_id ?? ev.id ?? 0)
+    if (Number.isFinite(evId) && evId > 0) {
+      if (evId <= this.lastEventId) return
+      this.lastEventId = evId
+    }
     const type = ev.message_type || ev.type || ''
     const nowMs = Date.now()
     if (type === 'env') {
@@ -260,6 +266,7 @@ export const workbenchStore = reactive({
       return
     }
     const stream = createTelemetryStream({
+      initialCursor: this.lastEventId,
       onEvent: (ev) => this.ingestTelemetryEvent(ev),
       onStatus: (status) => { this.streamStatus = status },
       ...opts,

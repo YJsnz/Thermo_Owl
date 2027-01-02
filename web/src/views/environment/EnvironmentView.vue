@@ -20,16 +20,16 @@
       <article class="hig-card env-kpi">
         <span class="env-kpi-label">相对湿度 RH</span>
         <strong class="env-kpi-val tabular is-cyan">
-          {{ analysis.summary.latestHumidity === null ? '缺测' : `${analysis.summary.latestHumidity.toFixed(1)}%` }}
+          {{ displayHumidity === null ? '缺测' : `${displayHumidity.toFixed(1)}%` }}
         </strong>
-        <span class="env-kpi-sub">DHT11 · EMA 平滑</span>
+        <span class="env-kpi-sub">{{ isLiveMode ? `独立通道 · ${liveLatest.humidityQuality}` : 'DHT11 · EMA 平滑' }}</span>
       </article>
       <article class="hig-card env-kpi">
         <span class="env-kpi-label">光照度 BH1750</span>
         <strong class="env-kpi-val tabular">
-          {{ analysis.summary.latestLux === null ? '缺测' : `${analysis.summary.latestLux} lx` }}
+          {{ displayLux === null ? '缺测' : `${displayLux} lx` }}
         </strong>
-        <span class="env-kpi-sub">与温度、湿度严格同轴</span>
+        <span class="env-kpi-sub">{{ isLiveMode ? `独立通道 · ${liveLatest.luxQuality}` : '与温度、湿度严格同轴' }}</span>
       </article>
       <article class="hig-card env-kpi">
         <span class="env-kpi-label">CUSUM / 缺测统计</span>
@@ -266,24 +266,44 @@ import { buildLiveEnvSeries } from './liveEnvTransform.js'
 const rawBuffer = ref(seedEnvHistory(120))
 const liveBuffer = ref([])
 const liveStreamMeta = reactive({ device: null, bootId: null })
-const isLiveMode = computed(() => liveBuffer.value.length > 0)
-const isLiveActive = computed(() => isLiveMode.value && workbenchStore.streamStatus === 'open')
+const liveLatest = reactive({
+  temp: null,
+  humidity: null,
+  lux: null,
+  tempQuality: 'missing',
+  humidityQuality: 'missing',
+  luxQuality: 'missing',
+})
+const nowTickMs = ref(Date.now())
+const isLiveMode = computed(() => liveBuffer.value.length > 0 || liveLatest.humidity !== null || liveLatest.lux !== null)
+const isEnvStale = computed(() => isLiveMode.value && workbenchStore.lastEnvEventMs > 0 && nowTickMs.value - workbenchStore.lastEnvEventMs > 15000)
+const isLiveActive = computed(() => isLiveMode.value && workbenchStore.streamStatus === 'open' && !isEnvStale.value)
 const envStreamBadgeText = computed(() => {
   if (!isLiveMode.value) return 'SIM 实时流'
-  if (isLiveActive.value) return 'LIVE · 实测流'
-  return 'DISCONNECTED · 实测断流'
+  if (workbenchStore.streamStatus !== 'open') return 'DISCONNECTED · 实测断流'
+  if (isEnvStale.value) return 'STALE · 设备超时'
+  return 'LIVE · 实测流'
 })
 const envStreamBadgeClass = computed(() => {
   if (!isLiveMode.value) return 'hig-badge--sim'
   return isLiveActive.value ? 'hig-badge--ok' : 'hig-badge--warn'
 })
+const displayHumidity = computed(() => (isLiveMode.value ? liveLatest.humidity : analysis.value.summary.latestHumidity))
+const displayLux = computed(() => (isLiveMode.value ? liveLatest.lux : analysis.value.summary.latestLux))
 
 watch(
   () => workbenchStore.liveEnvSeq,
   () => {
+    nowTickMs.value = Date.now()
     const parsed = buildLiveEnvSeries(workbenchStore.liveEnvEvents, 120)
     liveStreamMeta.device = parsed.device
     liveStreamMeta.bootId = parsed.bootId
+    liveLatest.temp = parsed.latestTemp
+    liveLatest.humidity = parsed.latestHumidity
+    liveLatest.lux = parsed.latestLux
+    liveLatest.tempQuality = parsed.latestTempQuality
+    liveLatest.humidityQuality = parsed.latestHumidityQuality
+    liveLatest.luxQuality = parsed.latestLuxQuality
     liveBuffer.value = parsed.series
   },
   { immediate: true },
