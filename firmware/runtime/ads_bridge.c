@@ -254,7 +254,7 @@ static int bridge_on_task_ready(uint16_t task_id, void *ctx)
             uint32_t err_now = osal_time_now_ms();
             b->waiting[slot] = 0u;
             b->diag.permit_recv_failures++;
-            b->ops->on_slice_end(b->sched, task_id, UINT32_MAX, err_now);
+            (void)scheduler_abort_job(b->sched, task_id, err_now);
             flush_pending_rejects_locked(b);
             dispatch_next_locked(b, err_now);
             (void)osal_mutex_unlock(b->lock);

@@ -79,6 +79,7 @@ typedef struct {
 } sim_result_t;
 
 int sim_run(sched_policy_t policy, const sim_config_t *cfg, sim_result_t *out);
+int sim_run_ads_v2(const sim_config_t *cfg, const ads_v2_config_t *v2_cfg, sim_result_t *out);
 int sim_event_name(uint8_t event, const char **name);
 void sim_record_first_start(sim_job_record_t *record, uint32_t time_ms);
 

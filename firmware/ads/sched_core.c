@@ -123,6 +123,13 @@ int scheduler_collect_stats(scheduler_t *s, uint32_t now_ms, load_stats_t *out)
         out->avg_ready_q_x100 = (uint32_t)((impl->ready_q_len_acc * 100u) /
                                            impl->ready_q_samples);
     out->context_switches = impl->context_switches;
+    if (out->window_ms > 0u) {
+        uint64_t mu = ((uint64_t)impl->window_exec_ms * 1000u) / out->window_ms;
+        out->measured_util_pm = mu > (uint64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)mu;
+    } else {
+        out->measured_util_pm = 0u;
+    }
+    out->high_miss_jobs = impl->window_high_miss_jobs;
     return OWL_OK;
 }
 
@@ -147,5 +154,38 @@ int scheduler_set_event_sink(scheduler_t *s, sched_event_sink_t sink, void *user
     if (impl->initialized == 0u) return OWL_ERR_STATE;
     impl->event_sink = sink;
     impl->event_user = (sink == NULL) ? NULL : user;
+    return OWL_OK;
+}
+
+int scheduler_abort_job(scheduler_t *s, uint16_t task_id, uint32_t now_ms)
+{
+    sched_impl_t *impl = sched_impl_from_public(s);
+    int index;
+    job_t *job;
+    if (s == NULL || task_id == 0u || task_id > TASK_ID_COUNT)
+        return OWL_ERR_PARAM;
+    if (impl == NULL || impl->initialized == 0u) return OWL_ERR_STATE;
+    index = sched_find_task_index(impl, task_id);
+    if (index < 0) return OWL_ERR_PARAM;
+    job = &impl->jobs[index];
+    if (job->state != JOB_STATE_READY && job->state != JOB_STATE_RUNNING)
+        return OWL_OK;
+    if (impl->heap_pos[index] >= 0) {
+        (void)sched_heap_remove(impl, (uint8_t)index);
+    }
+    job->state = JOB_STATE_DROPPED;
+    impl->window_miss_jobs += 1u;
+    impl->window_dropped_jobs += 1u;
+    if ((int)task_id == impl->last_running_task)
+        impl->last_running_task = -1;
+    sched_emit_event(impl, now_ms, task_id, LOG_EVT_MISS,
+                     job->executed_ms, job->deadline_ms, job->budget_ms);
+    sched_common_sample_ready_q(impl);
+    if (job->criticality == CRIT_HIGH) {
+        impl->window_high_miss_jobs += 1u;
+        if (impl->policy == SCHED_ADS &&
+            (impl->v2_cfg.flags & ADS_FLAG_EDF_VD) != 0u)
+            ads_enter_hi_mode(impl, now_ms);
+    }
     return OWL_OK;
 }

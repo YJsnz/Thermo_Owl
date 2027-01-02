@@ -68,13 +68,24 @@ int main(int argc, char **argv)
 {
     sim_config_t cfg; ads_task_param_t tasks[SCHED_MAX_TASKS]; sim_result_t *r;
     sched_policy_t policy; const char *path, *csv; FILE *f; size_t i;
-    if (argc != 4) { fprintf(stderr,"usage: sim_main <fifo|fp|edf|ads> <config.json> <output.csv>\n"); return 2; }
-    policy = !strcmp(argv[1],"fifo")?SCHED_FIFO:!strcmp(argv[1],"fp")?SCHED_FIXED_PRIO:!strcmp(argv[1],"edf")?SCHED_EDF:!strcmp(argv[1],"ads")?SCHED_ADS:(sched_policy_t)-1;
+    int is_v2 = 0;
+    const char *policy_str = NULL;
+    ads_v2_config_t v2_cfg;
+    memset(&v2_cfg, 0, sizeof(v2_cfg));
+    if (argc != 4) { fprintf(stderr,"usage: sim_main <fifo|fp|edf|ads|ads_v2> <config.json> <output.csv>\n"); return 2; }
+    is_v2 = !strcmp(argv[1],"ads_v2");
+    policy = !strcmp(argv[1],"fifo")?SCHED_FIFO:!strcmp(argv[1],"fp")?SCHED_FIXED_PRIO:!strcmp(argv[1],"edf")?SCHED_EDF:(!strcmp(argv[1],"ads")||is_v2)?SCHED_ADS:(sched_policy_t)-1;
     if ((int)policy < 0) { fprintf(stderr,"invalid policy\n"); return 2; }
+    policy_str = is_v2 ? "ads_v2" : policy_name(policy);
     path=argv[2]; csv=argv[3]; memset(&cfg,0,sizeof(cfg));
     if (!load_config(path,&cfg,tasks)) { fprintf(stderr,"invalid or unsupported config: %s\n",path); return 2; }
     r=&g_result; memset(r,0,sizeof(*r));
-    if(sim_run(policy,&cfg,r)!=OWL_OK) return 4;
+    if (is_v2) {
+        ads_v2_config_init_default(&v2_cfg);
+        if (sim_run_ads_v2(&cfg, &v2_cfg, r) != OWL_OK) return 4;
+    } else {
+        if (sim_run(policy, &cfg, r) != OWL_OK) return 4;
+    }
     f=fopen(csv,"wb"); if(!f) return 5;
     fprintf(f,"job_id,task_id,policy,release_ms,deadline_ms,start_ms,started,finish_ms,exec_ms,budget_ms,wait_ms,response_ms,status,censored,missed,overrun\n");
     for(i=0;i<r->jobs && i<SIM_MAX_EVENTS;i++) {
@@ -86,7 +97,7 @@ int main(int argc, char **argv)
         unsigned response=(q->status==SIM_JOB_COMPLETE || q->status==SIM_JOB_DROPPED || q->status==SIM_JOB_OVERRUN)?q->finish_ms-q->release_ms:0u;
         unsigned wait=q->started?q->start_ms-q->release_ms:0u;
         fprintf(f,"%u,%u,%s,%u,%u,%u,%u,%u,%u,%u,%u,%u,%s,%u,%u,%u\n",
-                q->id,q->task_id,policy_name(policy),q->release_ms,q->deadline_ms,q->start_ms,q->started,
+                q->id,q->task_id,policy_str,q->release_ms,q->deadline_ms,q->start_ms,q->started,
                 q->finish_ms,q->exec_ms,q->budget_ms,wait,response,status,
                 q->status==SIM_JOB_CENSORED?1u:0u,missed,overrun);
     }
@@ -98,8 +109,14 @@ int main(int argc, char **argv)
         fprintf(mf,"duration_ms,context_switches,preempts,censored_jobs\n%u,%u,%u,%u\n",cfg.duration_ms,r->context_switches,r->preempts,r->censored);
         fclose(mf);
     }
-    printf("policy=%s duration_ms=%u jobs=%u completions=%u misses=%u overruns=%u censored=%u preempts=%u context_switches=%u cpu_utilization=%.6f events=%u\n",
-        policy_name(policy),r->now_ms,r->jobs,r->completions,r->misses,r->overruns,r->censored,r->preempts,r->context_switches,
+    printf("policy=%s seed=%u duration_ms=%u jobs=%u completions=%u misses=%u overruns=%u censored=%u preempts=%u context_switches=%u cpu_utilization=%.6f events=%u",
+        policy_str,cfg.seed,r->now_ms,r->jobs,r->completions,r->misses,r->overruns,r->censored,r->preempts,r->context_switches,
         (double)r->executed_ms/(double)cfg.duration_ms,(unsigned)r->event_count);
+    if (is_v2) {
+        printf(" flags=0x%02x ewma=%u vd=%u severe=%u",
+               (unsigned)v2_cfg.flags, (unsigned)v2_cfg.ewma_alpha_pct,
+               (unsigned)v2_cfg.vd_scale_pct, (unsigned)v2_cfg.severe_miss_th_pm);
+    }
+    printf("\n");
     return 0;
 }
