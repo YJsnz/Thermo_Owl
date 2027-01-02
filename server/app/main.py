@@ -22,7 +22,20 @@ from .lifecycle import build_lifespan
 
 ROOT = Path(__file__).resolve().parents[2]
 STATIC_DIR = Path(__file__).resolve().parent / "calibration" / "static"
+WEB_DIST_DIR = ROOT / "web" / "dist"
 BRANDING_DIR = ROOT / "docs" / "assets" / "branding"
+
+
+def _render_html_with_session(index_path: Path) -> HTMLResponse:
+    token = get_control_token()
+    html = index_path.read_text(encoding="utf-8").replace(
+        "</head>",
+        f'  <meta name="thermo-token" content="{token}" />\n</head>',
+        1,
+    )
+    resp = HTMLResponse(content=html)
+    resp.set_cookie(key="thermo_session", value=token, httponly=True, samesite="strict")
+    return resp
 
 
 def create_app(settings: Settings | None = None, mqtt_factory=None) -> FastAPI:
@@ -62,23 +75,34 @@ def create_app(settings: Settings | None = None, mqtt_factory=None) -> FastAPI:
         app.include_router(route, prefix="/api/v1")
     app.include_router(websocket_router, prefix="/api/v1")
 
+    @app.get("/api/v1/session")
+    def bootstrap_session() -> JSONResponse:
+        resp = JSONResponse({"ok": True})
+        resp.set_cookie(key="thermo_session", value=get_control_token(), httponly=True, samesite="strict")
+        return resp
+
     if BRANDING_DIR.exists():
         app.mount("/assets/branding", StaticFiles(directory=str(BRANDING_DIR)), name="branding")
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    for sub in ("assets", "branding", "fonts", "mascot"):
+        dist_sub = WEB_DIST_DIR / sub
+        if dist_sub.exists():
+            app.mount(f"/{sub}", StaticFiles(directory=str(dist_sub)), name=f"web-{sub}")
+
+    @app.get("/legacy")
+    def serve_legacy_workbench() -> HTMLResponse:
+        return _render_html_with_session(STATIC_DIR / "index.html")
 
     @app.get("/")
+    @app.get("/environment")
+    @app.get("/diagnostics")
+    @app.get("/map")
+    @app.get("/assistant")
     def serve_workbench() -> HTMLResponse:
-        index = STATIC_DIR / "index.html"
-        token = get_control_token()
-        html = index.read_text(encoding="utf-8").replace(
-            "</head>",
-            f'  <meta name="thermo-token" content="{token}" />\n</head>',
-            1,
-        )
-        resp = HTMLResponse(content=html)
-        resp.set_cookie(key="thermo_session", value=token, httponly=True, samesite="strict")
-        return resp
+        dist_index = WEB_DIST_DIR / "index.html"
+        target = dist_index if dist_index.exists() else (STATIC_DIR / "index.html")
+        return _render_html_with_session(target)
 
     return app
 

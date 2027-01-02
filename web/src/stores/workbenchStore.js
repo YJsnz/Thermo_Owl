@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { fetchJson } from '../api/telemetryClient.js'
+import { createTelemetryStream, fetchJson, initSession } from '../api/telemetryClient.js'
 
 const SETTINGS_KEY = 'owllab_settings_v1'
 const MEMORIES_KEY = 'owllab_memories_v1'
@@ -71,6 +71,13 @@ export const workbenchStore = reactive({
   hi3861Online: null,
   esp32Online: null,
   lastProbeAt: '',
+  streamStatus: 'idle',
+  liveEnvEvents: [],
+  liveOsEvents: [],
+  livePointEvents: [],
+  liveEventCount: 0,
+  lastLiveEventAt: '',
+  _telemetryStream: null,
   toastMsg: '',
   toastVisible: false,
   emergencyStopSeq: 0,
@@ -208,6 +215,47 @@ export const workbenchStore = reactive({
     const esp = items.find((x) => /esp32|gimbal|display/i.test(labelOf(x)))
     this.hi3861Online = hi ? Boolean(hi.online) : false
     this.esp32Online = esp ? Boolean(esp.online) : false
+  },
+
+  ingestTelemetryEvent(ev) {
+    if (!ev || typeof ev !== 'object') return
+    const type = ev.message_type || ev.type || ''
+    if (type === 'env') {
+      this.liveEnvEvents.push(ev)
+      if (this.liveEnvEvents.length > 240) this.liveEnvEvents.shift()
+    } else if (type === 'os') {
+      this.liveOsEvents.push(ev)
+      if (this.liveOsEvents.length > 120) this.liveOsEvents.shift()
+    } else if (type === 'point') {
+      this.livePointEvents.push(ev)
+      if (this.livePointEvents.length > 200) this.livePointEvents.shift()
+    }
+    this.liveEventCount += 1
+    this.lastLiveEventAt = nowClock()
+  },
+
+  async startLiveTelemetry(opts = {}) {
+    if (this._telemetryStream) return
+    try {
+      await initSession({ timeoutMs: 2000 })
+    } catch {
+      // Session cookie may already be set via HTML response or backend unavailable
+    }
+    const stream = createTelemetryStream({
+      onEvent: (ev) => this.ingestTelemetryEvent(ev),
+      onStatus: (status) => { this.streamStatus = status },
+      ...opts,
+    })
+    this._telemetryStream = stream
+    stream.start()
+  },
+
+  stopLiveTelemetry() {
+    if (this._telemetryStream) {
+      this._telemetryStream.stop()
+      this._telemetryStream = null
+    }
+    this.streamStatus = 'idle'
   },
 
   async triggerEmergencyStop(fetchOpts = {}) {

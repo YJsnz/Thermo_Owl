@@ -457,7 +457,18 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { fetchJson } from '../../api/telemetryClient.js'
+import {
+  armGimbal,
+  connectGimbal,
+  disconnectGimbal,
+  fetchCalibrationVersions,
+  fetchGimbalPorts,
+  fetchGimbalStatus,
+  homeGimbal,
+  initGimbal,
+  sendGimbalRaw,
+  setGimbalSpeed,
+} from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 
 const step = ref(1)
@@ -824,46 +835,137 @@ function onThermalMove(ev) {
   }
 }
 
+function normalizePortList(rawPorts) {
+  if (!Array.isArray(rawPorts)) return []
+  return rawPorts
+    .map((p) => (typeof p === 'string' ? p : p?.device || p?.port || ''))
+    .filter(Boolean)
+}
+
+function applyRealGimbalStatus(st) {
+  if (!st || typeof st !== 'object') return
+  connected.value = Boolean(st.connected)
+  if (typeof st.port === 'string' && st.port) selectedPort.value = st.port
+  if (typeof st.cal_applied === 'boolean') calApplied.value = st.cal_applied
+  if (typeof st.armed === 'boolean') armed.value = st.armed
+  if (typeof st.pwm_on === 'boolean') pwmOn.value = st.pwm_on
+  if (typeof st.pan_deg === 'number') panDeg.value = st.pan_deg
+  if (typeof st.tilt_deg === 'number') tiltDeg.value = st.tilt_deg
+  if (typeof st.ir_obj_c === 'number') irObj.value = st.ir_obj_c
+  if (typeof st.ir_amb_c === 'number') irAmb.value = st.ir_amb_c
+}
+
 async function refreshPorts() {
   try {
-    const data = await fetchJson('/api/v1/gimbal/ports', { timeoutMs: 1200 })
-    if (Array.isArray(data?.ports) && data.ports.length > 0) {
-      ports.value = data.ports
-      selectedPort.value = data.ports[0]
-      logTerm(`[RX] PORTS ${data.ports.join(', ')}`)
+    const data = await fetchGimbalPorts({ timeoutMs: 1800 })
+    const list = normalizePortList(data?.ports)
+    if (list.length > 0) {
+      ports.value = list
+      if (!list.includes(selectedPort.value)) {
+        selectedPort.value = list[0]
+      }
+      logTerm(`[RX] PORTS ${list.join(', ')}`)
       return
     }
   } catch {
     // SIM fallback
   }
-  logTerm('[INFO] 后端离线，使用本地模拟串口 COM6 (SIM)')
+  logTerm('[INFO] 后端离线或无可用串口，使用本地模拟串口 COM6 (SIM)')
 }
 
-function toggleConnect() {
+async function syncGimbalStatus() {
+  if (!workbenchStore.backendOnline) return
+  try {
+    const data = await fetchGimbalStatus({ timeoutMs: 1800 })
+    if (data?.status) applyRealGimbalStatus(data.status)
+  } catch {
+    // keep current state
+  }
+}
+
+async function toggleConnect() {
+  if (workbenchStore.backendOnline && !selectedPort.value.includes('(SIM)')) {
+    try {
+      if (connected.value) {
+        const data = await disconnectGimbal({ timeoutMs: 2500 })
+        applyRealGimbalStatus(data?.status || { connected: false, armed: false, pwm_on: false })
+        logTerm('[RX] DISCONNECTED')
+        workbenchStore.showToast('已断开真实云台串口')
+      } else {
+        const data = await connectGimbal(selectedPort.value, Number(workbenchStore.settings.baudRate) || 115200, { timeoutMs: 3500 })
+        applyRealGimbalStatus(data?.status)
+        logTerm(`[RX] CONNECTED ${selectedPort.value}${data?.status?.mock ? ' (MOCK)' : ''}`)
+        workbenchStore.showToast(`已连接 ${selectedPort.value}`)
+      }
+      return
+    } catch (err) {
+      logTerm(`[ERR] 串口操作失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`串口操作失败：${err?.message || '请检查端口号与权限'}`)
+      return
+    }
+  }
   connected.value = !connected.value
   logTerm(connected.value ? `[SIM] 模拟连接 ${selectedPort.value}（未打开真实串口）` : '[SIM] 断开模拟连接')
   workbenchStore.showToast(connected.value ? `[SIM] 已切换模拟连接 ${selectedPort.value}` : '[SIM] 已断开模拟连接')
 }
 
-function initAndArm() {
+async function initAndArm() {
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      const data = await initGimbal({ timeoutMs: 3500 })
+      applyRealGimbalStatus(data?.status)
+      logTerm('[RX] INIT & ARM → OK')
+      workbenchStore.showToast('真实云台 INIT & ARM 已就绪')
+      return
+    } catch (err) {
+      logTerm(`[ERR] INIT & ARM 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`INIT & ARM 失败：${err?.message || '请检查串口'}`)
+      return
+    }
+  }
   armed.value = true
   pwmOn.value = true
   logTerm('[SIM] INIT & ARM → 仅本地状态就绪（未下发真实舵机）')
   workbenchStore.showToast('[SIM] INIT & ARM 本地模拟就绪')
 }
 
-function reArm() {
+async function reArm() {
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      const data = await armGimbal({ timeoutMs: 2500 })
+      applyRealGimbalStatus(data?.status)
+      logTerm('[RX] ARM → OK')
+      workbenchStore.showToast('真实云台已重新授权 ARM')
+      return
+    } catch (err) {
+      logTerm(`[ERR] ARM 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`ARM 失败：${err?.message || '请检查状态'}`)
+      return
+    }
+  }
   armed.value = true
   pwmOn.value = true
   logTerm('[SIM] ARM → 仅本地状态授权')
   workbenchStore.showToast('[SIM] 已模拟重新授权 ARM')
 }
 
-function goHome() {
+async function goHome() {
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      const data = await homeGimbal({ timeoutMs: 3000 })
+      applyRealGimbalStatus(data?.status || data)
+      logTerm('[RX] HOME → OK')
+      return
+    } catch (err) {
+      logTerm(`[ERR] HOME 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`HOME 失败：${err?.message || '请检查授权'}`)
+      return
+    }
+  }
   panDeg.value = 0
   tiltDeg.value = 0
   irObj.value = sampleField(0.5, 0.5)
-  logTerm('[TX] HOME → PAN=+0.0 TILT=+0.0')
+  logTerm('[SIM] HOME → PAN=+0.0 TILT=+0.0')
 }
 
 function markLaserRef() {
@@ -915,9 +1017,20 @@ function fivePointCheck() {
   workbenchStore.showToast('五点校验完成（SIM）')
 }
 
-function applySpeed() {
-  logTerm(`[TX] SQSPEED ${speedDegS.value}`)
-  workbenchStore.showToast(`梯形参考角速度已设为 ${speedDegS.value} °/s`)
+async function applySpeed() {
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      await setGimbalSpeed(Number(speedDegS.value), { timeoutMs: 2500 })
+      logTerm(`[RX] SQSPEED ${speedDegS.value} → OK`)
+      workbenchStore.showToast(`已下发角速度 ${speedDegS.value} °/s`)
+      return
+    } catch (err) {
+      logTerm(`[ERR] SQSPEED 失败: ${err?.message || 'Unknown error'}`)
+      return
+    }
+  }
+  logTerm(`[SIM] SQSPEED ${speedDegS.value}`)
+  workbenchStore.showToast(`[SIM] 梯形参考角速度已设为 ${speedDegS.value} °/s`)
 }
 
 function gotoValidation(vp) {
@@ -963,8 +1076,26 @@ function exportJson() {
   a.click()
 }
 
-function refreshHistory() {
-  logTerm('[RX] CAL LIST refreshed (SQLite)')
+async function refreshHistory() {
+  if (workbenchStore.backendOnline) {
+    try {
+      const data = await fetchCalibrationVersions({ timeoutMs: 2000 })
+      if (Array.isArray(data?.versions)) {
+        calVersions.value = data.versions.map((v) => ({
+          id: v.cal_id ?? v.id,
+          name: v.name || `cal_v${v.cal_id ?? v.id}`,
+          rmse: v.rmse_mm ?? v.rmse ?? '—',
+          time: v.created_at || 'SQLite',
+          active: Boolean(v.active),
+        }))
+        logTerm(`[RX] CAL LIST refreshed (${calVersions.value.length} versions)`)
+        return
+      }
+    } catch {
+      // fall back to log
+    }
+  }
+  logTerm('[SIM] CAL LIST refreshed (local preview)')
 }
 
 function activateVersion(v) {
@@ -1020,11 +1151,22 @@ function replayHistory() {
   drawThermal()
 }
 
-function sendRawCmd() {
+async function sendRawCmd() {
   const c = rawCmd.value.trim()
   if (!c) return
   rawCmd.value = ''
   logTerm(`[TX] ${c}`)
+  if (workbenchStore.backendOnline && connected.value) {
+    try {
+      const data = await sendGimbalRaw(c, { timeoutMs: 3000 })
+      if (data?.status) applyRealGimbalStatus(data.status)
+      logTerm(`[RX] ${data?.reply ?? 'OK'}`)
+      return
+    } catch (err) {
+      logTerm(`[ERR] ${err?.message || 'Command failed'}`)
+      return
+    }
+  }
   const head = c.split(/\s+/)[0].toUpperCase()
   const known = ['STATUS', 'HOME', 'SQSPEED', 'SQDRAW', 'CHECK5', 'ARM', 'STOP', 'IROFFSET', 'SQHOMOG']
   if (known.includes(head)) {

@@ -76,7 +76,9 @@
             >
               历史回测轨
             </button>
-            <span class="hig-badge hig-badge--sim">SIM 实时流</span>
+            <span class="hig-badge" :class="isLiveMode ? 'hig-badge--ok' : 'hig-badge--sim'">
+              {{ isLiveMode ? 'LIVE · 实测流' : 'SIM 实时流' }}
+            </span>
           </div>
         </div>
 
@@ -261,6 +263,44 @@ import { workbenchStore } from '../../stores/workbenchStore.js'
 import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
 
 const rawBuffer = ref(seedEnvHistory(120))
+const liveBuffer = ref([])
+const isLiveMode = computed(() => liveBuffer.value.length > 0)
+
+watch(
+  () => workbenchStore.liveEnvEvents.length,
+  () => {
+    const events = workbenchStore.liveEnvEvents
+    if (events.length === 0) {
+      liveBuffer.value = []
+      return
+    }
+    const next = []
+    let lastTemp = null
+    let lastRh = null
+    let lastLux = null
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i]
+      const payload = ev?.payload || ev
+      const kind = payload?.kind
+      const val = typeof payload?.value === 'number' && Number.isFinite(payload.value) ? payload.value : null
+      const invalid = val === null || Boolean(payload?.flags & 0x01)
+      if (!invalid) {
+        if (kind === 'air_temp') lastTemp = val
+        else if (kind === 'humidity') lastRh = val
+        else if (kind === 'illuminance') lastLux = val
+      }
+      next.push({
+        t: i,
+        temp: kind === 'air_temp' ? (invalid ? null : val) : lastTemp,
+        humidity: kind === 'humidity' ? (invalid ? null : val) : lastRh,
+        lux: kind === 'illuminance' ? (invalid ? null : val) : lastLux,
+        missing: invalid && lastTemp === null,
+        label: invalid ? 'INVALID' : null,
+      })
+    }
+    liveBuffer.value = next.slice(-120)
+  },
+)
 const useRtsSmooth = ref(Boolean(workbenchStore.settings.defaultRtsSmooth))
 watch(
   () => workbenchStore.settings.defaultRtsSmooth,
@@ -339,7 +379,7 @@ const prefersReducedMotion =
   window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 const analysis = computed(() =>
-  runKalmanCusum(rawBuffer.value, {
+  runKalmanCusum(isLiveMode.value ? liveBuffer.value : rawBuffer.value, {
     R: params.R,
     Q: params.Q,
     kSlack: params.kSlack,

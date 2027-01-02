@@ -44,7 +44,9 @@
           <div class="card-head">
             <div class="head-left">
               <h2 class="panel-title">{{ mainView === 'timeline' ? '九线程调度示意甘特图 (SIM)' : 'IPC 线程通信与资源拓扑 (SIM)' }}</h2>
-              <span class="pill-tag">ADS v2 · EDF-VD · SIM</span>
+              <span class="pill-tag" :class="isLiveOs ? 'pill-tag--lo' : ''">
+                {{ isLiveOs ? 'LIVE · 板端事件' : 'ADS v2 · EDF-VD · SIM' }}
+              </span>
               <span class="pill-tag" :class="hiCrit ? 'pill-tag--hi' : 'pill-tag--lo'">
                 {{ hiCrit ? 'HI-CRIT 模式' : 'LO-CRIT 模式' }}
               </span>
@@ -490,6 +492,27 @@ const kernelEvents = ref([
   { id: 3, ts: '+00:00.418', tag: 'VD_OK', level: 'ok', detail: 'HI task set passed virtual deadline check (Miss=0)' },
 ])
 let nextEvId = 4
+const isLiveOs = computed(() => workbenchStore.liveOsEvents.length > 0)
+
+watch(
+  () => workbenchStore.liveOsEvents.length,
+  (len) => {
+    if (len === 0) return
+    const latest = workbenchStore.liveOsEvents[len - 1]
+    const p = latest?.payload || latest
+    const task = p?.task || 'Task'
+    const reason = p?.reason || 'run'
+    const dur =
+      typeof p?.finish_ms === 'number' && typeof p?.start_ms === 'number'
+        ? `${(p.finish_ms - p.start_ms).toFixed(1)}ms`
+        : ''
+    const ts = typeof p?.t_mono_ms === 'number' ? `+${(p.t_mono_ms / 1000).toFixed(2)}s` : '+LIVE'
+    kernelEvents.value = [
+      { id: nextEvId++, ts, tag: 'LIVE', level: reason === 'miss' ? 'warn' : 'ok', detail: `${task} (${reason}) ${dur}`.trim() },
+      ...kernelEvents.value,
+    ].slice(0, 3)
+  },
+)
 
 function pushKernelEvent(tag, detail, level = 'info') {
   const s = (simTime / 1000).toFixed(3).padStart(6, '0')

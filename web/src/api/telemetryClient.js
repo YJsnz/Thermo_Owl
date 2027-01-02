@@ -100,6 +100,83 @@ export function fetchGimbalStatus(opts) {
   return fetchJson('/api/v1/gimbal/status', opts)
 }
 
+export function initSession(opts) {
+  return fetchJson('/api/v1/session', opts)
+}
+
+export function fetchGimbalPorts(opts) {
+  return fetchJson('/api/v1/gimbal/ports', opts)
+}
+
+export function connectGimbal(port, baud = 115200, opts = {}) {
+  return fetchJson('/api/v1/gimbal/connect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ port, baud }),
+    ...opts,
+  })
+}
+
+export function disconnectGimbal(opts = {}) {
+  return fetchJson('/api/v1/gimbal/disconnect', { method: 'POST', ...opts })
+}
+
+export function initGimbal(opts = {}) {
+  return fetchJson('/api/v1/gimbal/init', { method: 'POST', ...opts })
+}
+
+export function armGimbal(opts = {}) {
+  return fetchJson('/api/v1/gimbal/arm', { method: 'POST', ...opts })
+}
+
+export function homeGimbal(opts = {}) {
+  return fetchJson('/api/v1/gimbal/home', { method: 'POST', ...opts })
+}
+
+export function jogGimbal(dpan_deg, dtilt_deg, opts = {}) {
+  return fetchJson('/api/v1/gimbal/jog', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dpan_deg, dtilt_deg }),
+    ...opts,
+  })
+}
+
+export function setGimbalSpeed(deg_s, opts = {}) {
+  return fetchJson('/api/v1/gimbal/sqspeed', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deg_s }),
+    ...opts,
+  })
+}
+
+export function sendGimbalRaw(command, opts = {}) {
+  return fetchJson('/api/v1/gimbal/raw', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command }),
+    ...opts,
+  })
+}
+
+export function startThermalScanApi(payload = {}, opts = {}) {
+  return fetchJson('/api/v1/thermal-scan/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    ...opts,
+  })
+}
+
+export function stopThermalScanApi(opts = {}) {
+  return fetchJson('/api/v1/thermal-scan/stop', { method: 'POST', ...opts })
+}
+
+export function fetchCalibrationVersions(opts = {}) {
+  return fetchJson('/api/v1/calibration/versions', opts)
+}
+
 export function requestEnvironmentAdvice(snapshot, { timeoutMs = 4500, ...rest } = {}) {
   return fetchJson('/api/v1/assistant/environment-advice', {
     method: 'POST',
