@@ -52,6 +52,34 @@
         <button
           type="button"
           class="icon-btn"
+          style="position: relative"
+          title="异常通知中心"
+          aria-label="异常通知中心"
+          @click="notifOpen = true"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+            <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+          </svg>
+          <span v-if="unreadCount > 0" class="bell-badge">{{ unreadCount > 9 ? '9+' : unreadCount }}</span>
+        </button>
+
+        <button
+          type="button"
+          class="icon-btn"
+          title="系统设置与 DeepSeek API"
+          aria-label="系统设置"
+          @click="settingsOpen = true"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          class="icon-btn"
           :title="workbenchStore.theme === 'dark' ? '切换浅色模式' : '切换深色模式'"
           :aria-label="workbenchStore.theme === 'dark' ? '切换浅色模式' : '切换深色模式'"
           @click="workbenchStore.toggleTheme()"
@@ -103,15 +131,24 @@
         <span>{{ workbenchStore.toastMsg }}</span>
       </div>
     </Transition>
+
+    <GlobalDrawers v-model:notif-open="notifOpen" v-model:settings-open="settingsOpen" />
   </div>
 </template>
 
 <script setup>
-import { onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink, RouterView } from 'vue-router'
 import LucideIcon from './components/LucideIcon.vue'
+import GlobalDrawers from './components/GlobalDrawers.vue'
 import { fetchHealth } from './api/telemetryClient.js'
 import { workbenchStore } from './stores/workbenchStore.js'
+
+const notifOpen = ref(false)
+const settingsOpen = ref(false)
+const unreadCount = computed(
+  () => workbenchStore.notifications.filter((n) => !n.read).length,
+)
 
 onMounted(async () => {
   try {
@@ -122,3 +159,22 @@ onMounted(async () => {
   }
 })
 </script>
+
+<style scoped>
+.bell-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--ios-red);
+  color: #ffffff;
+  font-size: 0.6rem;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+}
+</style>
