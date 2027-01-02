@@ -17,10 +17,16 @@ extern "C" {
 typedef struct {
     uint32_t seq;
     uint32_t ts_ms;
+    uint32_t dht_seq;
+    uint32_t dht_ts_ms;
+    uint32_t bh_seq;
+    uint32_t bh_ts_ms;
     int32_t  temp_mc;   /* 毫摄氏度，合法 0°C = 0 */
     uint32_t rh_permil; /* 相对湿度千分比 */
     uint32_t lux;       /* 照度 lux */
     uint8_t  valid;     /* 位掩码：bit0=DHT11 有效, bit1=BH1750 有效 */
+    uint8_t  dht_ever_valid;
+    uint8_t  bh_ever_valid;
 } owl_sensor_snapshot_t;
 
 typedef struct {

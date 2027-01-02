@@ -261,8 +261,11 @@ static void owl_net_thread_entry(void *arg) {
 
     uint32_t cyc_hi = 0u, cyc_lo = 0u;
     LOS_GetCpuCycle(&cyc_hi, &cyc_lo);
+    static uint32_t s_boot_nonce = 0u;
+    s_boot_nonce++;
+    uint32_t entropy = cyc_lo ^ cyc_hi ^ (osKernelGetTickCount() * 2654435761u) ^ (uint32_t)(uintptr_t)&s_boot_nonce ^ s_boot_nonce;
     char boot_id[32];
-    snprintf(boot_id, sizeof(boot_id), "hi3861-%08lx", (unsigned long)(cyc_lo ^ osKernelGetTickCount()));
+    snprintf(boot_id, sizeof(boot_id), "hi3861-%08lx", (unsigned long)entropy);
 
     int sta_ok = 0;
     int mqtt_ok = 0;
@@ -303,8 +306,12 @@ static void owl_net_thread_entry(void *arg) {
         if (now_ms < last_mono_ms) now_ms = last_mono_ms;
         last_mono_ms = now_ms;
 
-        uint32_t dht_flags = (snap.valid & OWL_SENSOR_VALID_DHT) ? 0u : 1u;
-        uint32_t bh_flags  = (snap.valid & OWL_SENSOR_VALID_BH)  ? 0u : 1u;
+        int dht_stale = (!snap.dht_ever_valid || (uint32_t)(now_ms - snap.dht_ts_ms) > 6000u);
+        int bh_stale  = (!snap.bh_ever_valid  || (uint32_t)(now_ms - snap.bh_ts_ms) > 6000u);
+        uint32_t dht_flags = (snap.valid & OWL_SENSOR_VALID_DHT) ? (dht_stale ? 2u : 0u)
+                           : (snap.dht_ever_valid ? 2u : 1u);
+        uint32_t bh_flags  = (snap.valid & OWL_SENSOR_VALID_BH)  ? (bh_stale ? 2u : 0u)
+                           : (snap.bh_ever_valid  ? 2u : 1u);
 
         int32_t temp_cc = snap.temp_mc / 10;
         if (temp_cc < -4000 || temp_cc > 12500) {

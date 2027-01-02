@@ -49,10 +49,14 @@
 
 static ads_bridge_t g_bridge;
 static volatile uint32_t g_sensor_seq = 0u;
+static volatile uint32_t g_dht_seq = 0u;
+static volatile uint32_t g_bh_seq = 0u;
+static volatile uint32_t g_last_algo_dht_seq = 0u;
 static volatile uint32_t g_os_trace_seq = 0u;
 static volatile uint32_t g_sensor_inst = 0u;
 static volatile uint32_t g_monitor_inst = 0u;
 static int g_bringup_running = 0;
+static volatile int g_compact_running = 0;
 
 static void record_os_trace(const char *task_name, uint32_t instance,
                             uint32_t release_ms, uint32_t start_ms,
@@ -290,11 +294,15 @@ static void sensor_task_entry(void *arg)
         g_dht_int_locked = 0;
     }
     if (dht_st != OWL_DHT11_NOT_READY) {
+        uint32_t dht_now = osal_time_now_ms();
         updated = 1;
+        g_sensor_cache.dht_seq = ++g_dht_seq;
+        g_sensor_cache.dht_ts_ms = dht_now;
         if (dht_st == OWL_DHT11_OK && dht_raw.flags == 0u) {
             g_sensor_cache.temp_mc = dht_raw.temp_centi_c * 10;
             g_sensor_cache.rh_permil = (dht_raw.rh_percent >= 0 ? (uint32_t)dht_raw.rh_percent : 0u) * 10u;
             g_sensor_cache.valid |= OWL_SENSOR_VALID_DHT;
+            g_sensor_cache.dht_ever_valid = 1u;
         } else {
             g_sensor_cache.valid &= (uint8_t)(~OWL_SENSOR_VALID_DHT);
         }
@@ -308,10 +316,15 @@ static void sensor_task_entry(void *arg)
             memset(&bh_raw, 0, sizeof(bh_raw));
             OwlBh1750Status bh_st = OwlBh1750Read(&g_bh, osal_time_now_ms(), &lux_samp, &bh_raw);
             if (bh_st == OWL_BH1750_OK) {
+                g_sensor_cache.bh_seq = ++g_bh_seq;
+                g_sensor_cache.bh_ts_ms = osal_time_now_ms();
                 g_sensor_cache.lux = (bh_raw.lux >= 0) ? (uint32_t)bh_raw.lux : 0u;
                 g_sensor_cache.valid |= OWL_SENSOR_VALID_BH;
+                g_sensor_cache.bh_ever_valid = 1u;
                 updated = 1;
             } else if (bh_st != OWL_BH1750_NOT_READY) {
+                g_sensor_cache.bh_seq = ++g_bh_seq;
+                g_sensor_cache.bh_ts_ms = osal_time_now_ms();
                 g_sensor_cache.valid &= (uint8_t)(~OWL_SENSOR_VALID_BH);
                 updated = 1;
             }
@@ -324,24 +337,27 @@ static void sensor_task_entry(void *arg)
         g_sensor_cache.seq = ++g_sensor_seq;
         g_sensor_cache.ts_ms = now_ms;
         (void)owl_shared_write_sensor(&g_sensor_cache);
-        record_os_trace("sensor", inst, start_ms, start_ms, now_ms,
+        record_os_trace(g_compact_running ? "compact_sensor" : "sensor", inst, start_ms, start_ms, now_ms,
                         start_ms + 100u, 20u,
                         (g_sensor_cache.valid & OWL_SENSOR_VALID_DHT) ? "ok" : "sensor_invalid");
     }
 
     if (g_uart_ready && (uint32_t)(now_ms - g_last_ping_ms) >= 2000u) {
         g_last_ping_ms = now_ms;
-        int32_t tc = g_sensor_cache.temp_mc / 10;
+        int dht_ok = (g_sensor_cache.valid & OWL_SENSOR_VALID_DHT) != 0u;
+        int32_t tc = dht_ok ? (g_sensor_cache.temp_mc / 10) : 0;
         const char *sign = tc < 0 ? "-" : "";
         int32_t abs_tc = tc < 0 ? -tc : tc;
-        uint32_t rh = g_sensor_cache.rh_permil / 10u;
-        char ping_msg[96];
+        uint32_t rh = dht_ok ? (g_sensor_cache.rh_permil / 10u) : 0u;
+        const char *qstr = dht_ok ? "OK" : (g_sensor_cache.dht_ever_valid ? "STALE" : "INV");
+        char ping_msg[112];
         int plen = snprintf(ping_msg, sizeof(ping_msg),
-                            "PING %lu T=%s%ld.%02ld RH=%lu LUX=%lu\n",
+                            "PING %lu T=%s%ld.%02ld RH=%lu LUX=%lu Q=%s\n",
                             (unsigned long)(++g_uart_seq),
                             sign, (long)(abs_tc / 100), (long)(abs_tc % 100),
                             (unsigned long)rh,
-                            (unsigned long)g_sensor_cache.lux);
+                            (unsigned long)g_sensor_cache.lux,
+                            qstr);
         if (plen > 0) {
             (void)UartWrite(WIFI_IOT_UART_IDX_1, (unsigned char *)ping_msg, (unsigned int)plen);
             printf("[LINK][BEARPI_TX] %s", ping_msg);
@@ -367,30 +383,42 @@ static void algorithm_task_entry(void *arg)
     owl_sensor_snapshot_t snap;
     owl_algo_snapshot_t algo;
     (void)arg;
-    if (owl_shared_read_sensor(&snap) == OWL_OK && (snap.valid & OWL_SENSOR_VALID_DHT) != 0u) {
+    if (owl_shared_read_sensor(&snap) != OWL_OK) return;
+    if ((snap.valid & OWL_SENSOR_VALID_DHT) == 0u) {
+        /* Propagate invalid DHT state instead of leaving stale valid algo snapshot. */
         memset(&algo, 0, sizeof(algo));
-        algo.seq = snap.seq;
+        algo.seq = snap.dht_seq;
         algo.ts_ms = osal_time_now_ms();
-#ifdef THERMO_OWL_OPENHARMONY
-        OwlKalmanStepResult kres;
-        memset(&kres, 0, sizeof(kres));
-        if (OwlKalmanTempUpdate(&g_kalman, snap.ts_ms, (double)snap.temp_mc / 1000.0, 0, &kres) == 0) {
-            algo.filtered_temp_mc = (int32_t)(kres.est_temp_c * 1000.0);
-            algo.trend_mc_per_s = (int32_t)(kres.est_vel_c_s * 1000.0);
-            algo.anomaly = kres.suspect;
-            algo.valid = 1u;
-        } else {
-            algo.filtered_temp_mc = snap.temp_mc;
-            algo.valid = 1u;
-        }
-#else
-        algo.filtered_temp_mc = snap.temp_mc;
-        algo.trend_mc_per_s = 0;
-        algo.anomaly = 0u;
-        algo.valid = 1u;
-#endif
+        algo.valid = 0u;
         (void)owl_shared_write_algo(&algo);
+        return;
     }
+    /* Deduplicate by DHT-specific seq so BH1750 updates or fast polls never feed duplicate timestamps to Kalman. */
+    if (snap.dht_seq == 0u || snap.dht_seq == g_last_algo_dht_seq) return;
+    g_last_algo_dht_seq = snap.dht_seq;
+
+    memset(&algo, 0, sizeof(algo));
+    algo.seq = snap.dht_seq;
+    algo.ts_ms = snap.dht_ts_ms;
+#ifdef THERMO_OWL_OPENHARMONY
+    OwlKalmanStepResult kres;
+    memset(&kres, 0, sizeof(kres));
+    if (OwlKalmanTempUpdate(&g_kalman, snap.dht_ts_ms, (double)snap.temp_mc / 1000.0, 0, &kres) == 0) {
+        algo.filtered_temp_mc = (int32_t)(kres.est_temp_c * 1000.0);
+        algo.trend_mc_per_s = (int32_t)(kres.est_vel_c_s * 1000.0);
+        algo.anomaly = kres.suspect;
+        algo.valid = 1u;
+    } else {
+        algo.filtered_temp_mc = snap.temp_mc;
+        algo.valid = 1u;
+    }
+#else
+    algo.filtered_temp_mc = snap.temp_mc;
+    algo.trend_mc_per_s = 0;
+    algo.anomaly = 0u;
+    algo.valid = 1u;
+#endif
+    (void)owl_shared_write_algo(&algo);
 }
 
 static void oled_task_entry(void *arg)
@@ -615,7 +643,8 @@ static void owl_compact_loop_entry(void *arg)
 {
     uint32_t tick = 0u;
     (void)arg;
-    printf("[Thermo_Owl] OwlCompactLoop fallback started\n");
+    g_compact_running = 1;
+    printf("[Thermo_Owl] OwlCompactLoop fallback started (non-ADS cooperative mode)\n");
     for (;;) {
         uint32_t start_ms = osal_time_now_ms();
         sensor_task_entry(NULL);
@@ -631,8 +660,8 @@ static void owl_compact_loop_entry(void *arg)
             (void)owl_shared_read_sensor(&snap);
             (void)owl_shared_read_algo(&algo);
             uint32_t end_ms = osal_time_now_ms();
-            record_os_trace("monitor", ++g_monitor_inst, start_ms, start_ms, end_ms,
-                            start_ms + 1000u, 10u, "compact_ok");
+            record_os_trace("compact_monitor", ++g_monitor_inst, start_ms, start_ms, end_ms,
+                            start_ms + 1000u, 10u, "compact_mode");
             osal_log(OWL_LOG_INFO, "compact",
                      "temp_mc=%ld filt_mc=%ld rh_pm=%lu lux=%lu valid=0x%x",
                      (long)snap.temp_mc, (long)algo.filtered_temp_mc,
@@ -652,23 +681,35 @@ static void owl_compact_loop_entry(void *arg)
 
 static void ThermoOwlSchedBringup(void)
 {
+    int data_ready = 0;
     int rc = thermo_owl_sched_bringup_start();
-    if (rc != OWL_OK) {
+    if (rc == OWL_OK) {
+        data_ready = 1;
+    } else if (!g_bringup_running) {
+        /* Only enter compact fallback when start() confirmed all partial tasks exited. */
         printf("[Thermo_Owl] nine-thread ADS bringup failed (rc=%d), starting compact fallback\n", rc);
-        (void)osal_init();
-        (void)owl_shared_state_init();
-        hw_init_bearpi();
-        osThreadAttr_t attr;
-        memset(&attr, 0, sizeof(attr));
-        attr.name = "OwlCompactLoop";
-        attr.stack_size = 4096u;
-        attr.priority = osPriorityNormal;
-        if (osThreadNew(owl_compact_loop_entry, NULL, &attr) == NULL) {
-            printf("[Thermo_Owl] OwlCompactLoop create failed\n");
+        if (osal_init() == OWL_OK && owl_shared_state_init() == OWL_OK) {
+            hw_init_bearpi();
+            osThreadAttr_t attr;
+            memset(&attr, 0, sizeof(attr));
+            attr.name = "OwlCompactLoop";
+            attr.stack_size = 4096u;
+            attr.priority = osPriorityNormal;
+            if (osThreadNew(owl_compact_loop_entry, NULL, &attr) != NULL) {
+                data_ready = 1;
+            } else {
+                printf("[Thermo_Owl] OwlCompactLoop create failed\n");
+            }
         }
+    } else {
+        printf("[Thermo_Owl] nine-thread ADS partial stop failed; refusing concurrent fallback\n");
     }
 #ifdef THERMO_OWL_ENABLE_NET
-    owl_hi3861_net_start_thread();
+    if (data_ready) {
+        owl_hi3861_net_start_thread();
+    } else {
+        printf("[Thermo_Owl][NET] skipped starting OwlNetTask because shared state is not ready\n");
+    }
 #endif
 }
 
