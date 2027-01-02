@@ -177,6 +177,72 @@ export function fetchCalibrationVersions(opts = {}) {
   return fetchJson('/api/v1/calibration/versions', opts)
 }
 
+export function aimGimbal(pan_deg, tilt_deg, opts = {}) {
+  return fetchJson('/api/v1/gimbal/aim', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pan_deg, tilt_deg }),
+    ...opts,
+  })
+}
+
+export function readGimbalIr(opts = {}) {
+  return fetchJson('/api/v1/gimbal/ir', opts)
+}
+
+export function setGimbalIrOffset(dpan_deg, dtilt_deg, opts = {}) {
+  return fetchJson('/api/v1/gimbal/ir-offset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dpan_deg, dtilt_deg }),
+    ...opts,
+  })
+}
+
+export function solveCalibrationHomography(corners, center_point = null, opts = {}) {
+  return fetchJson('/api/v1/calibration/solve-homography', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ corners, center_point }),
+    ...opts,
+  })
+}
+
+export function applyGimbalHomography(payload = {}, opts = {}) {
+  return fetchJson('/api/v1/gimbal/apply-homography', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    ...opts,
+  })
+}
+
+export function drawGimbalSquare(laps = 1, opts = {}) {
+  return fetchJson('/api/v1/gimbal/square', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ laps }),
+    ...opts,
+  })
+}
+
+export function fetchThermalHistory(opts = {}) {
+  return fetchJson('/api/v1/thermal-scan/history', opts)
+}
+
+export function fetchThermalHistoryItem(scanId, opts = {}) {
+  return fetchJson(`/api/v1/thermal-scan/history/${encodeURIComponent(scanId)}`, opts)
+}
+
+export function saveCalibrationApi(payload = {}, opts = {}) {
+  return fetchJson('/api/v1/calibration/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    ...opts,
+  })
+}
+
 export function requestEnvironmentAdvice(snapshot, { timeoutMs = 4500, ...rest } = {}) {
   return fetchJson('/api/v1/assistant/environment-advice', {
     method: 'POST',

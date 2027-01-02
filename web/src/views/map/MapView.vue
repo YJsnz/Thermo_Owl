@@ -136,7 +136,7 @@
 
                 <!-- Floating Liquid Glass HUD Pill -->
                 <div class="stage-hud glass3d">
-                  <span class="sh-item"><strong>GD60914F</strong> 31×21 (SIM 演示场)</span>
+                  <span class="sh-item"><strong>GD60914F</strong> {{ isLiveThermalFrame ? '31×21 LIVE 实测' : '31×21 (SIM 演示场)' }}</span>
                   <span class="sh-dot"></span>
                   <span class="sh-item">{{ scanCount }}/49 · {{ scanning ? '扫描中' : scanCount === 49 ? '完成' : '待命' }}</span>
                 </div>
@@ -458,16 +458,27 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
+  aimGimbal,
+  applyGimbalHomography,
   armGimbal,
   connectGimbal,
   disconnectGimbal,
+  drawGimbalSquare,
   fetchCalibrationVersions,
   fetchGimbalPorts,
   fetchGimbalStatus,
+  fetchThermalHistory,
+  fetchThermalHistoryItem,
+  fetchThermalState,
   homeGimbal,
   initGimbal,
+  jogGimbal,
   sendGimbalRaw,
+  setGimbalIrOffset,
   setGimbalSpeed,
+  solveCalibrationHomography,
+  startThermalScanApi,
+  stopThermalScanApi,
 } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 
@@ -559,8 +570,15 @@ const arenaSvgRef = ref(null)
 const scanning = ref(false)
 const scanCount = ref(49)
 const probe = ref(null)
+const isRealHardware = computed(() => workbenchStore.backendOnline && connected.value)
+const solvedHomography = ref(null)
+const activeCalId = ref(null)
+const isLiveThermalFrame = ref(false)
 let scanTimer = null
+let scanPollTimer = null
+let statusPollTimer = null
 let arenaDragging = false
+let lastMotionCallAt = 0
 
 const GW = 31
 const GH = 21
@@ -978,13 +996,79 @@ function markPeakRef() {
   logTerm(`[CAL] 记录红外峰值点 (${fmtDeg(panDeg.value)}, ${fmtDeg(tiltDeg.value)})`)
 }
 
-function applyIrOffset() {
+function applyRealThermalField(state) {
+  const fieldGrid = state?.field?.grid
+  if (!Array.isArray(fieldGrid) || fieldGrid.length === 0) return
+  let minV = Infinity
+  let maxV = -Infinity
+  const h = Math.min(GH, fieldGrid.length)
+  grid.fill(NaN)
+  for (let y = 0; y < h; y += 1) {
+    const row = fieldGrid[y]
+    if (!Array.isArray(row)) continue
+    const w = Math.min(GW, row.length)
+    for (let x = 0; x < w; x += 1) {
+      const val = row[x]
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        grid[y * GW + x] = val
+        if (val < minV) minV = val
+        if (val > maxV) maxV = val
+      }
+    }
+  }
+  if (Number.isFinite(minV)) {
+    tStats.min = minV
+    tStats.max = maxV
+    tStats.mid = (minV + maxV) / 2
+  } else {
+    tStats.min = NaN
+    tStats.max = NaN
+    tStats.mid = NaN
+  }
+  if (typeof state?.completed_points === 'number') {
+    scanCount.value = state.completed_points
+  } else if (Array.isArray(state?.points)) {
+    scanCount.value = state.points.length
+  }
+  isLiveThermalFrame.value = true
+  drawThermal()
+}
+
+async function refreshThermalHistory() {
+  if (!workbenchStore.backendOnline) return
+  try {
+    const data = await fetchThermalHistory({ timeoutMs: 2000 })
+    if (Array.isArray(data?.scans)) {
+      thermalHistory.value = data.scans.map((s) => ({
+        id: String(s.scan_id ?? s.id),
+        label: `#${s.scan_id ?? s.id} · ${s.created_at || '实测热场'}`,
+        real: true,
+      }))
+    }
+  } catch {
+    // keep existing list
+  }
+}
+
+async function applyIrOffset() {
   if (laserRef && peakRef) {
     irOffset.pan = Number((peakRef.pan - laserRef.pan).toFixed(2))
     irOffset.tilt = Number((peakRef.tilt - laserRef.tilt).toFixed(2))
   }
-  logTerm(`[TX] IROFFSET ${irOffset.pan} ${irOffset.tilt}`)
-  workbenchStore.showToast('已应用红外-激光视差补偿')
+  if (isRealHardware.value) {
+    try {
+      await setGimbalIrOffset(irOffset.pan, irOffset.tilt, { timeoutMs: 3000 })
+      logTerm(`[RX] IROFFSET ${irOffset.pan} ${irOffset.tilt} → OK`)
+      workbenchStore.showToast('真实云台已保存红外-激光视差补偿')
+      return
+    } catch (err) {
+      logTerm(`[ERR] IROFFSET 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`IROFFSET 失败：${err?.message || '设备未确认'}`)
+      return
+    }
+  }
+  logTerm(`[SIM] IROFFSET ${irOffset.pan} ${irOffset.tilt}`)
+  workbenchStore.showToast('[SIM] 已应用红外-激光视差补偿')
 }
 
 function recordNextPoint() {
@@ -1001,15 +1085,56 @@ function selectAndRecordHint(idx) {
   tiltDeg.value = cp.tilt
 }
 
-function applyHomography() {
+async function applyHomography() {
+  if (isRealHardware.value) {
+    try {
+      const corners = controlPoints.slice(0, 4).map((c) => ({
+        u: c.u,
+        v: c.v,
+        pan_deg: c.pan,
+        tilt_deg: c.tilt,
+      }))
+      const center = controlPoints[4]?.recorded
+        ? { u: controlPoints[4].u, v: controlPoints[4].v, pan_deg: controlPoints[4].pan, tilt_deg: controlPoints[4].tilt }
+        : null
+      const solved = await solveCalibrationHomography(corners, center, { timeoutMs: 3000 })
+      solvedHomography.value = solved?.homography || solved
+      await applyGimbalHomography({
+        homography: solvedHomography.value,
+        clearance_verified: clearanceVerified.value,
+        cal_id: activeCalId.value,
+        allow_unverified_preview: activeCalId.value === null,
+      }, { timeoutMs: 3000 })
+      calApplied.value = true
+      logTerm('[RX] SQHOMOG → OK (real 3×3 homography active)')
+      workbenchStore.showToast('真实单应标定矩阵已下发')
+      return
+    } catch (err) {
+      logTerm(`[ERR] SQHOMOG 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`单应下发失败：${err?.message || '请勾选机械限位确认或检查串口'}`)
+      return
+    }
+  }
   calApplied.value = true
-  logTerm('[TX] SQHOMOG → OK (3×3 projective homography active)')
-  workbenchStore.showToast('单应标定矩阵已下发')
+  logTerm('[SIM] SQHOMOG → OK (local preview only)')
+  workbenchStore.showToast('[SIM] 单应标定矩阵已本地模拟就绪')
 }
 
-function drawSquare() {
-  logTerm('[TX] SQDRAW 1 → 正在绘制标定正方形 1 圈')
-  workbenchStore.showToast('正在执行正方形轨迹演示')
+async function drawSquare() {
+  if (isRealHardware.value) {
+    try {
+      await drawGimbalSquare(1, { timeoutMs: 4000 })
+      logTerm('[RX] SQDRAW 1 → OK')
+      workbenchStore.showToast('真实云台正在执行正方形轨迹')
+      return
+    } catch (err) {
+      logTerm(`[ERR] SQDRAW 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`SQDRAW 失败：${err?.message || '请先标定并授权'}`)
+      return
+    }
+  }
+  logTerm('[SIM] SQDRAW 1 → 正在模拟绘制标定正方形 1 圈')
+  workbenchStore.showToast('[SIM] 正在执行正方形轨迹演示')
 }
 
 function fivePointCheck() {
@@ -1104,14 +1229,53 @@ function activateVersion(v) {
   workbenchStore.showToast(`已激活版本 #${v.id}`)
 }
 
-function startThermalScan() {
+async function startThermalScan() {
   if (scanning.value) return
+  if (isRealHardware.value) {
+    try {
+      scanning.value = true
+      workbenchStore.setMascotState('scanning', '7×7 实测扫描中…')
+      await startThermalScanApi({
+        homography: solvedHomography.value,
+        cal_id: activeCalId.value,
+        clearance_verified: clearanceVerified.value,
+        allow_unverified_preview: activeCalId.value === null,
+        rows: 7,
+        cols: 7,
+        use_ir_offset: opts.irOffset,
+        use_mpc: opts.useMpc,
+      }, { timeoutMs: 4000 })
+      logTerm(`[RX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
+      scanPollTimer = setInterval(async () => {
+        try {
+          const st = await fetchThermalState({ timeoutMs: 2000 })
+          applyRealThermalField(st)
+          if (!st?.running) {
+            stopThermalScan(false)
+            workbenchStore.setMascotState('success', '实测热场扫描完成', 3500)
+            logTerm('[RX] SCAN_DONE real thermal field updated')
+            refreshThermalHistory()
+          }
+        } catch {
+          // keep polling until stopped
+        }
+      }, 350)
+      return
+    } catch (err) {
+      scanning.value = false
+      workbenchStore.setMascotState('idle')
+      logTerm(`[ERR] SCAN_START 失败: ${err?.message || 'Unknown error'}`)
+      workbenchStore.showToast(`启动实测扫描失败：${err?.message || '请先下发单应标定并确认限位'}`)
+      return
+    }
+  }
   scanning.value = true
+  isLiveThermalFrame.value = false
   scanCount.value = 0
   workbenchStore.setMascotState('scanning', '7×7 红外扫描中…')
   buildGrid(0)
   drawThermal()
-  logTerm(`[TX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
+  logTerm(`[SIM] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
   scanTimer = setInterval(() => {
     scanCount.value += 1
     const r = Math.floor((scanCount.value - 1) / 7)
@@ -1139,12 +1303,33 @@ function stopThermalScan(revertMascot = true) {
     clearInterval(scanTimer)
     scanTimer = null
   }
+  if (scanPollTimer) {
+    clearInterval(scanPollTimer)
+    scanPollTimer = null
+  }
+  if (isRealHardware.value && revertMascot) {
+    stopThermalScanApi({ timeoutMs: 2000 }).catch(() => {})
+  }
   if (revertMascot && workbenchStore.mascotState === 'scanning') {
     workbenchStore.setMascotState('idle')
   }
 }
 
-function replayHistory() {
+async function replayHistory() {
+  if (selectedHistory.value !== 'live' && workbenchStore.backendOnline) {
+    const item = thermalHistory.value.find((h) => h.id === selectedHistory.value)
+    if (item?.real) {
+      try {
+        const data = await fetchThermalHistoryItem(item.id, { timeoutMs: 2500 })
+        applyRealThermalField(data)
+        logTerm(`[RX] 加载历史实测热场 #${item.id}`)
+        return
+      } catch (err) {
+        logTerm(`[ERR] 加载历史热场失败: ${err?.message || 'Unknown error'}`)
+      }
+    }
+  }
+  isLiveThermalFrame.value = false
   const shift = selectedHistory.value === 'h1' ? -0.06 : selectedHistory.value === 'h2' ? 0.05 : 0
   scanCount.value = 49
   buildGrid(49, shift)
@@ -1195,9 +1380,19 @@ function updateJoy(ev) {
   const k = d > maxR ? maxR / d : 1
   joyOffset.x = dx * k
   joyOffset.y = dy * k
-  panDeg.value = Math.max(-45, Math.min(45, panDeg.value + (joyOffset.x / maxR) * joyScale.value * 1.4))
-  tiltDeg.value = Math.max(-24, Math.min(24, tiltDeg.value - (joyOffset.y / maxR) * joyScale.value * 1.1))
-  irObj.value = sampleField((panDeg.value + 45) / 90, (24 - tiltDeg.value) / 48)
+  const dpan = (joyOffset.x / maxR) * joyScale.value * 1.4
+  const dtilt = -(joyOffset.y / maxR) * joyScale.value * 1.1
+  panDeg.value = Math.max(-45, Math.min(45, panDeg.value + dpan))
+  tiltDeg.value = Math.max(-24, Math.min(24, tiltDeg.value + dtilt))
+  if (isRealHardware.value) {
+    const now = performance.now()
+    if (now - lastMotionCallAt >= 120) {
+      lastMotionCallAt = now
+      jogGimbal(Number(dpan.toFixed(2)), Number(dtilt.toFixed(2)), { timeoutMs: 1200 }).catch(() => {})
+    }
+  } else {
+    irObj.value = sampleField((panDeg.value + 45) / 90, (24 - tiltDeg.value) / 48)
+  }
 }
 
 function endJoy() {
@@ -1218,7 +1413,15 @@ function aimArena(ev) {
   const v = Math.max(0, Math.min(1, (y - 24) / 312))
   panDeg.value = -45 + u * 90
   tiltDeg.value = 24 - v * 48
-  irObj.value = sampleField(u, v)
+  if (isRealHardware.value) {
+    const now = performance.now()
+    if (now - lastMotionCallAt >= 120) {
+      lastMotionCallAt = now
+      aimGimbal(Number(panDeg.value.toFixed(2)), Number(tiltDeg.value.toFixed(2)), { timeoutMs: 1200 }).catch(() => {})
+    }
+  } else {
+    irObj.value = sampleField(u, v)
+  }
 }
 
 function startArenaAim(ev) {
