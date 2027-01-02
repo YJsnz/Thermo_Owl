@@ -108,6 +108,18 @@ export function requestSchedulerAgent(payload, { timeoutMs = 4500, ...rest } = {
   })
 }
 
+export function requestAssistantAgent(payload, { timeoutMs = 5000, ...rest } = {}) {
+  return fetchJson('/api/v1/assistant/chat', {
+    method: 'POST',
+    timeoutMs,
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    ...rest,
+  })
+}
+
 export function createTelemetryStream({
   onEvent = () => {},
   onStatus = () => {},
