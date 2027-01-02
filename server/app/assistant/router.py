@@ -1,7 +1,11 @@
 """FastAPI routes for secure server-side DeepSeek assistant configuration and chat."""
 from __future__ import annotations
 
+import collections
+import json
 import secrets
+import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -10,6 +14,13 @@ from pydantic import BaseModel
 from ..calibration.router import get_control_token
 
 router = APIRouter()
+
+MAX_BODY_BYTES = 16_384
+RATE_LIMIT_WINDOW_S = 60.0
+RATE_LIMIT_MAX_CALLS = 30
+
+_rate_lock = threading.Lock()
+_rate_hits: collections.deque[float] = collections.deque()
 
 
 class AssistantConfigReq(BaseModel):
@@ -25,7 +36,26 @@ def _require_control_auth(request: Request) -> None:
         or ""
     )
     if not token or not secrets.compare_digest(token, get_control_token()):
-        raise HTTPException(status_code=403, detail="需要本机会话令牌才可修改 DeepSeek 配置")
+        raise HTTPException(status_code=403, detail="需要本机会话令牌才可访问 DeepSeek 助手")
+
+
+def _check_rate_limit() -> None:
+    now = time.monotonic()
+    with _rate_lock:
+        while _rate_hits and now - _rate_hits[0] > RATE_LIMIT_WINDOW_S:
+            _rate_hits.popleft()
+        if len(_rate_hits) >= RATE_LIMIT_MAX_CALLS:
+            raise HTTPException(status_code=429, detail="助手请求过于频繁，请稍后重试")
+        _rate_hits.append(now)
+
+
+def _validate_body_size(body: dict[str, Any]) -> None:
+    try:
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="请求体必须是合法 JSON") from exc
+    if len(raw) > MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail=f"请求体超过 {MAX_BODY_BYTES} 字节上限")
 
 
 @router.get("/config")
@@ -49,19 +79,29 @@ def update_config(request: Request, req: AssistantConfigReq) -> dict[str, Any]:
 @router.post("/test")
 def test_connection(request: Request) -> dict[str, Any]:
     _require_control_auth(request)
+    _check_rate_limit()
     return request.app.state.assistant_service.test_connection()
 
 
 @router.post("/environment-advice")
 def environment_advice(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    _require_control_auth(request)
+    _validate_body_size(body)
+    _check_rate_limit()
     return request.app.state.assistant_service.environment_advice(body, getattr(request.app.state, "repository", None))
 
 
 @router.post("/scheduler-agent")
 def scheduler_agent(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    _require_control_auth(request)
+    _validate_body_size(body)
+    _check_rate_limit()
     return request.app.state.assistant_service.scheduler_agent(body, getattr(request.app.state, "repository", None))
 
 
 @router.post("/chat")
 def assistant_chat(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    _require_control_auth(request)
+    _validate_body_size(body)
+    _check_rate_limit()
     return request.app.state.assistant_service.chat(body, getattr(request.app.state, "repository", None))

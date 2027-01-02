@@ -100,7 +100,7 @@ export function fetchGimbalStatus(opts) {
   return fetchJson('/api/v1/gimbal/status', opts)
 }
 
-export function requestEnvironmentAdvice(snapshot, { timeoutMs = 4500, ...rest } = {}) {
+export function requestEnvironmentAdvice(snapshot, { timeoutMs = 16000, ...rest } = {}) {
   return fetchJson('/api/v1/assistant/environment-advice', {
     method: 'POST',
     timeoutMs,
@@ -112,7 +112,7 @@ export function requestEnvironmentAdvice(snapshot, { timeoutMs = 4500, ...rest }
   })
 }
 
-export function requestSchedulerAgent(payload, { timeoutMs = 4500, ...rest } = {}) {
+export function requestSchedulerAgent(payload, { timeoutMs = 16000, ...rest } = {}) {
   return fetchJson('/api/v1/assistant/scheduler-agent', {
     method: 'POST',
     timeoutMs,
@@ -124,7 +124,7 @@ export function requestSchedulerAgent(payload, { timeoutMs = 4500, ...rest } = {
   })
 }
 
-export function requestAssistantAgent(payload, { timeoutMs = 5000, ...rest } = {}) {
+export function requestAssistantAgent(payload, { timeoutMs = 16000, ...rest } = {}) {
   return fetchJson('/api/v1/assistant/chat', {
     method: 'POST',
     timeoutMs,

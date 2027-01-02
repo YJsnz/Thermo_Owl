@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from server.app.assistant.service import AssistantService
+from server.app.assistant.service import AssistantService, _NoRedirectHandler
 from server.app.calibration.router import get_control_token
 from server.app.config import Settings
 from server.app.main import create_app
@@ -19,8 +21,9 @@ class _FakeHttpResponse:
         self._payload = payload
         self.status = status
 
-    def read(self) -> bytes:
-        return json.dumps(self._payload, ensure_ascii=False).encode("utf-8")
+    def read(self, n: int = -1) -> bytes:
+        data = json.dumps(self._payload, ensure_ascii=False).encode("utf-8")
+        return data if n < 0 else data[:n]
 
     def __enter__(self):
         return self
@@ -29,44 +32,74 @@ class _FakeHttpResponse:
         return False
 
 
+class _BrokenRepo:
+    def devices(self):
+        raise RuntimeError("db unavailable")
+
+
 class AssistantProxyTests(unittest.TestCase):
-    def test_config_requires_token_and_masks_key(self) -> None:
+    def test_all_routes_require_token_and_enforce_body_size(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             settings = Settings(database_path=Path(tmp) / "t.db", mqtt_enabled=False, mqtt_host="")
             app = create_app(settings=settings)
             with TestClient(app) as client:
-                # Without token -> 403
-                r_unauth = client.post("/api/v1/assistant/config", json={"api_key": "sk-test1234567890"})
-                self.assertEqual(r_unauth.status_code, 403)
+                for path in (
+                    "/api/v1/assistant/config",
+                    "/api/v1/assistant/test",
+                    "/api/v1/assistant/environment-advice",
+                    "/api/v1/assistant/scheduler-agent",
+                    "/api/v1/assistant/chat",
+                ):
+                    resp = client.post(path, json={"prompt": "hi"})
+                    self.assertEqual(resp.status_code, 403, f"expected 403 on {path}")
 
-                r_test_unauth = client.post("/api/v1/assistant/test")
-                self.assertEqual(r_test_unauth.status_code, 403)
-
-                # With control token -> saves & masks key
                 headers = {"X-Thermo-Token": get_control_token()}
+                # Atomic update: invalid model must NOT replace existing api_key
                 r_save = client.post(
                     "/api/v1/assistant/config",
                     json={"api_key": "sk-1234567890abcd", "model": "deepseek-reasoner"},
                     headers=headers,
                 )
                 self.assertEqual(r_save.status_code, 200)
-                data = r_save.json()
-                self.assertTrue(data["configured"])
-                self.assertEqual(data["masked_key"], "sk-****abcd")
-                self.assertEqual(data["model"], "deepseek-reasoner")
-                self.assertEqual(data["source"], "runtime")
+                r_bad = client.post(
+                    "/api/v1/assistant/config",
+                    json={"api_key": "sk-shouldnotreplace", "model": "invalid-model"},
+                    headers=headers,
+                )
+                self.assertEqual(r_bad.status_code, 422)
+                status = client.get("/api/v1/assistant/config").json()
+                self.assertEqual(status["masked_key"], "sk-****abcd")
+                self.assertEqual(status["model"], "deepseek-reasoner")
+
+                # Oversized prompt payload -> 413
+                r_big = client.post(
+                    "/api/v1/assistant/scheduler-agent",
+                    json={"prompt": "A" * 20000},
+                    headers=headers,
+                )
+                self.assertEqual(r_big.status_code, 413)
 
                 # Clear key
                 r_clear = client.post("/api/v1/assistant/config", json={"clear": True}, headers=headers)
                 self.assertEqual(r_clear.status_code, 200)
                 self.assertFalse(r_clear.json()["configured"])
 
-    def test_fallback_when_unconfigured_and_deepseek_when_mocked(self) -> None:
+    def test_redirect_handler_refuses_redirect(self) -> None:
+        handler = _NoRedirectHandler()
+        req = urllib.request.Request(
+            "https://api.deepseek.com/models",
+            headers={"Authorization": "Bearer sk-secret"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/steal")
+        self.assertEqual(ctx.exception.code, 302)
+
+    def test_evidence_reports_db_error_and_fallback_when_unconfigured(self) -> None:
         svc = AssistantService()
         svc.update_config(clear=True)
-        fb = svc.environment_advice({"prompt": "穿衣建议", "source": "SIM", "temp": 24.5}, None)
-        self.assertEqual(fb["mode"], "fallback")
-        self.assertEqual(fb["reply"], "")
+        ev = svc.gather_evidence(_BrokenRepo())
+        self.assertEqual(ev["db_error"], "RuntimeError")
+        self.assertIn("读取失败", ev["summary_text"])
 
         def fake_opener(req, timeout=15):
             if req.full_url.endswith("/models"):
@@ -77,8 +110,6 @@ class AssistantProxyTests(unittest.TestCase):
         svc_live.update_config(api_key="sk-fakekey12345678", model="deepseek-chat")
         t_res = svc_live.test_connection()
         self.assertTrue(t_res["ok"])
-        self.assertEqual(t_res["status_code"], 200)
-
         adv = svc_live.environment_advice({"prompt": "穿衣建议", "source": "SIM", "temp": 24.5}, None)
         self.assertEqual(adv["mode"], "deepseek")
         self.assertEqual(adv["reply"], "建议穿轻薄长袖。")

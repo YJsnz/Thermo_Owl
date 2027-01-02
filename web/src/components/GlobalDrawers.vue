@@ -305,7 +305,11 @@ async function loadAssistantStatus() {
 watch(
   () => props.settingsOpen,
   (open) => {
-    if (open) loadAssistantStatus()
+    if (open) {
+      loadAssistantStatus()
+    } else {
+      deepseekKeyInput.value = ''
+    }
   },
 )
 
@@ -334,6 +338,7 @@ async function saveDeepSeekKey() {
     workbenchStore.saveSettings()
     apiTestResult.value = { ok: true, text: '已安全保存到本机 FastAPI 进程内存（浏览器未落盘）✓' }
   } catch (err) {
+    deepseekKeyInput.value = ''
     apiTestResult.value = { ok: false, text: `保存失败：${err?.message || '请确认后端已启动并刷新页面获取会话令牌'}` }
   } finally {
     savingKey.value = false

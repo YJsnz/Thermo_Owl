@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -10,6 +12,25 @@ from typing import Any
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 ALLOWED_MODELS = frozenset({"deepseek-chat", "deepseek-reasoner"})
+MAX_UPSTREAM_BYTES = 256_000
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so Authorization headers can never be forwarded off-origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"拒绝非预期重定向 (HTTP {code})",
+            headers,
+            fp,
+        )
+
+
+def _default_urlopen(req: urllib.request.Request, timeout: float = 15):
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    return opener.open(req, timeout=timeout)
 
 
 def _mask_key(key: str) -> str:
@@ -22,21 +43,23 @@ def _mask_key(key: str) -> str:
 
 class AssistantService:
     def __init__(self, http_opener=None) -> None:
+        self._lock = threading.Lock()
         env_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
         env_model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat").strip()
         self._api_key = env_key
         self._source = "env" if env_key else "none"
         self._model = env_model if env_model in ALLOWED_MODELS else "deepseek-chat"
-        self._http_opener = http_opener or urllib.request.urlopen
+        self._http_opener = http_opener or _default_urlopen
 
     def get_status(self) -> dict[str, Any]:
-        return {
-            "configured": bool(self._api_key),
-            "masked_key": _mask_key(self._api_key),
-            "model": self._model,
-            "base_url": DEEPSEEK_BASE_URL,
-            "source": self._source,
-        }
+        with self._lock:
+            return {
+                "configured": bool(self._api_key),
+                "masked_key": _mask_key(self._api_key),
+                "model": self._model,
+                "base_url": DEEPSEEK_BASE_URL,
+                "source": self._source,
+            }
 
     def update_config(
         self,
@@ -44,24 +67,45 @@ class AssistantService:
         model: str | None = None,
         clear: bool = False,
     ) -> dict[str, Any]:
+        # Validate all fields BEFORE mutating any state (atomic update).
+        next_key: str | None = None
+        next_source: str | None = None
+        next_model: str | None = None
+
         if clear:
-            self._api_key = ""
-            self._source = "none"
+            next_key = ""
+            next_source = "none"
         elif api_key is not None:
             cleaned = api_key.strip()
             if not cleaned:
                 raise ValueError("API Key 不能为空")
-            self._api_key = cleaned
-            self._source = "runtime"
+            next_key = cleaned
+            next_source = "runtime"
+
         if model is not None:
             cleaned_model = model.strip()
             if cleaned_model not in ALLOWED_MODELS:
                 raise ValueError(f"不支持的模型：{cleaned_model}")
-            self._model = cleaned_model
-        return self.get_status()
+            next_model = cleaned_model
+
+        with self._lock:
+            if next_key is not None and next_source is not None:
+                self._api_key = next_key
+                self._source = next_source
+            if next_model is not None:
+                self._model = next_model
+            return {
+                "configured": bool(self._api_key),
+                "masked_key": _mask_key(self._api_key),
+                "model": self._model,
+                "base_url": DEEPSEEK_BASE_URL,
+                "source": self._source,
+            }
 
     def test_connection(self) -> dict[str, Any]:
-        if not self._api_key:
+        with self._lock:
+            api_key = self._api_key
+        if not api_key:
             return {
                 "ok": False,
                 "status_code": 0,
@@ -72,7 +116,7 @@ class AssistantService:
             f"{DEEPSEEK_BASE_URL}/models",
             method="GET",
             headers={
-                "Authorization": f"Bearer {self._api_key}",
+                "Authorization": f"Bearer {api_key}",
                 "Accept": "application/json",
             },
         )
@@ -93,45 +137,85 @@ class AssistantService:
                 "ok": False,
                 "status_code": int(exc.code),
                 "latency_ms": latency_ms,
-                "detail": f"DeepSeek 返回 HTTP {exc.code}，请核对 API Key 是否有效。",
+                "detail": f"DeepSeek 返回 HTTP {exc.code}，请核对 API Key 或网络配置。",
             }
-        except Exception as exc:
+        except Exception:
             latency_ms = int((time.monotonic() - t0) * 1000)
             return {
                 "ok": False,
                 "status_code": 0,
                 "latency_ms": latency_ms,
-                "detail": f"连接失败：{exc}",
+                "detail": "连接 DeepSeek 失败，请检查本机网络或代理设置。",
             }
 
     def gather_evidence(self, repository) -> dict[str, Any]:
         if repository is None:
-            return {"device_count": 0, "event_count": 0, "evidence_ids": [], "summary_text": "无数据库上下文"}
+            return {
+                "device_count": 0,
+                "event_count": 0,
+                "total_event_count": 0,
+                "evidence_ids": [],
+                "db_error": None,
+                "summary_text": "无数据库上下文",
+            }
         try:
             devices = repository.devices()
-        except Exception:
-            devices = []
+        except Exception as exc:
+            return {
+                "device_count": 0,
+                "event_count": 0,
+                "total_event_count": 0,
+                "evidence_ids": [],
+                "db_error": type(exc).__name__,
+                "summary_text": f"数据库读取失败（{type(exc).__name__}），无法核验最新设备与事件",
+            }
+
+        evidence_ids: list[int] = []
+        total_events = 0
         try:
-            rows = repository.events_after(0, 20)
-        except Exception:
-            rows = []
-        evidence_ids = [int(r["event_id"]) for r in rows if "event_id" in r][-10:]
-        summary = f"已登记设备 {len(devices)} 台，最近遥测事件 {len(rows)} 条"
+            db_path = getattr(repository, "path", None) or getattr(repository, "database_path", None)
+            if db_path is not None:
+                with sqlite3.connect(str(db_path), timeout=2.0) as conn:
+                    total_events = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+                    rows = conn.execute(
+                        "SELECT id FROM events ORDER BY id DESC LIMIT 20"
+                    ).fetchall()
+                evidence_ids = sorted(int(r[0]) for r in rows)
+            else:
+                rows = repository.events_after(0, 200)
+                total_events = len(rows)
+                evidence_ids = [int(r["event_id"]) for r in rows if "event_id" in r][-20:]
+        except Exception as exc:
+            return {
+                "device_count": len(devices),
+                "event_count": 0,
+                "total_event_count": 0,
+                "evidence_ids": [],
+                "db_error": type(exc).__name__,
+                "summary_text": f"已登记设备 {len(devices)} 台；事件读取失败（{type(exc).__name__}）",
+            }
+
+        summary = f"已登记设备 {len(devices)} 台，累计遥测事件 {total_events} 条，采样最近 {len(evidence_ids)} 条"
         if evidence_ids:
-            summary += f"（证据事件 ID: {evidence_ids[0]}..{evidence_ids[-1]}）"
+            summary += f"（事件 ID: {evidence_ids[0]}..{evidence_ids[-1]}）"
         return {
             "device_count": len(devices),
-            "event_count": len(rows),
+            "event_count": len(evidence_ids),
+            "total_event_count": total_events,
             "evidence_ids": evidence_ids,
+            "db_error": None,
             "summary_text": summary,
         }
 
     def call_deepseek(self, system_prompt: str, user_prompt: str) -> str | None:
-        if not self._api_key:
+        with self._lock:
+            api_key = self._api_key
+            model = self._model
+        if not api_key:
             return None
         body = json.dumps(
             {
-                "model": self._model,
+                "model": model,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
@@ -146,14 +230,15 @@ class AssistantService:
             data=body,
             method="POST",
             headers={
-                "Authorization": f"Bearer {self._api_key}",
+                "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             },
         )
         try:
             with self._http_opener(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                raw = resp.read(MAX_UPSTREAM_BYTES)
+                data = json.loads(raw.decode("utf-8"))
                 content = data["choices"][0]["message"]["content"]
                 return str(content).strip() if content else None
         except Exception:
@@ -183,12 +268,15 @@ class AssistantService:
     def scheduler_agent(self, payload: dict[str, Any], repository) -> dict[str, Any]:
         ev = self.gather_evidence(repository)
         prompt = str(payload.get("prompt") or "").strip()[:800]
+        src = str(payload.get("source") or "SIM")
         telemetry = payload.get("telemetry") or {}
         sys_prompt = (
             "你是 OwlLAB ADS v2 (EDF-VD) 调度诊断助手。"
             "只能提供只读分析和人工确认建议，绝不能声称已直接下发硬件命令。"
+            "如果数据来源为 SIM，必须明确标注为模拟数据，不可描述为板端实测。"
         )
         user_prompt = (
+            f"数据来源：{src}\n"
             f"调度状态：{json.dumps(telemetry, ensure_ascii=False)}\n"
             f"数据库证据：{ev['summary_text']}\n"
             f"用户提问：{prompt}"
