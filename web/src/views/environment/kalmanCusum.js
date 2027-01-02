@@ -56,6 +56,7 @@ export function runKalmanCusum(
   let missingCount = 0
 
   const points = []
+  const hindcasts = []
 
   for (let i = 0; i < rawBuffer.length; i += 1) {
     const sample = rawBuffer[i]
@@ -92,6 +93,8 @@ export function runKalmanCusum(
         std: initialized ? Math.sqrt(Math.max(0, p00)) : 0,
         sPos,
         sNeg,
+        sPosPeak: sPos,
+        sNegPeak: sNeg,
         cusumDir: null,
       })
       continue
@@ -116,6 +119,8 @@ export function runKalmanCusum(
         std: Math.sqrt(Math.max(0, p00)),
         sPos: 0,
         sNeg: 0,
+        sPosPeak: 0,
+        sNegPeak: 0,
         cusumDir: null,
       })
       continue
@@ -136,6 +141,8 @@ export function runKalmanCusum(
     // Two-sided CUSUM on innovation residual
     sPos = Math.max(0, sPos + innov - k)
     sNeg = Math.max(0, sNeg - innov - k)
+    const sPosPeak = sPos
+    const sNegPeak = sNeg
 
     let cusumDir = null
     if (sPos > h) {
@@ -161,6 +168,14 @@ export function runKalmanCusum(
     p10 = pp10 - k1 * pp00
     p11 = Math.max(1e-6, pp11 - k1 * pp01)
 
+    if (i >= 20 && i % 25 === 0 && i + 15 < rawBuffer.length) {
+      const hPts = []
+      for (let s = 1; s <= 15; s += 1) {
+        hPts.push({ idx: i + s, value: xT + xV * s })
+      }
+      hindcasts.push({ startIndex: i, points: hPts })
+    }
+
     points.push({
       t: sample.t ?? i,
       rawTemp: z,
@@ -171,11 +186,13 @@ export function runKalmanCusum(
       std: Math.sqrt(Math.max(0, p00)),
       sPos,
       sNeg,
+      sPosPeak,
+      sNegPeak,
       cusumDir,
     })
   }
 
-  // Generate +forecastLen horizon forecast with widening uncertainty cone
+  // Generate +forecastLen horizon forecast with widening 50% + 95% uncertainty cones
   const forecast = []
   let fT = xT
   let fV = xV
@@ -201,6 +218,8 @@ export function runKalmanCusum(
       step,
       mean: fT,
       std,
+      upper50: fT + 0.6745 * std,
+      lower50: fT - 0.6745 * std,
       upper: fT + 1.96 * std,
       lower: fT - 1.96 * std,
     })
@@ -211,6 +230,7 @@ export function runKalmanCusum(
   return {
     points,
     forecast,
+    hindcasts,
     summary: {
       latestTemp: lastPoint ? lastPoint.filtered : null,
       latestVelocity: lastPoint ? lastPoint.velocity : 0,

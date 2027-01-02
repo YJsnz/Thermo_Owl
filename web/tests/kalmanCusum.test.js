@@ -10,7 +10,7 @@ describe('kalmanCusum', () => {
     expect(history[119].temp).toBeGreaterThan(history[20].temp + 2)
   })
 
-  it('tracks step upward and produces widening forecast uncertainty cone', () => {
+  it('tracks step upward and produces widening two-tier forecast fan and hindcasts', () => {
     const history = seedEnvHistory(120)
     const res = runKalmanCusum(history, { R: 0.25, Q: 0.03, kSlack: 0.18, hThresh: 1.6, forecastLen: 30 })
 
@@ -18,8 +18,12 @@ describe('kalmanCusum', () => {
     expect(res.forecast).toHaveLength(30)
     expect(res.summary.latestTemp).toBeGreaterThan(25)
     expect(res.forecast[29].std).toBeGreaterThan(res.forecast[0].std)
-    expect(res.forecast[29].upper).toBeGreaterThan(res.forecast[29].mean)
-    expect(res.forecast[29].lower).toBeLessThan(res.forecast[29].mean)
+    expect(res.forecast[29].lower).toBeLessThan(res.forecast[29].lower50)
+    expect(res.forecast[29].lower50).toBeLessThan(res.forecast[29].mean)
+    expect(res.forecast[29].mean).toBeLessThan(res.forecast[29].upper50)
+    expect(res.forecast[29].upper50).toBeLessThan(res.forecast[29].upper)
+    expect(res.hindcasts.length).toBeGreaterThan(0)
+    expect(res.hindcasts[0].points).toHaveLength(15)
   })
 
   it('breaks cleanly on missing samples without dropping to zero', () => {
@@ -61,6 +65,7 @@ describe('kalmanCusum', () => {
 
     const upAlerts = res.points.filter((p) => p.cusumDir === 'up')
     expect(upAlerts.length).toBeGreaterThan(0)
+    expect(upAlerts[0].sPosPeak).toBeGreaterThan(1.2)
     expect(res.summary.alertCount).toBeGreaterThan(0)
   })
 })

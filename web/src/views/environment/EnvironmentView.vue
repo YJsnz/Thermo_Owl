@@ -4,7 +4,7 @@
       <div>
         <h1 class="hig-title">环境监测与二维卡尔曼预测</h1>
         <p class="hig-subtitle">
-          DHT11 空气温度 + BH1750 光照联合观测 · 二维常速度卡尔曼滤波 `[T, v]` · `+30s` 95% 置信锥 · 双侧 CUSUM 漂移告警
+          Apple Weather 热感流体曲线 · 双层概率扇形锥（50% + 95%） · 同步 CUSUM 漂移轨与 BH1750 光照轨
         </p>
       </div>
       <div class="scenario-strip" role="group" aria-label="场景注入">
@@ -47,14 +47,14 @@
         <strong class="env-kpi-val tabular" :class="analysis.summary.latestVelocity >= 0.03 ? 'is-warm' : ''">
           {{ (analysis.summary.latestVelocity >= 0 ? '+' : '') + analysis.summary.latestVelocity.toFixed(3) }} °C/s
         </strong>
-        <span class="env-kpi-sub tabular">+30s 预测: {{ fmtTemp(analysis.summary.forecastEndMean) }}</span>
+        <span class="env-kpi-sub tabular">+30s 预期: {{ fmtTemp(analysis.summary.forecastEndMean) }}</span>
       </article>
       <article class="hig-card env-kpi">
         <span class="env-kpi-label">光照度 BH1750</span>
         <strong class="env-kpi-val tabular">
           {{ analysis.summary.latestLux === null ? '缺测' : `${analysis.summary.latestLux} lx` }}
         </strong>
-        <span class="env-kpi-sub">与温度时间轴严格对齐</span>
+        <span class="env-kpi-sub">与温度、CUSUM 严格同轴</span>
       </article>
       <article class="hig-card env-kpi">
         <span class="env-kpi-label">CUSUM / 缺测统计</span>
@@ -66,43 +66,88 @@
     </div>
 
     <div class="env-layout">
-      <div class="hig-card chart-card" @mouseleave="hoverIdx = null">
+      <div class="hig-card chart-card" @mouseleave="hoverSlot = null">
         <div class="chart-card-head">
           <div class="chart-legend">
             <span class="legend-item"><i class="leg-dot leg-raw"></i>原始采样</span>
-            <span class="legend-item"><i class="leg-dot leg-kf"></i>Kalman 滤波</span>
-            <span class="legend-item"><i class="leg-dot leg-fc"></i>+30s 预测 / 95% CI</span>
-            <span class="legend-item"><i class="leg-dot leg-miss"></i>缺测 · INVALID</span>
-            <span class="legend-item"><i class="leg-dot leg-cusum"></i>CUSUM 突变</span>
+            <span class="legend-item"><i class="leg-dot leg-kf"></i>热感 Kalman</span>
+            <span class="legend-item"><i class="leg-dot leg-fc50"></i>50% 核心</span>
+            <span class="legend-item"><i class="leg-dot leg-fc95"></i>95% 边界</span>
+            <span class="legend-item"><i class="leg-dot leg-miss"></i>信号中断</span>
           </div>
-          <span class="hig-badge hig-badge--sim">SIM 实时流</span>
+          <div class="chart-toggles">
+            <button
+              type="button"
+              class="mini-toggle"
+              :class="{ 'mini-toggle--on': showResiduals }"
+              @click="showResiduals = !showResiduals"
+            >
+              残差毛刺
+            </button>
+            <button
+              type="button"
+              class="mini-toggle"
+              :class="{ 'mini-toggle--on': showHindcast }"
+              @click="showHindcast = !showHindcast"
+            >
+              历史回测轨
+            </button>
+            <span class="hig-badge hig-badge--sim">SIM 实时流</span>
+          </div>
         </div>
 
-        <div class="canvas-wrap" ref="tempWrapRef">
+        <!-- Track 1: Temperature + Kalman + Dual-tier Forecast Fan -->
+        <div class="canvas-wrap canvas-wrap--temp" ref="tempWrapRef">
           <canvas
             ref="tempCanvasRef"
             class="env-canvas"
-            @mousemove="onCanvasMove"
+            @mousemove="onTrackMove($event, tempWrapRef)"
           ></canvas>
           <div
             v-if="tooltipData"
             class="env-tooltip glass3d"
             :style="{ left: `${tooltipPos.x}px`, top: `${tooltipPos.y}px` }"
           >
-            <div class="tip-title tabular">t = {{ tooltipData.t }}s</div>
-            <div class="tip-row"><span>原始</span><strong class="tabular">{{ tooltipData.raw }}</strong></div>
-            <div class="tip-row"><span>Kalman</span><strong class="tabular">{{ tooltipData.kf }}</strong></div>
-            <div class="tip-row"><span>斜率 v</span><strong class="tabular">{{ tooltipData.v }}</strong></div>
-            <div class="tip-row"><span>光照</span><strong class="tabular">{{ tooltipData.lux }}</strong></div>
+            <div class="tip-title tabular">{{ tooltipData.title }}</div>
+            <template v-if="tooltipData.isForecast">
+              <div class="tip-row"><span>预期均值</span><strong class="tabular">{{ tooltipData.mean }}</strong></div>
+              <div class="tip-row"><span>50% 核心</span><strong class="tabular">{{ tooltipData.range50 }}</strong></div>
+              <div class="tip-row"><span>95% 范围</span><strong class="tabular">{{ tooltipData.range95 }}</strong></div>
+            </template>
+            <template v-else>
+              <div class="tip-row"><span>原始</span><strong class="tabular">{{ tooltipData.raw }}</strong></div>
+              <div class="tip-row"><span>Kalman</span><strong class="tabular">{{ tooltipData.kf }}</strong></div>
+              <div class="tip-row"><span>斜率 v</span><strong class="tabular">{{ tooltipData.v }}</strong></div>
+              <div class="tip-row"><span>S⁺ / S⁻</span><strong class="tabular">{{ tooltipData.cusum }}</strong></div>
+              <div class="tip-row"><span>光照</span><strong class="tabular">{{ tooltipData.lux }}</strong></div>
+            </template>
           </div>
         </div>
 
+        <!-- Track 2: Synchronized CUSUM Drift Track -->
+        <div class="subchart-head">
+          <span>双侧 CUSUM 漂移轨（S⁺ 升温 / S⁻ 降温 vs 阈值 h）</span>
+          <span class="tabular" style="color: var(--muted)">h = {{ params.hThresh.toFixed(2) }}</span>
+        </div>
+        <div class="canvas-wrap canvas-wrap--cusum" ref="cusumWrapRef">
+          <canvas
+            ref="cusumCanvasRef"
+            class="env-canvas"
+            @mousemove="onTrackMove($event, cusumWrapRef)"
+          ></canvas>
+        </div>
+
+        <!-- Track 3: Synchronized BH1750 Lux Area Track -->
         <div class="subchart-head">
           <span>BH1750 光照度副图 (lx)</span>
-          <span class="tabular" style="color: var(--muted)">同步时间轴</span>
+          <span class="tabular" style="color: var(--muted)">三轨同步十字线</span>
         </div>
         <div class="canvas-wrap canvas-wrap--lux" ref="luxWrapRef">
-          <canvas ref="luxCanvasRef" class="env-canvas env-canvas--lux"></canvas>
+          <canvas
+            ref="luxCanvasRef"
+            class="env-canvas"
+            @mousemove="onTrackMove($event, luxWrapRef)"
+          ></canvas>
         </div>
       </div>
 
@@ -133,11 +178,11 @@
             <strong class="tabular">{{ params.hThresh.toFixed(2) }}</strong>
           </div>
           <input v-model.number="params.hThresh" type="range" min="0.6" max="3.5" step="0.1" class="ios-range" />
-          <span class="slider-hint">越小越容易触发突变告警</span>
+          <span class="slider-hint">拖动可实时移动中轨阈值线</span>
         </div>
 
         <div class="cusum-meters">
-          <h3 class="meter-head">双侧 CUSUM 累计量</h3>
+          <h3 class="meter-head">当前累计漂移量</h3>
           <div class="meter-row">
             <span>S⁺ (升温漂移)</span>
             <strong class="tabular">{{ analysis.summary.sPos.toFixed(2) }} / {{ params.hThresh.toFixed(2) }}</strong>
@@ -173,6 +218,8 @@ import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
 
 const rawBuffer = ref(seedEnvHistory(120))
 const streaming = ref(true)
+const showHindcast = ref(true)
+const showResiduals = ref(true)
 const params = reactive({
   R: 0.25,
   Q: 0.03,
@@ -181,18 +228,27 @@ const params = reactive({
 })
 
 const tempCanvasRef = ref(null)
+const cusumCanvasRef = ref(null)
 const luxCanvasRef = ref(null)
 const tempWrapRef = ref(null)
+const cusumWrapRef = ref(null)
 const luxWrapRef = ref(null)
 
-const hoverIdx = ref(null)
+const hoverSlot = ref(null)
 const tooltipPos = reactive({ x: 16, y: 16 })
 
 let tickTimer = null
+let rafId = null
+let pulsePhase = 0
 let seqT = 120
 let pendingMissing = 0
 let pendingHeat = 0
 let pendingZero = 0
+
+const prefersReducedMotion =
+  typeof window !== 'undefined' &&
+  window.matchMedia &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 const analysis = computed(() =>
   runKalmanCusum(rawBuffer.value, {
@@ -205,17 +261,37 @@ const analysis = computed(() =>
 )
 
 const tooltipData = computed(() => {
-  if (hoverIdx.value === null) return null
+  if (hoverSlot.value === null) return null
   const pts = analysis.value.points
-  const p = pts[hoverIdx.value]
-  if (!p) return null
-  return {
-    t: p.t,
-    raw: p.rawTemp === null ? '缺测 (INVALID)' : `${p.rawTemp.toFixed(2)} °C`,
-    kf: p.filtered === null ? '—' : `${p.filtered.toFixed(2)} °C`,
-    v: `${p.velocity >= 0 ? '+' : ''}${p.velocity.toFixed(3)} °C/s`,
-    lux: p.lux === null ? '缺测' : `${p.lux} lx`,
+  const fc = analysis.value.forecast
+  const idx = hoverSlot.value
+
+  if (idx >= 0 && idx < pts.length) {
+    const p = pts[idx]
+    return {
+      isForecast: false,
+      title: `观测 · t = ${p.t}s`,
+      raw: p.rawTemp === null ? '缺测 (INVALID)' : `${p.rawTemp.toFixed(2)} °C`,
+      kf: p.filtered === null ? '—' : `${p.filtered.toFixed(2)} °C`,
+      v: `${p.velocity >= 0 ? '+' : ''}${p.velocity.toFixed(3)} °C/s`,
+      cusum: `${(p.sPosPeak ?? p.sPos).toFixed(2)} / ${(p.sNegPeak ?? p.sNeg).toFixed(2)}`,
+      lux: p.lux === null ? '缺测' : `${p.lux} lx`,
+    }
   }
+
+  const fIdx = idx - pts.length
+  if (fIdx >= 0 && fIdx < fc.length) {
+    const f = fc[fIdx]
+    return {
+      isForecast: true,
+      title: `预测 · +${f.step}s (t = ${f.t}s)`,
+      mean: `${f.mean.toFixed(2)} °C`,
+      range50: `${f.lower50.toFixed(1)} ~ ${f.upper50.toFixed(1)} °C`,
+      range95: `${f.lower.toFixed(1)} ~ ${f.upper.toFixed(1)} °C`,
+    }
+  }
+
+  return null
 })
 
 function fmtTemp(v) {
@@ -225,7 +301,7 @@ function fmtTemp(v) {
 
 function injectLuxHeatStep() {
   pendingHeat = 18
-  workbenchStore.showToast('已注入光照→升温阶跃，观察 CUSUM S⁺ 与预测斜率')
+  workbenchStore.showToast('已注入光照→升温阶跃，观察中轨 CUSUM 越限与预测扇形')
 }
 
 function injectMissingGap() {
@@ -278,7 +354,7 @@ function setupCanvas(canvas, wrap) {
   const rect = wrap.getBoundingClientRect()
   const dpr = window.devicePixelRatio || 1
   const w = Math.max(260, Math.floor(rect.width))
-  const h = Math.max(120, Math.floor(rect.height))
+  const h = Math.max(90, Math.floor(rect.height))
   if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
     canvas.width = w * dpr
     canvas.height = h * dpr
@@ -288,23 +364,68 @@ function setupCanvas(canvas, wrap) {
   return { ctx, w, h }
 }
 
-function onCanvasMove(ev) {
-  const wrap = tempWrapRef.value
+function traceSmoothSegment(ctx, seg) {
+  if (seg.length === 0) return
+  ctx.moveTo(seg[0].x, seg[0].y)
+  if (seg.length === 1) {
+    ctx.lineTo(seg[0].x + 0.1, seg[0].y)
+    return
+  }
+  if (seg.length === 2) {
+    ctx.lineTo(seg[1].x, seg[1].y)
+    return
+  }
+  for (let i = 0; i < seg.length - 1; i += 1) {
+    const p0 = seg[Math.max(0, i - 1)]
+    const p1 = seg[i]
+    const p2 = seg[i + 1]
+    const p3 = seg[Math.min(seg.length - 1, i + 2)]
+    const cp1x = p1.x + (p2.x - p0.x) / 6
+    const cp1y = p1.y + (p2.y - p0.y) / 6
+    const cp2x = p2.x - (p3.x - p1.x) / 6
+    const cp2y = p2.y - (p3.y - p1.y) / 6
+    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y)
+  }
+}
+
+function drawPillTag(ctx, x, y, text, bg, fg) {
+  ctx.save()
+  ctx.font = '600 10px -apple-system, BlinkMacSystemFont, sans-serif'
+  const tw = ctx.measureText(text).width
+  const pw = tw + 12
+  const ph = 18
+  const px = x - pw / 2
+  ctx.fillStyle = bg
+  ctx.beginPath()
+  ctx.roundRect(px, y, pw, ph, 9)
+  ctx.fill()
+  ctx.fillStyle = fg
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(text, x, y + ph / 2 + 0.5)
+  ctx.restore()
+}
+
+function onTrackMove(ev, wrapEl) {
+  const wrap = wrapEl || tempWrapRef.value
   if (!wrap) return
   const rect = wrap.getBoundingClientRect()
   const x = ev.clientX - rect.left
-  const padL = 46
+  const padL = 48
   const padR = 16
   const plotW = Math.max(1, rect.width - padL - padR)
   const totalSlots = analysis.value.points.length + analysis.value.forecast.length
   const ratio = (x - padL) / plotW
   const idx = Math.round(ratio * (totalSlots - 1))
-  if (idx >= 0 && idx < analysis.value.points.length) {
-    hoverIdx.value = idx
-    tooltipPos.x = Math.min(Math.max(12, x + 14), rect.width - 178)
-    tooltipPos.y = Math.max(12, ev.clientY - rect.top - 52)
+  if (idx >= 0 && idx < totalSlots) {
+    hoverSlot.value = idx
+    const tempRect = tempWrapRef.value?.getBoundingClientRect()
+    const maxW = tempRect ? tempRect.width : rect.width
+    const relX = ev.clientX - (tempRect ? tempRect.left : rect.left)
+    tooltipPos.x = Math.min(Math.max(12, relX + 16), maxW - 196)
+    tooltipPos.y = 14
   } else {
-    hoverIdx.value = null
+    hoverSlot.value = null
   }
 }
 
@@ -315,17 +436,18 @@ function drawCharts() {
 
   const pts = analysis.value.points
   const fc = analysis.value.forecast
+  const hindcasts = analysis.value.hindcasts || []
   const total = pts.length + fc.length
+  const padL = 48
+  const padR = 16
 
-  // Temperature chart
+  // ===== Track 1: Temperature + Kalman + Two-Tier Fan Chart =====
   const tc = setupCanvas(tempCanvasRef.value, tempWrapRef.value)
   if (tc && total > 1) {
     const { ctx, w, h } = tc
     ctx.clearRect(0, 0, w, h)
-    const padL = 46
-    const padR = 16
-    const padT = 16
-    const padB = 26
+    const padT = 28
+    const padB = 24
     const plotW = w - padL - padR
     const plotH = h - padT - padB
 
@@ -350,8 +472,8 @@ function drawCharts() {
       maxT = 28
     }
     const span = Math.max(2, maxT - minT)
-    minT -= span * 0.12
-    maxT += span * 0.12
+    minT -= span * 0.14
+    maxT += span * 0.14
 
     const xOf = (idx) => padL + (idx / (total - 1)) * plotW
     const yOf = (val) => padT + (1 - (val - minT) / (maxT - minT)) * plotH
@@ -373,7 +495,7 @@ function drawCharts() {
       ctx.fillText(`${val.toFixed(1)}°`, padL - 6, y)
     }
 
-    // Missing hatched bands
+    // Missing hatched bands with top chip
     let gapStart = null
     for (let i = 0; i <= pts.length; i += 1) {
       const isMiss = i < pts.length && pts[i].missing
@@ -382,143 +504,364 @@ function drawCharts() {
         const x1 = xOf(gapStart)
         const x2 = xOf(Math.max(gapStart, i - 1)) + Math.max(4, plotW / total)
         ctx.save()
-        ctx.fillStyle = 'rgba(255, 59, 48, 0.12)'
+        ctx.fillStyle = 'rgba(255, 59, 48, 0.11)'
         ctx.fillRect(x1, padT, x2 - x1, plotH)
-        ctx.strokeStyle = 'rgba(255, 59, 48, 0.35)'
         ctx.beginPath()
-        for (let sx = x1 - plotH; sx < x2 + plotH; sx += 8) {
+        ctx.rect(x1, padT, x2 - x1, plotH)
+        ctx.clip()
+        ctx.strokeStyle = 'rgba(255, 59, 48, 0.28)'
+        ctx.beginPath()
+        for (let sx = x1 - plotH; sx < x2 + plotH; sx += 9) {
           ctx.moveTo(sx, padT)
           ctx.lineTo(sx + plotH, padT + plotH)
         }
-        ctx.clip()
         ctx.stroke()
         ctx.restore()
+        drawPillTag(ctx, (x1 + x2) / 2, padT - 22, '信号中断', 'rgba(255,59,48,0.18)', isDark ? '#ff9b95' : '#b81911')
         gapStart = null
       }
     }
 
-    // CUSUM alert markers
+    // CUSUM changepoint anchor lines & spaced labels
+    let lastTagX = -100
     for (let i = 0; i < pts.length; i += 1) {
       if (pts[i].cusumDir) {
         const x = xOf(i)
-        ctx.fillStyle = pts[i].cusumDir === 'up' ? 'rgba(255, 149, 0, 0.18)' : 'rgba(10, 132, 255, 0.16)'
-        ctx.fillRect(x - 3, padT, 6, plotH)
+        const isUp = pts[i].cusumDir === 'up'
+        ctx.save()
+        ctx.setLineDash([3, 3])
+        ctx.strokeStyle = isUp ? 'rgba(255, 149, 0, 0.6)' : 'rgba(10, 132, 255, 0.6)'
+        ctx.lineWidth = 1.2
+        ctx.beginPath()
+        ctx.moveTo(x, padT)
+        ctx.lineTo(x, padT + plotH)
+        ctx.stroke()
+        ctx.restore()
+        if (x - lastTagX > 66) {
+          drawPillTag(
+            ctx,
+            x,
+            padT - 22,
+            isUp ? '升温拐点' : '降温拐点',
+            isUp ? 'rgba(255,149,0,0.2)' : 'rgba(10,132,255,0.2)',
+            isUp ? (isDark ? '#ffc566' : '#a85200') : (isDark ? '#8bc9ff' : '#0056b3'),
+          )
+          lastTagX = x
+        }
       }
     }
 
+    // Historical hindcasts overlay
+    if (showHindcast.value && hindcasts.length > 0) {
+      ctx.save()
+      ctx.setLineDash([4, 4])
+      ctx.strokeStyle = isDark ? 'rgba(167, 139, 250, 0.45)' : 'rgba(124, 58, 237, 0.36)'
+      ctx.lineWidth = 1.3
+      for (const hc of hindcasts) {
+        const startPt = pts[hc.startIndex]
+        if (!startPt || startPt.filtered === null) continue
+        ctx.beginPath()
+        ctx.moveTo(xOf(hc.startIndex), yOf(startPt.filtered))
+        for (const hp of hc.points) {
+          if (hp.idx >= pts.length) break
+          ctx.lineTo(xOf(hp.idx), yOf(hp.value))
+        }
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+
     // Forecast separator
-    const splitX = xOf(pts.length - 1)
+    const splitIdx = pts.length - 1
+    const splitX = xOf(splitIdx)
+    const splitVal = pts[splitIdx]?.filtered ?? (fc[0] ? fc[0].mean : 24)
     ctx.save()
     ctx.setLineDash([4, 4])
-    ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.24)'
+    ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.22)'
     ctx.beginPath()
     ctx.moveTo(splitX, padT)
     ctx.lineTo(splitX, padT + plotH)
     ctx.stroke()
     ctx.restore()
 
-    // Forecast 95% CI cone
+    // Two-tier forecast fan chart (Rule of Two: 95% outer + 50% core)
     if (fc.length > 0) {
+      // Outer 95% fill
       ctx.beginPath()
-      ctx.moveTo(xOf(pts.length - 1), yOf(pts[pts.length - 1].filtered ?? fc[0].mean))
-      for (let i = 0; i < fc.length; i += 1) {
-        ctx.lineTo(xOf(pts.length + i), yOf(fc[i].upper))
-      }
-      for (let i = fc.length - 1; i >= 0; i -= 1) {
-        ctx.lineTo(xOf(pts.length + i), yOf(fc[i].lower))
-      }
+      ctx.moveTo(splitX, yOf(splitVal))
+      for (let i = 0; i < fc.length; i += 1) ctx.lineTo(xOf(pts.length + i), yOf(fc[i].upper))
+      for (let i = fc.length - 1; i >= 0; i -= 1) ctx.lineTo(xOf(pts.length + i), yOf(fc[i].lower))
       ctx.closePath()
-      ctx.fillStyle = 'rgba(0, 122, 255, 0.14)'
+      ctx.fillStyle = isDark ? 'rgba(10, 132, 255, 0.14)' : 'rgba(0, 122, 255, 0.11)'
+      ctx.fill()
+
+      // Outer 95% dashed boundary strokes
+      ctx.save()
+      ctx.setLineDash([3, 3])
+      ctx.strokeStyle = isDark ? 'rgba(10, 132, 255, 0.42)' : 'rgba(0, 122, 255, 0.34)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(splitX, yOf(splitVal))
+      for (let i = 0; i < fc.length; i += 1) ctx.lineTo(xOf(pts.length + i), yOf(fc[i].upper))
+      ctx.moveTo(splitX, yOf(splitVal))
+      for (let i = 0; i < fc.length; i += 1) ctx.lineTo(xOf(pts.length + i), yOf(fc[i].lower))
+      ctx.stroke()
+      ctx.restore()
+
+      // Inner 50% core fill
+      ctx.beginPath()
+      ctx.moveTo(splitX, yOf(splitVal))
+      for (let i = 0; i < fc.length; i += 1) ctx.lineTo(xOf(pts.length + i), yOf(fc[i].upper50))
+      for (let i = fc.length - 1; i >= 0; i -= 1) ctx.lineTo(xOf(pts.length + i), yOf(fc[i].lower50))
+      ctx.closePath()
+      ctx.fillStyle = isDark ? 'rgba(10, 132, 255, 0.28)' : 'rgba(0, 122, 255, 0.22)'
       ctx.fill()
     }
 
-    // Raw temperature curve (breaks on missing)
-    ctx.beginPath()
-    let drawing = false
+    // Build continuous valid segments for Kalman smooth spline
+    const segments = []
+    let curSeg = []
     for (let i = 0; i < pts.length; i += 1) {
-      const val = pts[i].rawTemp
-      if (val === null) {
-        drawing = false
+      const p = pts[i]
+      if (p.missing || p.filtered === null) {
+        if (curSeg.length > 0) {
+          segments.push(curSeg)
+          curSeg = []
+        }
         continue
       }
-      const x = xOf(i)
-      const y = yOf(val)
-      if (!drawing) {
-        ctx.moveTo(x, y)
-        drawing = true
-      } else {
-        ctx.lineTo(x, y)
-      }
+      curSeg.push({ x: xOf(i), y: yOf(p.filtered) })
     }
-    ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.34)' : 'rgba(60,60,67,0.34)'
-    ctx.lineWidth = 1.4
-    ctx.stroke()
+    if (curSeg.length > 0) segments.push(curSeg)
 
-    // Kalman filtered curve
-    ctx.beginPath()
-    drawing = false
+    // Temperature-mapped vertical linear gradient
+    const thermalGrad = ctx.createLinearGradient(0, padT, 0, padT + plotH)
+    thermalGrad.addColorStop(0, '#ff453a')
+    thermalGrad.addColorStop(0.38, '#ff9500')
+    thermalGrad.addColorStop(0.7, '#30b0c7')
+    thermalGrad.addColorStop(1, '#007aff')
+
+    const areaGrad = ctx.createLinearGradient(0, padT, 0, padT + plotH)
+    areaGrad.addColorStop(0, isDark ? 'rgba(255, 149, 0, 0.24)' : 'rgba(255, 149, 0, 0.2)')
+    areaGrad.addColorStop(0.55, isDark ? 'rgba(10, 132, 255, 0.12)' : 'rgba(0, 122, 255, 0.1)')
+    areaGrad.addColorStop(1, 'rgba(0, 122, 255, 0.0)')
+
+    // Area fills under valid segments
+    for (const seg of segments) {
+      if (seg.length < 2) continue
+      ctx.beginPath()
+      traceSmoothSegment(ctx, seg)
+      ctx.lineTo(seg[seg.length - 1].x, padT + plotH)
+      ctx.lineTo(seg[0].x, padT + plotH)
+      ctx.closePath()
+      ctx.fillStyle = areaGrad
+      ctx.fill()
+    }
+
+    // Raw residual whiskers + translucent dots
     for (let i = 0; i < pts.length; i += 1) {
-      const val = pts[i].filtered
-      if (val === null) {
-        drawing = false
-        continue
-      }
+      const p = pts[i]
+      if (p.rawTemp === null) continue
       const x = xOf(i)
-      const y = yOf(val)
-      if (!drawing) {
-        ctx.moveTo(x, y)
-        drawing = true
-      } else {
-        ctx.lineTo(x, y)
+      const yr = yOf(p.rawTemp)
+      if (showResiduals.value && p.filtered !== null) {
+        const yf = yOf(p.filtered)
+        ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.22)' : 'rgba(60,60,67,0.22)'
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.moveTo(x, yr)
+        ctx.lineTo(x, yf)
+        ctx.stroke()
       }
+      ctx.fillStyle = isDark ? 'rgba(255,255,255,0.42)' : 'rgba(60,60,67,0.4)'
+      ctx.beginPath()
+      ctx.arc(x, yr, 2.2, 0, Math.PI * 2)
+      ctx.fill()
     }
-    ctx.strokeStyle = '#007aff'
-    ctx.lineWidth = 2.4
-    ctx.stroke()
 
-    // Forecast mean dashed curve
+    // Smooth Kalman thermal curve
+    ctx.strokeStyle = thermalGrad
+    ctx.lineWidth = 2.8
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    for (const seg of segments) {
+      ctx.beginPath()
+      traceSmoothSegment(ctx, seg)
+      ctx.stroke()
+    }
+
+    // Forecast mean dashed curve + pulsing endpoints
     if (fc.length > 0) {
       ctx.save()
       ctx.setLineDash([6, 4])
       ctx.beginPath()
-      ctx.moveTo(xOf(pts.length - 1), yOf(pts[pts.length - 1].filtered ?? fc[0].mean))
-      for (let i = 0; i < fc.length; i += 1) {
-        ctx.lineTo(xOf(pts.length + i), yOf(fc[i].mean))
-      }
+      ctx.moveTo(splitX, yOf(splitVal))
+      for (let i = 0; i < fc.length; i += 1) ctx.lineTo(xOf(pts.length + i), yOf(fc[i].mean))
       ctx.strokeStyle = '#0a84ff'
-      ctx.lineWidth = 2.2
+      ctx.lineWidth = 2.3
       ctx.stroke()
       ctx.restore()
+
+      const pulse = prefersReducedMotion ? 1 : 0.72 + Math.sin(pulsePhase) * 0.28
+      const endX = xOf(pts.length + fc.length - 1)
+      const endY = yOf(fc[fc.length - 1].mean)
+
+      ctx.fillStyle = `rgba(10, 132, 255, ${0.22 * pulse})`
+      ctx.beginPath()
+      ctx.arc(splitX, yOf(splitVal), 8 + pulse * 3, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#0a84ff'
+      ctx.beginPath()
+      ctx.arc(splitX, yOf(splitVal), 4.2, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 1.6
+      ctx.stroke()
+
+      ctx.fillStyle = `rgba(10, 132, 255, ${0.2 * pulse})`
+      ctx.beginPath()
+      ctx.arc(endX, endY, 7 + pulse * 2.5, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#0a84ff'
+      ctx.beginPath()
+      ctx.arc(endX, endY, 3.6, 0, Math.PI * 2)
+      ctx.fill()
     }
 
-    // Hover cursor
-    if (hoverIdx.value !== null && hoverIdx.value < pts.length) {
-      const hx = xOf(hoverIdx.value)
-      ctx.strokeStyle = 'rgba(0, 122, 255, 0.5)'
-      ctx.lineWidth = 1
+    // Hover Lollipop indicator
+    if (hoverSlot.value !== null && hoverSlot.value < total) {
+      const hx = xOf(hoverSlot.value)
+      ctx.save()
+      ctx.setLineDash([3, 3])
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.45)' : 'rgba(0,122,255,0.5)'
+      ctx.lineWidth = 1.2
       ctx.beginPath()
       ctx.moveTo(hx, padT)
       ctx.lineTo(hx, padT + plotH)
       ctx.stroke()
+      ctx.restore()
+
+      let hy = null
+      if (hoverSlot.value < pts.length && pts[hoverSlot.value].filtered !== null) {
+        hy = yOf(pts[hoverSlot.value].filtered)
+      } else if (hoverSlot.value >= pts.length) {
+        hy = yOf(fc[hoverSlot.value - pts.length].mean)
+      }
+      if (hy !== null) {
+        ctx.fillStyle = 'rgba(0, 122, 255, 0.24)'
+        ctx.beginPath()
+        ctx.arc(hx, hy, 9, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.fillStyle = '#0a84ff'
+        ctx.beginPath()
+        ctx.arc(hx, hy, 4.5, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 2
+        ctx.stroke()
+      }
     }
 
     // X labels
     ctx.fillStyle = textColor
     ctx.textAlign = 'center'
     ctx.textBaseline = 'top'
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif'
     ctx.fillText('观测窗口', padL + (pts.length / total) * plotW * 0.5, padT + plotH + 6)
-    ctx.fillText('+30s 预测', splitX + (fc.length / total) * plotW * 0.5, padT + plotH + 6)
+    ctx.fillText('+30s 双层概率扇形预测', splitX + (fc.length / total) * plotW * 0.5, padT + plotH + 6)
   }
 
-  // Lux sub-chart
+  // ===== Track 2: Synchronized CUSUM Drift Track =====
+  const cc = setupCanvas(cusumCanvasRef.value, cusumWrapRef.value)
+  if (cc && total > 1) {
+    const { ctx, w, h } = cc
+    ctx.clearRect(0, 0, w, h)
+    const padT = 12
+    const padB = 14
+    const plotW = w - padL - padR
+    const plotH = h - padT - padB
+    const xOf = (idx) => padL + (idx / (total - 1)) * plotW
+
+    const maxPeak = Math.max(
+      params.hThresh * 1.35,
+      ...pts.map((p) => Math.max(p.sPosPeak ?? p.sPos, p.sNegPeak ?? p.sNeg)),
+    )
+    const yOf = (val) => padT + (1 - Math.min(val, maxPeak) / maxPeak) * plotH
+    const hy = yOf(params.hThresh)
+
+    // Highlight exceed zone above h
+    ctx.fillStyle = 'rgba(255, 59, 48, 0.08)'
+    ctx.fillRect(padL, padT, plotW, Math.max(0, hy - padT))
+
+    // Threshold line h
+    ctx.save()
+    ctx.setLineDash([5, 4])
+    ctx.strokeStyle = 'rgba(255, 59, 48, 0.72)'
+    ctx.lineWidth = 1.2
+    ctx.beginPath()
+    ctx.moveTo(padL, hy)
+    ctx.lineTo(w - padR, hy)
+    ctx.stroke()
+    ctx.restore()
+
+    ctx.fillStyle = textColor
+    ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif'
+    ctx.textAlign = 'right'
+    ctx.fillText(`h ${params.hThresh.toFixed(1)}`, padL - 6, hy + 3)
+    ctx.fillText('0', padL - 6, padT + plotH)
+
+    // S+ fill & curve
+    ctx.beginPath()
+    ctx.moveTo(xOf(0), padT + plotH)
+    for (let i = 0; i < pts.length; i += 1) ctx.lineTo(xOf(i), yOf(pts[i].sPosPeak ?? pts[i].sPos))
+    ctx.lineTo(xOf(pts.length - 1), padT + plotH)
+    ctx.closePath()
+    ctx.fillStyle = 'rgba(255, 149, 0, 0.16)'
+    ctx.fill()
+
+    ctx.beginPath()
+    for (let i = 0; i < pts.length; i += 1) {
+      const x = xOf(i)
+      const y = yOf(pts[i].sPosPeak ?? pts[i].sPos)
+      if (i === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.strokeStyle = '#ff9500'
+    ctx.lineWidth = 1.8
+    ctx.stroke()
+
+    // S- curve
+    ctx.beginPath()
+    for (let i = 0; i < pts.length; i += 1) {
+      const x = xOf(i)
+      const y = yOf(pts[i].sNegPeak ?? pts[i].sNeg)
+      if (i === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.strokeStyle = '#0a84ff'
+    ctx.lineWidth = 1.6
+    ctx.stroke()
+
+    if (hoverSlot.value !== null && hoverSlot.value < total) {
+      const hx = xOf(hoverSlot.value)
+      ctx.save()
+      ctx.setLineDash([3, 3])
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,122,255,0.45)'
+      ctx.beginPath()
+      ctx.moveTo(hx, padT)
+      ctx.lineTo(hx, padT + plotH)
+      ctx.stroke()
+      ctx.restore()
+    }
+  }
+
+  // ===== Track 3: Synchronized BH1750 Lux Area Track =====
   const lc = setupCanvas(luxCanvasRef.value, luxWrapRef.value)
   if (lc && total > 1) {
     const { ctx, w, h } = lc
     ctx.clearRect(0, 0, w, h)
-    const padL = 46
-    const padR = 16
     const padT = 10
-    const padB = 18
+    const padB = 16
     const plotW = w - padL - padR
     const plotH = h - padT - padB
     const maxLux = Math.max(1000, ...pts.map((p) => p.lux ?? 0))
@@ -537,30 +880,62 @@ function drawCharts() {
     ctx.fillText(`${maxLux}`, padL - 6, padT + 8)
     ctx.fillText('0', padL - 6, padT + plotH)
 
-    ctx.beginPath()
-    let drawing = false
+    const luxGrad = ctx.createLinearGradient(0, padT, 0, padT + plotH)
+    luxGrad.addColorStop(0, 'rgba(255, 196, 46, 0.32)')
+    luxGrad.addColorStop(1, 'rgba(255, 149, 0, 0.02)')
+
+    const luxSegs = []
+    let curLux = []
     for (let i = 0; i < pts.length; i += 1) {
-      const val = pts[i].lux
-      if (val === null) {
-        drawing = false
+      if (pts[i].lux === null) {
+        if (curLux.length > 0) {
+          luxSegs.push(curLux)
+          curLux = []
+        }
         continue
       }
-      const x = xOf(i)
-      const y = yOf(val)
-      if (!drawing) {
-        ctx.moveTo(x, y)
-        drawing = true
-      } else {
-        ctx.lineTo(x, y)
-      }
+      curLux.push({ x: xOf(i), y: yOf(pts[i].lux) })
     }
-    ctx.strokeStyle = '#ff9500'
-    ctx.lineWidth = 2
-    ctx.stroke()
+    if (curLux.length > 0) luxSegs.push(curLux)
+
+    for (const seg of luxSegs) {
+      if (seg.length >= 2) {
+        ctx.beginPath()
+        traceSmoothSegment(ctx, seg)
+        ctx.lineTo(seg[seg.length - 1].x, padT + plotH)
+        ctx.lineTo(seg[0].x, padT + plotH)
+        ctx.closePath()
+        ctx.fillStyle = luxGrad
+        ctx.fill()
+      }
+      ctx.beginPath()
+      traceSmoothSegment(ctx, seg)
+      ctx.strokeStyle = '#ff9f0a'
+      ctx.lineWidth = 2
+      ctx.stroke()
+    }
+
+    if (hoverSlot.value !== null && hoverSlot.value < total) {
+      const hx = xOf(hoverSlot.value)
+      ctx.save()
+      ctx.setLineDash([3, 3])
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,122,255,0.45)'
+      ctx.beginPath()
+      ctx.moveTo(hx, padT)
+      ctx.lineTo(hx, padT + plotH)
+      ctx.stroke()
+      ctx.restore()
+    }
   }
 }
 
-watch([analysis, () => workbenchStore.theme, hoverIdx], () => {
+function animatePulse() {
+  pulsePhase += 0.06
+  drawCharts()
+  rafId = requestAnimationFrame(animatePulse)
+}
+
+watch([analysis, () => workbenchStore.theme, hoverSlot, showHindcast, showResiduals], () => {
   drawCharts()
 })
 
@@ -572,6 +947,9 @@ onMounted(() => {
       pushNextSample()
     }
   }, 1000)
+  if (!prefersReducedMotion) {
+    rafId = requestAnimationFrame(animatePulse)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -579,6 +957,10 @@ onBeforeUnmount(() => {
   if (tickTimer) {
     clearInterval(tickTimer)
     tickTimer = null
+  }
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId)
+    rafId = null
   }
 })
 </script>
@@ -640,7 +1022,7 @@ onBeforeUnmount(() => {
 .chart-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .chart-card-head {
@@ -654,15 +1036,40 @@ onBeforeUnmount(() => {
 .chart-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
-  font-size: 0.78rem;
+  gap: 11px;
+  font-size: 0.76rem;
   color: var(--ink-soft);
+}
+
+.chart-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mini-toggle {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-muted);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 160ms ease;
+}
+
+.mini-toggle--on {
+  background: var(--accent-soft);
+  border-color: rgba(0, 122, 255, 0.35);
+  color: var(--ios-blue);
 }
 
 .legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .leg-dot {
@@ -671,20 +1078,27 @@ onBeforeUnmount(() => {
   border-radius: 3px;
 }
 
-.leg-raw { background: rgba(120, 120, 128, 0.55); }
-.leg-kf { background: #007aff; }
-.leg-fc { background: rgba(0, 122, 255, 0.35); border: 1px dashed #0a84ff; }
+.leg-raw { background: rgba(120, 120, 128, 0.55); border-radius: 50%; }
+.leg-kf { background: linear-gradient(135deg, #007aff, #ff9500); }
+.leg-fc50 { background: rgba(0, 122, 255, 0.38); }
+.leg-fc95 { background: rgba(0, 122, 255, 0.16); border: 1px dashed #0a84ff; }
 .leg-miss { background: rgba(255, 59, 48, 0.35); }
-.leg-cusum { background: #ff9500; }
 
 .canvas-wrap {
   position: relative;
   width: 100%;
-  height: 290px;
+}
+
+.canvas-wrap--temp {
+  height: 298px;
+}
+
+.canvas-wrap--cusum {
+  height: 112px;
 }
 
 .canvas-wrap--lux {
-  height: 120px;
+  height: 104px;
 }
 
 .env-canvas {
@@ -696,7 +1110,7 @@ onBeforeUnmount(() => {
 .subchart-head {
   display: flex;
   justify-content: space-between;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 600;
   color: var(--ink-soft);
   padding-top: 6px;
@@ -705,7 +1119,7 @@ onBeforeUnmount(() => {
 
 .env-tooltip {
   position: absolute;
-  min-width: 156px;
+  min-width: 178px;
   padding: 10px 12px;
   border-radius: 14px;
   color: #f5f5f7;
