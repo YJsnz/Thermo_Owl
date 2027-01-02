@@ -11,10 +11,8 @@
 #define DHT11_RESP_HIGH_TIMEOUT_US    140u
 #define DHT11_BIT_LOW_MIN_US          25u
 #define DHT11_BIT_LOW_TIMEOUT_US      110u
-/* Hi3861 LOS_GetCpuCycle polling (~3.7 us/poll) shifts logic-0 high pulses
- * to 14..18 us; 10 us keeps glitch (<10 us) and deadband (41..53 us) guards. */
-#define DHT11_BIT_ZERO_MIN_US         10u
-#define DHT11_BIT_ZERO_MAX_US         40u
+#define DHT11_BIT_ZERO_MIN_US         OWL_DHT11_DEFAULT_ZERO_MIN_US
+#define DHT11_BIT_ZERO_MAX_US         OWL_DHT11_MAX_ZERO_MIN_US
 #define DHT11_BIT_ONE_MIN_US          54u
 #define DHT11_BIT_ONE_MAX_US          110u
 #define DHT11_BIT_HIGH_TIMEOUT_US     120u
@@ -80,13 +78,27 @@ int OwlDht11Init(OwlDht11 *dev, const OwlDht11Hal *hal,
         dev->min_interval_ms = min_interval_ms;
     }
     dev->start_low_ms = OWL_DHT11_DEFAULT_START_LOW_MS;
+    dev->bit_zero_min_us = DHT11_BIT_ZERO_MIN_US;
     dev->hal.set_input_pullup(dev->hal.ctx);
     return 0;
 }
 
-OwlDht11Status OwlDht11DecodePulses(const uint32_t high_us[40], uint8_t out_raw[5])
+int OwlDht11SetBitZeroMinUs(OwlDht11 *dev, uint32_t min_us)
 {
-    if (!high_us || !out_raw) {
+    if (!dev || min_us < OWL_DHT11_MIN_ZERO_MIN_US || min_us > DHT11_BIT_ZERO_MAX_US) {
+        return -1;
+    }
+    dev->bit_zero_min_us = min_us;
+    return 0;
+}
+
+OwlDht11Status OwlDht11DecodePulsesWithMin(const uint32_t high_us[40],
+                                           uint32_t zero_min_us,
+                                           uint8_t out_raw[5])
+{
+    if (!high_us || !out_raw ||
+        zero_min_us < OWL_DHT11_MIN_ZERO_MIN_US ||
+        zero_min_us > DHT11_BIT_ZERO_MAX_US) {
         return OWL_DHT11_IO_ERROR;
     }
     memset(out_raw, 0, 5u);
@@ -98,14 +110,19 @@ OwlDht11Status OwlDht11DecodePulses(const uint32_t high_us[40], uint8_t out_raw[
         out_raw[i / 8u] <<= 1u;
         if (w >= DHT11_BIT_ONE_MIN_US) {
             out_raw[i / 8u] |= 1u;
-        } else if (w >= DHT11_BIT_ZERO_MIN_US && w <= DHT11_BIT_ZERO_MAX_US) {
+        } else if (w >= zero_min_us && w <= DHT11_BIT_ZERO_MAX_US) {
             /* valid logic 0 */
         } else {
-            /* glitch (<16 us) or ambiguous deadband (41..53 us) */
+            /* glitch (<zero_min_us) or ambiguous deadband (41..53 us) */
             return OWL_DHT11_BAD_DATA;
         }
     }
     return OWL_DHT11_OK;
+}
+
+OwlDht11Status OwlDht11DecodePulses(const uint32_t high_us[40], uint8_t out_raw[5])
+{
+    return OwlDht11DecodePulsesWithMin(high_us, DHT11_BIT_ZERO_MIN_US, out_raw);
 }
 
 OwlDht11Status OwlDht11DecodeFrame(const uint8_t raw[5], OwlDht11Reading *out)
@@ -306,7 +323,7 @@ OwlDht11Status OwlDht11Read(OwlDht11 *dev,
         dev->stats.timeout_count++;
         dev->stats.consecutive_failures++;
     } else {
-        st = OwlDht11DecodePulses(high_us, reading.raw);
+        st = OwlDht11DecodePulsesWithMin(high_us, dev->bit_zero_min_us, reading.raw);
         if (st == OWL_DHT11_TIMEOUT) {
             reading.flags = OWL_INVALID | OWL_TIMEOUT;
             dev->stats.timeout_count++;

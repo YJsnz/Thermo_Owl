@@ -1,4 +1,10 @@
-# 双板整机联调实测记录
+# 双板整机硬件台架联调摘要
+
+> **验证边界与固件说明（重要）**：
+> - 本文档为**临时台架固件的硬件接线与外设通路摘要**，**不是**正式分片串口协议、九线程调度或整机长期运行的最终验收记录。
+> - 本次台架验证运行的是仓库外临时单测固件（小熊派侧临时环境采集台架 `thermo_env_test`，基于 BearPi SDK `275854412f9d3f1b8fae62aeef25b81095b449ac`；ESP32 侧临时彩屏/红外/云台/UART2 台架 `esp32_ir_test`，基于 Arduino-ESP32 `4.0.0`），本 PR **不包含**上述临时台架源码及未脱敏原始串口抓包文件。
+> - 本 PR 仅交付：① 固化后的整机 SVG 接线图与引脚约束文档；② `firmware/drivers/dht11.{h,c}` 的平台显式容差接口（默认仍严格保持 `16 µs`，仅经验证的 Hi3861 HAL 通过 `OwlDht11SetBitZeroMinUs(..., OWL_DHT11_HI3861_ZERO_MIN_US)` 启用 `10 µs`；`esp32/` 目录下两份独立驱动副本保持原 `16 µs` 未改）；③ 下述硬件接线排障摘要。
+> - 后续正式固件 PR 须落地记录中的 Hi3861 DHT11 HAL、ESP32 `Serial2` `GPIO_FLOATING` 初始化与正式分片协议，并另行归档完整双端原始串口日志以完成正式验收。
 
 ## 硬件与连接基线
 - **BearPi-HM Nano（新板）**：`COM13` @ `115200 8N1`，SDK 提交 `275854412f9d3f1b8fae62aeef25b81095b449ac`
@@ -30,7 +36,7 @@
 ## 关键排障记录
 1. **Hi3861 `DHT11` 时序差异**：
    - Hi3861 上 `hi_get_us()` 走粗糙 `clock_gettime`，`mcycle` 未走计数，改用 `osKernelGetTickCount()`（ms）+ 原生 `LOS_GetCpuCycle()`（40 MHz `g_osSysClock`）并配合 `osDelay(+1 tick)` 对齐新 tick 起点、`IoSetPull` 初始化单次配置与 `hi_int_lock()` 屏蔽 Wi-Fi 硬件中断。
-   - 波形实测 `rl=79 µs`、`rh=81 µs`、`bl=50..58 µs`、`1` 位 `63..64 µs`、`0` 位 `14..18 µs`（因 `LOS_GetCpuCycle` 单次轮询约 `3.7 µs` 偏移）。将 `DHT11_BIT_ZERO_MIN_US` 从 `16u` 调整为 `10u` 后，`dht=0` 稳定读出有效帧。
+   - 波形实测 `rl=79 µs`、`rh=81 µs`、`bl=50..58 µs`、`1` 位 `63..64 µs`、`0` 位 `14..18 µs`（因 `LOS_GetCpuCycle` 单次轮询约 `3.7 µs` 偏移）。驱动默认仍保持严格的 `16 µs` 零位下限，在 Hi3861 HAL 中显式调用 `OwlDht11SetBitZeroMinUs(&dev, OWL_DHT11_HI3861_ZERO_MIN_US)`（`10 µs`）后，`dht=0` 稳定读出有效帧。
 2. **Hi3861 `IO06` 启动模式冲突**：
    - `ESP32 Serial2` 默认启用 `D26 (RX)` 内部上拉，导致小熊派 `IO06` 复位采样为高电平而误入 `JTAG_MODE`（`POW` 灯亮但 `UART0` 无输出、无法烧录）。
    - 在 ESP32 `Serial2.begin(...)` 后立即执行 `gpio_set_pull_mode(GPIO_NUM_26, GPIO_FLOATING)` 后彻底恢复，不拔线即可正常复位并双向通信。

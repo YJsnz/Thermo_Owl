@@ -229,14 +229,15 @@ static void test_waveform_wrap_and_errors(void)
     uint8_t dummy_raw[5];
     assert(OwlDht11DecodePulses(deadband, dummy_raw) == OWL_DHT11_BAD_DATA);
 
-    /* 8b. Hi3861 polling shifts logic-0 high pulses to 14 us (valid); 8 us glitch rejected */
+    /* 8b. Default pulse decoder keeps strict 16 us guard; explicit Hi3861 min (10 us) accepts 14 us and rejects 8 us */
     uint32_t hi3861_zero[40];
     for (unsigned i = 0; i < 40u; ++i) {
         hi3861_zero[i] = 14u;
     }
-    assert(OwlDht11DecodePulses(hi3861_zero, dummy_raw) == OWL_DHT11_OK);
-    hi3861_zero[3] = 8u;
     assert(OwlDht11DecodePulses(hi3861_zero, dummy_raw) == OWL_DHT11_BAD_DATA);
+    assert(OwlDht11DecodePulsesWithMin(hi3861_zero, OWL_DHT11_HI3861_ZERO_MIN_US, dummy_raw) == OWL_DHT11_OK);
+    hi3861_zero[3] = 8u;
+    assert(OwlDht11DecodePulsesWithMin(hi3861_zero, OWL_DHT11_HI3861_ZERO_MIN_US, dummy_raw) == OWL_DHT11_BAD_DATA);
 
     /* 9. Late edge match after timeout (single read_pin costs 1000 us > 60 us timeout) must timeout */
     fake.count = 0u;
@@ -260,10 +261,104 @@ static void test_waveform_wrap_and_errors(void)
     assert(reading.flags == (OWL_INVALID | OWL_IO_ERROR));
 }
 
+static void load_custom_zero_waveform(FakeDhtHal *f, const uint8_t raw[5],
+                                      uint32_t zero_high_us, uint32_t one_high_us,
+                                      uint32_t start_us)
+{
+    f->count = 0u;
+    f->idx = 0u;
+    f->now = start_us;
+    f->now_step = 1u;
+    f->current_level = 1;
+    f->force_io_err = 0;
+
+    uint32_t cur = start_us + 20000u;
+    push_edge(f, 0, 30u, &cur);
+    push_edge(f, 1, 80u, &cur);
+    push_edge(f, 0, 80u, &cur);
+
+    for (unsigned i = 0; i < 40u; ++i) {
+        uint8_t bit = (uint8_t)((raw[i / 8u] >> (7u - (i % 8u))) & 1u);
+        push_edge(f, 1, 50u, &cur);
+        push_edge(f, 0, bit ? one_high_us : zero_high_us, &cur);
+    }
+    push_edge(f, 1, 50u, &cur);
+}
+
+static void test_platform_zero_min_tolerance(void)
+{
+    FakeDhtHal fake;
+    memset(&fake, 0, sizeof(fake));
+    OwlDht11Hal hal = {
+        fake_low, fake_pullup, fake_read_pin, fake_delay_ms, fake_now_us, &fake
+    };
+    OwlDht11 dev;
+    OwlSample ts, rs;
+    OwlDht11Reading reading;
+    uint32_t t_ms = 1000u;
+
+    assert(OwlDht11Init(&dev, &hal, 88u, 2000u) == 0);
+    assert(dev.bit_zero_min_us == OWL_DHT11_DEFAULT_ZERO_MIN_US);
+    assert(OwlDht11SetBitZeroMinUs(NULL, OWL_DHT11_HI3861_ZERO_MIN_US) == -1);
+    assert(OwlDht11SetBitZeroMinUs(&dev, 9u) == -1);
+    assert(OwlDht11SetBitZeroMinUs(&dev, 41u) == -1);
+
+    /* Mixed real-world frame: 23.8 C, 10 %RH (with valid checksum) */
+    uint8_t mixed_raw[5] = {10u, 0u, 23u, 8u, (uint8_t)(10u + 0u + 23u + 8u)};
+    /* Valid 0.00 C frame: 45 %RH, 0.0 C */
+    uint8_t zero_c_raw[5] = {45u, 0u, 0u, 0u, 45u};
+    /* All-zero short-pulse frame (would yield bogus 0 C / 0 %RH if accepted) */
+    uint8_t all_zero_raw[5] = {0u, 0u, 0u, 0u, 0u};
+
+    /* 1. Default mode (16 us): rejects 10..15 us short pulses end-to-end */
+    for (uint32_t w = 10u; w <= 15u; ++w) {
+        load_custom_zero_waveform(&fake, all_zero_raw, w, 64u, 1000u);
+        assert(OwlDht11Read(&dev, t_ms, &ts, &rs, &reading) == OWL_DHT11_BAD_DATA);
+        assert(!OwlSampleUsable(&ts) && !OwlSampleUsable(&rs));
+        t_ms += 2500u;
+
+        load_custom_zero_waveform(&fake, mixed_raw, w, 64u, 1000u);
+        assert(OwlDht11Read(&dev, t_ms, &ts, &rs, &reading) == OWL_DHT11_BAD_DATA);
+        assert(!OwlSampleUsable(&ts) && !OwlSampleUsable(&rs));
+        t_ms += 2500u;
+    }
+
+    /* 2. Default mode still accepts legitimate 0.00 C with standard 26 us zero bits */
+    load_custom_zero_waveform(&fake, zero_c_raw, 26u, 70u, 1000u);
+    assert(OwlDht11Read(&dev, t_ms, &ts, &rs, &reading) == OWL_DHT11_OK);
+    assert(OwlSampleUsable(&ts) && ts.value == 0 && ts.flags == 0u);
+    assert(OwlSampleUsable(&rs) && rs.value == 45 && rs.flags == 0u);
+    t_ms += 2500u;
+
+    /* 3. Explicit Hi3861 mode (10 us): accepts measured 14..18 us zero bits */
+    assert(OwlDht11SetBitZeroMinUs(&dev, OWL_DHT11_HI3861_ZERO_MIN_US) == 0);
+    for (uint32_t w = 14u; w <= 18u; ++w) {
+        load_custom_zero_waveform(&fake, mixed_raw, w, 64u, 1000u);
+        assert(OwlDht11Read(&dev, t_ms, &ts, &rs, &reading) == OWL_DHT11_OK);
+        assert(OwlSampleUsable(&ts) && ts.value == 2380 && ts.flags == 0u);
+        assert(OwlSampleUsable(&rs) && rs.value == 10 && rs.flags == 0u);
+        t_ms += 2500u;
+    }
+
+    /* 4. Hi3861 mode preserves valid 0.00 C and rejects <10 us glitches (8..9 us) */
+    load_custom_zero_waveform(&fake, zero_c_raw, 14u, 64u, 1000u);
+    assert(OwlDht11Read(&dev, t_ms, &ts, &rs, &reading) == OWL_DHT11_OK);
+    assert(OwlSampleUsable(&ts) && ts.value == 0 && ts.flags == 0u);
+    t_ms += 2500u;
+
+    for (uint32_t w = 8u; w <= 9u; ++w) {
+        load_custom_zero_waveform(&fake, mixed_raw, w, 64u, 1000u);
+        assert(OwlDht11Read(&dev, t_ms, &ts, &rs, &reading) == OWL_DHT11_BAD_DATA);
+        assert(!OwlSampleUsable(&ts) && !OwlSampleUsable(&rs));
+        t_ms += 2500u;
+    }
+}
+
 int main(void)
 {
     test_decode_frame_cases();
     test_waveform_wrap_and_errors();
+    test_platform_zero_min_tolerance();
     puts("DHT11 driver: OK");
     return 0;
 }
