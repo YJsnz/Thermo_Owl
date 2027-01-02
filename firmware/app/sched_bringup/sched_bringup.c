@@ -184,6 +184,7 @@ static int StartOledDisplay(void)
 
 static void hw_init_bearpi(void)
 {
+    if (g_hw_ready) return;
     g_tick_hz = osKernelGetTickFreq();
     if (g_tick_hz == 0u) g_tick_hz = 100u;
     if (g_osSysClock >= 1000000u) {
