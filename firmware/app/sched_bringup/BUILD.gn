@@ -1,0 +1,28 @@
+# Copy the referenced firmware directories into sample/thermo_sched_bringup/.
+static_library("thermo_sched_bringup") {
+  sources = [
+    "app/sched_bringup/sched_bringup.c",
+    "platform/openharmony/osal_openharmony.c",
+    "runtime/task_manager.c",
+    "runtime/task_config.c",
+    "runtime/task_runtime.c",
+    "runtime/ads_bridge.c",
+    "runtime/owl_shared_state.c",
+    "ads/ads_heap.c",
+    "ads/sched_core.c",
+    "ads/sched_common.c",
+    "ads/sched_fifo.c",
+    "ads/sched_fp.c",
+    "ads/sched_edf.c",
+    "ads/sched_ads.c",
+  ]
+  defines = [ "THERMO_OWL_OPENHARMONY" ]
+  include_dirs = [
+    "//utils/native/lite/include",
+    "//kernel/liteos_m/components/cmsis/2.0",
+    "//base/iot_hardware/interfaces/kits/wifiiot_lite",
+    "include",
+    "runtime",
+    "ads",
+  ]
+}

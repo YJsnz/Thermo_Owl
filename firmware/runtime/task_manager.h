@@ -20,9 +20,10 @@
  */
 typedef struct {
     const char *name;
-    int  (*on_task_ready)(uint16_t task_id, void *ctx);              /* 返回 OWL_OK 放行本次执行 */
-    void (*on_task_done) (uint16_t task_id, uint32_t exec_ms, void *ctx);
+    int      (*on_task_ready)(uint16_t task_id, void *ctx);              /* 返回 OWL_OK 放行本次执行 */
+    void     (*on_task_done) (uint16_t task_id, uint32_t exec_ms, void *ctx);
     void *ctx;
+    uint32_t (*get_period_ms)(uint16_t task_id, void *ctx);              /* 可选：放在 ctx 之后以保持 M1 四元素位置初始化兼容；0 或 NULL 回退 desc.period_ms */
 } task_sched_ops_t;
 
 /*
