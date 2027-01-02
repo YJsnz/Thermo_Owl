@@ -1,7 +1,7 @@
 /**
  * Pure parser for /api/v1/thermal-scan/state responses.
  * Uses explicit done/total counters (never pre-allocated points.length) and
- * separates running, completed, cancelled, failed, and idle terminal states.
+ * separates running, partial, completed, cancelled, failed, and idle states.
  */
 export function parseThermalScanState(state) {
   if (!state || typeof state !== 'object') {
@@ -44,10 +44,19 @@ export function parseThermalScanState(state) {
 }
 
 /**
+ * Check real server /api/v1/thermal-scan/stop response contract.
+ * HTTP 200 with device_confirmed:false (e.g. not_connected / timeout) is NOT confirmed.
+ */
+export function isStopConfirmed(res) {
+  return Boolean(res && res.device_confirmed === true)
+}
+
+/**
  * Serialized scan lifecycle controller.
  * States: IDLE -> STARTING -> RUNNING -> STOPPING -> IDLE | UNKNOWN.
- * Never permits a new start() while STARTING, RUNNING, STOPPING, or UNKNOWN.
- * Compensating STOP calls are strictly awaited before releasing back to IDLE.
+ * - Deduplicates concurrent stop() calls via a single shared inFlightStop promise.
+ * - Requires device_confirmed === true on STOP responses before releasing to IDLE.
+ * - Treats start() timeouts/network errors (non-4xx) as UNKNOWN instead of IDLE.
  */
 export function createScanLifecycleController({
   getPhase,
@@ -56,63 +65,89 @@ export function createScanLifecycleController({
   stopApi,
 }) {
   let cancelRequested = false
+  let inFlightStop = null
+  let opGen = 0
+
+  async function runStopInternal(gen) {
+    setPhase('STOPPING')
+    try {
+      const res = await stopApi()
+      if (gen !== opGen) {
+        return { ok: false, reason: 'superseded', phase: getPhase() }
+      }
+      if (!isStopConfirmed(res)) {
+        setPhase('UNKNOWN')
+        return { ok: false, reason: 'unconfirmed', phase: 'UNKNOWN', response: res }
+      }
+      setPhase('IDLE')
+      return { ok: true, phase: 'IDLE', response: res }
+    } catch (err) {
+      if (gen !== opGen) {
+        return { ok: false, reason: 'superseded', phase: getPhase() }
+      }
+      setPhase('UNKNOWN')
+      return { ok: false, reason: 'stop_failed', phase: 'UNKNOWN', error: err }
+    } finally {
+      if (gen === opGen) {
+        inFlightStop = null
+      }
+    }
+  }
 
   async function start(payload) {
     if (getPhase() !== 'IDLE') {
       return { ok: false, reason: 'busy', phase: getPhase() }
     }
+    const gen = ++opGen
     cancelRequested = false
     setPhase('STARTING')
     try {
       const result = await startApi(payload)
       if (cancelRequested) {
-        setPhase('STOPPING')
-        try {
-          await stopApi()
-          setPhase('IDLE')
-          return { ok: false, reason: 'cancelled', phase: 'IDLE' }
-        } catch (stopErr) {
-          setPhase('UNKNOWN')
-          return { ok: false, reason: 'stop_failed', phase: 'UNKNOWN', error: stopErr }
+        if (!inFlightStop) {
+          inFlightStop = runStopInternal(gen)
         }
+        const stopRes = await inFlightStop
+        return stopRes.ok
+          ? { ok: false, reason: 'cancelled', phase: 'IDLE' }
+          : { ok: false, reason: stopRes.reason, phase: stopRes.phase, error: stopRes.error }
       }
       setPhase('RUNNING')
       return { ok: true, result, phase: 'RUNNING' }
     } catch (err) {
       if (cancelRequested) {
-        setPhase('STOPPING')
-        try {
-          await stopApi()
-          setPhase('IDLE')
-          return { ok: false, reason: 'cancelled', phase: 'IDLE' }
-        } catch (stopErr) {
-          setPhase('UNKNOWN')
-          return { ok: false, reason: 'stop_failed', phase: 'UNKNOWN', error: stopErr }
+        if (!inFlightStop) {
+          inFlightStop = runStopInternal(gen)
         }
+        const stopRes = await inFlightStop
+        return stopRes.ok
+          ? { ok: false, reason: 'cancelled', phase: 'IDLE' }
+          : { ok: false, reason: stopRes.reason, phase: stopRes.phase, error: stopRes.error }
       }
-      setPhase('IDLE')
-      return { ok: false, reason: 'start_failed', phase: 'IDLE', error: err }
+      const status = Number(err?.status ?? 0)
+      if (status >= 400 && status < 500) {
+        // Explicit client/validation rejection: server did not start scanning.
+        setPhase('IDLE')
+        return { ok: false, reason: 'start_failed', phase: 'IDLE', error: err }
+      }
+      // Network error or timeout: server may have started scanning -> UNKNOWN.
+      setPhase('UNKNOWN')
+      return { ok: false, reason: 'start_unknown', phase: 'UNKNOWN', error: err }
     }
   }
 
-  async function stop() {
+  function stop() {
     const cur = getPhase()
-    if (cur === 'IDLE') return { ok: true, phase: 'IDLE' }
+    if (cur === 'IDLE') return Promise.resolve({ ok: true, phase: 'IDLE' })
     cancelRequested = true
+    if (inFlightStop) return inFlightStop
     if (cur === 'STARTING') {
-      // Wait for start() to finish and run its awaited compensating STOP.
       setPhase('STOPPING')
-      return { ok: true, phase: 'STOPPING', deferred: true }
+      return Promise.resolve({ ok: true, phase: 'STOPPING', deferred: true })
     }
-    setPhase('STOPPING')
-    try {
-      await stopApi()
-      setPhase('IDLE')
-      return { ok: true, phase: 'IDLE' }
-    } catch (err) {
-      setPhase('UNKNOWN')
-      return { ok: false, phase: 'UNKNOWN', error: err }
-    }
+    const gen = ++opGen
+    inFlightStop = runStopInternal(gen)
+    return inFlightStop
   }
 
   function syncPhaseFromBackend(state) {

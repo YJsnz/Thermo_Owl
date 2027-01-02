@@ -206,40 +206,70 @@ describe('createScanLifecycleController', () => {
     expect(bRes.reason).toBe('busy')
     expect(startApi).toHaveBeenCalledTimes(1)
 
-    resolveStopA({ ok: true })
+    resolveStopA({ stop_requested: true, device_confirmed: true })
     await Promise.all([startAPromise, stopPromise])
     expect(phase).toBe('IDLE')
   })
 
-  it('transitions to IDLE only after normal STOP resolves', async () => {
-    let phase = 'RUNNING'
-    let resolveStop
-    const ctrl = createScanLifecycleController({
-      getPhase: () => phase,
-      setPhase: (p) => { phase = p },
-      startApi: vi.fn(),
-      stopApi: vi.fn(() => new Promise((r) => { resolveStop = r })),
-    })
-    const p = ctrl.stop()
-    expect(phase).toBe('STOPPING')
-    resolveStop({ ok: true })
-    await p
-    expect(phase).toBe('IDLE')
-  })
-
-  it('locks phase to UNKNOWN and refuses new start when STOP fails', async () => {
+  it('requires device_confirmed === true on STOP response and locks UNKNOWN otherwise', async () => {
     let phase = 'RUNNING'
     const ctrl = createScanLifecycleController({
       getPhase: () => phase,
       setPhase: (p) => { phase = p },
       startApi: vi.fn(),
-      stopApi: vi.fn(() => Promise.reject(new Error('network timeout'))),
+      stopApi: vi.fn(() => Promise.resolve({ stop_requested: true, device_confirmed: false, delivery: 'not_connected' })),
     })
     const stopRes = await ctrl.stop()
     expect(stopRes.ok).toBe(false)
+    expect(stopRes.reason).toBe('unconfirmed')
     expect(phase).toBe('UNKNOWN')
     const startRes = await ctrl.start({})
     expect(startRes.ok).toBe(false)
     expect(startRes.reason).toBe('busy')
+  })
+
+  it('deduplicates concurrent stop() calls and transitions to IDLE only after confirmation', async () => {
+    let phase = 'RUNNING'
+    let resolveStop
+    const stopApi = vi.fn(() => new Promise((r) => { resolveStop = r }))
+    const ctrl = createScanLifecycleController({
+      getPhase: () => phase,
+      setPhase: (p) => { phase = p },
+      startApi: vi.fn(),
+      stopApi,
+    })
+    const p1 = ctrl.stop()
+    const p2 = ctrl.stop()
+    expect(stopApi).toHaveBeenCalledTimes(1)
+    expect(p1).toBe(p2)
+    expect(phase).toBe('STOPPING')
+    resolveStop({ stop_requested: true, device_confirmed: true })
+    await Promise.all([p1, p2])
+    expect(phase).toBe('IDLE')
+  })
+
+  it('locks phase to UNKNOWN on start timeout/network error, but returns IDLE on 4xx rejection', async () => {
+    let phase = 'IDLE'
+    const ctrlTimeout = createScanLifecycleController({
+      getPhase: () => phase,
+      setPhase: (p) => { phase = p },
+      startApi: vi.fn(() => Promise.reject(new Error('timeout'))),
+      stopApi: vi.fn(),
+    })
+    const rTimeout = await ctrlTimeout.start({})
+    expect(rTimeout.ok).toBe(false)
+    expect(phase).toBe('UNKNOWN')
+
+    phase = 'IDLE'
+    const err422 = Object.assign(new Error('invalid'), { status: 422 })
+    const ctrl4xx = createScanLifecycleController({
+      getPhase: () => phase,
+      setPhase: (p) => { phase = p },
+      startApi: vi.fn(() => Promise.reject(err422)),
+      stopApi: vi.fn(),
+    })
+    const r4xx = await ctrl4xx.start({})
+    expect(r4xx.ok).toBe(false)
+    expect(phase).toBe('IDLE')
   })
 })

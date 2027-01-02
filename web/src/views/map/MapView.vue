@@ -1692,6 +1692,16 @@ onMounted(() => {
     connectGimbalWs()
     refreshHistory()
     refreshThermalHistory()
+    fetchThermalState({ timeoutMs: 2000 })
+      .then((st) => {
+        if (mapUnmounted) return
+        const parsed = scanLifecycle.syncPhaseFromBackend(st)
+        scanning.value = parsed.phase === 'running'
+        applyRealThermalField(st)
+      })
+      .catch(() => {
+        // leave existing realScanPhase untouched on transient failure
+      })
   }
   statusPollTimer = setInterval(() => {
     if (workbenchStore.backendOnline && isRealHardware.value && !scanning.value) {
