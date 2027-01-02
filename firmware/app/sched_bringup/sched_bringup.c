@@ -57,6 +57,7 @@ static volatile uint32_t g_sensor_inst = 0u;
 static volatile uint32_t g_monitor_inst = 0u;
 static int g_bringup_running = 0;
 static volatile int g_compact_running = 0;
+static volatile int g_compact_stop_req = 0;
 
 static void record_os_trace(const char *task_name, uint32_t instance,
                             uint32_t release_ms, uint32_t start_ms,
@@ -345,19 +346,23 @@ static void sensor_task_entry(void *arg)
     if (g_uart_ready && (uint32_t)(now_ms - g_last_ping_ms) >= 2000u) {
         g_last_ping_ms = now_ms;
         int dht_ok = (g_sensor_cache.valid & OWL_SENSOR_VALID_DHT) != 0u;
+        int bh_ok = (g_sensor_cache.valid & OWL_SENSOR_VALID_BH) != 0u;
         int32_t tc = dht_ok ? (g_sensor_cache.temp_mc / 10) : 0;
         const char *sign = tc < 0 ? "-" : "";
         int32_t abs_tc = tc < 0 ? -tc : tc;
         uint32_t rh = dht_ok ? (g_sensor_cache.rh_permil / 10u) : 0u;
+        uint32_t lux = bh_ok ? g_sensor_cache.lux : 0u;
         const char *qstr = dht_ok ? "OK" : (g_sensor_cache.dht_ever_valid ? "STALE" : "INV");
-        char ping_msg[112];
+        const char *lqstr = bh_ok ? "OK" : (g_sensor_cache.bh_ever_valid ? "STALE" : "INV");
+        char ping_msg[128];
         int plen = snprintf(ping_msg, sizeof(ping_msg),
-                            "PING %lu T=%s%ld.%02ld RH=%lu LUX=%lu Q=%s\n",
+                            "PING %lu T=%s%ld.%02ld RH=%lu LUX=%lu Q=%s LQ=%s\n",
                             (unsigned long)(++g_uart_seq),
                             sign, (long)(abs_tc / 100), (long)(abs_tc % 100),
                             (unsigned long)rh,
-                            (unsigned long)g_sensor_cache.lux,
-                            qstr);
+                            (unsigned long)lux,
+                            qstr,
+                            lqstr);
         if (plen > 0) {
             (void)UartWrite(WIFI_IOT_UART_IDX_1, (unsigned char *)ping_msg, (unsigned int)plen);
             printf("[LINK][BEARPI_TX] %s", ping_msg);
@@ -368,10 +373,16 @@ static void sensor_task_entry(void *arg)
     memset(&snap, 0, sizeof(snap));
     snap.seq = ++g_sensor_seq;
     snap.ts_ms = start_ms;
+    snap.dht_seq = snap.seq;
+    snap.dht_ts_ms = start_ms;
+    snap.bh_seq = snap.seq;
+    snap.bh_ts_ms = start_ms;
     snap.temp_mc = 24000 + (int32_t)((snap.seq % 200u) * 10u);
     snap.rh_permil = 500u;
     snap.lux = 300u;
     snap.valid = (uint8_t)(OWL_SENSOR_VALID_DHT | OWL_SENSOR_VALID_BH);
+    snap.dht_ever_valid = 1u;
+    snap.bh_ever_valid = 1u;
     (void)owl_shared_write_sensor(&snap);
     record_os_trace("sensor", inst, start_ms, start_ms, osal_time_now_ms(),
                     start_ms + 100u, 20u, "ok");
@@ -619,6 +630,17 @@ int thermo_owl_sched_bringup_stop(void)
     task_runtime_stop_result_t eres;
     int rc;
 
+#ifdef THERMO_OWL_ENABLE_NET
+    owl_hi3861_net_stop_thread();
+#endif
+    if (g_compact_running) {
+        g_compact_stop_req = 1;
+        for (int i = 0; i < 30 && g_compact_running; ++i) {
+            osal_sleep_ms(10u);
+        }
+        if (g_compact_running) return OWL_ERR_TIMEOUT;
+    }
+
     if (!g_bringup_running) return OWL_OK;
 
     ads_bridge_shutdown(&g_bridge);
@@ -643,9 +665,10 @@ static void owl_compact_loop_entry(void *arg)
 {
     uint32_t tick = 0u;
     (void)arg;
+    g_compact_stop_req = 0;
     g_compact_running = 1;
     printf("[Thermo_Owl] OwlCompactLoop fallback started (non-ADS cooperative mode)\n");
-    for (;;) {
+    while (!g_compact_stop_req) {
         uint32_t start_ms = osal_time_now_ms();
         sensor_task_entry(NULL);
         if ((tick % 2u) == 0u) {
@@ -677,6 +700,7 @@ static void owl_compact_loop_entry(void *arg)
             (void)osDelay(1u);
         }
     }
+    g_compact_running = 0;
 }
 
 static void ThermoOwlSchedBringup(void)

@@ -21,6 +21,7 @@ int owl_hi3861_mqtt_publish(const char *topic, const char *payload, size_t paylo
 void owl_hi3861_mqtt_ping(void);
 void owl_hi3861_mqtt_close(void);
 void owl_hi3861_net_start_thread(void);
+void owl_hi3861_net_stop_thread(void);
 
 #ifdef __cplusplus
 }

@@ -32,6 +32,8 @@ static char g_http_html[2048];
 static uint8_t g_mqtt_pkt[512];
 static WifiEvent g_wifi_ev;
 static owl_net_config_t g_thread_cfg;
+static volatile int g_net_stop_req = 0;
+static volatile int g_net_running = 0;
 
 static void on_hotspot_state_changed(int state) {
     printf("[Thermo_Owl][NET] Hotspot state=%d\r\n", state);
@@ -272,12 +274,17 @@ static void owl_net_thread_entry(void *arg) {
     uint32_t env_seq = 0u;
     uint32_t os_seq = 0u;
     uint32_t last_os_trace_seq = 0u;
+    uint32_t last_pub_dht_seq = 0u;
+    uint32_t last_pub_bh_seq = 0u;
+    uint32_t last_dht_stale_ms = 0u;
+    uint32_t last_bh_stale_ms = 0u;
     uint32_t last_mono_ms = 0u;
     uint32_t ping_ticks = 0u;
     static char topic[96];
     static char json[320];
 
-    while (1) {
+    g_net_running = 1;
+    while (!g_net_stop_req) {
         if (!sta_ok) {
             if (owl_hi3861_net_connect_sta(&g_thread_cfg) == 0) {
                 sta_ok = 1;
@@ -329,15 +336,36 @@ static void owl_net_thread_entry(void *arg) {
             lux = 0;
         }
 
-        if (publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, now_ms,
-                               "air_temperature", temp_cc, "centi_celsius", dht_flags,
-                               topic, sizeof(topic), json, sizeof(json)) != 0 ||
-            publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, now_ms,
-                               "humidity", rh_pct, "percent_rh", dht_flags,
-                               topic, sizeof(topic), json, sizeof(json)) != 0 ||
-            publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, now_ms,
-                               "illuminance", lux, "lux", bh_flags,
-                               topic, sizeof(topic), json, sizeof(json)) != 0) {
+        int pub_err = 0;
+        /* Only publish fresh flags=0 samples once per distinct sensor seq; otherwise emit periodic STALE/INVALID. */
+        int dht_fresh = (snap.dht_seq != 0u && snap.dht_seq != last_pub_dht_seq);
+        if (dht_fresh || (dht_stale && (uint32_t)(now_ms - last_dht_stale_ms) >= 5000u)) {
+            uint32_t t_dht = (dht_fresh && snap.dht_ts_ms <= now_ms) ? snap.dht_ts_ms : now_ms;
+            if (dht_fresh) last_pub_dht_seq = snap.dht_seq;
+            if (dht_stale) last_dht_stale_ms = now_ms;
+            if (publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, t_dht,
+                                   "air_temperature", temp_cc, "centi_celsius", dht_flags,
+                                   topic, sizeof(topic), json, sizeof(json)) != 0 ||
+                publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, t_dht,
+                                   "humidity", rh_pct, "percent_rh", dht_flags,
+                                   topic, sizeof(topic), json, sizeof(json)) != 0) {
+                pub_err = 1;
+            }
+        }
+
+        int bh_fresh = (snap.bh_seq != 0u && snap.bh_seq != last_pub_bh_seq);
+        if (!pub_err && (bh_fresh || (bh_stale && (uint32_t)(now_ms - last_bh_stale_ms) >= 5000u))) {
+            uint32_t t_bh = (bh_fresh && snap.bh_ts_ms <= now_ms) ? snap.bh_ts_ms : now_ms;
+            if (bh_fresh) last_pub_bh_seq = snap.bh_seq;
+            if (bh_stale) last_bh_stale_ms = now_ms;
+            if (publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, t_bh,
+                                   "illuminance", lux, "lux", bh_flags,
+                                   topic, sizeof(topic), json, sizeof(json)) != 0) {
+                pub_err = 1;
+            }
+        }
+
+        if (pub_err) {
             owl_hi3861_mqtt_close();
             mqtt_ok = 0;
             osDelay(200);
@@ -381,9 +409,12 @@ static void owl_net_thread_entry(void *arg) {
         }
         osDelay(200);
     }
+    owl_hi3861_mqtt_close();
+    g_net_running = 0;
 }
 
 void owl_hi3861_net_start_thread(void) {
+    g_net_stop_req = 0;
     osThreadAttr_t attr;
     memset(&attr, 0, sizeof(attr));
     attr.name = "OwlNetTask";
@@ -391,6 +422,14 @@ void owl_hi3861_net_start_thread(void) {
     attr.priority = osPriorityNormal;
     if (osThreadNew(owl_net_thread_entry, NULL, &attr) == NULL) {
         printf("[Thermo_Owl][NET] Failed to create OwlNetTask\r\n");
+    }
+}
+
+void owl_hi3861_net_stop_thread(void) {
+    g_net_stop_req = 1;
+    owl_hi3861_mqtt_close();
+    for (int i = 0; i < 30 && g_net_running; ++i) {
+        osDelay(10);
     }
 }
 
@@ -405,5 +444,6 @@ int owl_hi3861_mqtt_publish(const char *topic, const char *payload, size_t paylo
 void owl_hi3861_mqtt_ping(void) {}
 void owl_hi3861_mqtt_close(void) {}
 void owl_hi3861_net_start_thread(void) {}
+void owl_hi3861_net_stop_thread(void) {}
 
 #endif
