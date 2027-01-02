@@ -1,3 +1,4 @@
+#include <string.h>
 #include "sched_internal.h"
 
 /*
@@ -7,31 +8,44 @@
  * intermediates and saturation back to uint32_t.
  */
 
-void ads_params_init_enhanced(ads_params_t *out)
+void ads_v2_config_init_default(ads_v2_config_t *out)
 {
     if (out == NULL) return;
-    out->quantum_ms = 1u;
-    out->feedback_window_ms = 200u;
-    out->alpha_pct = 70u;
-    out->beta_pct = 150u;
-    out->miss_th_pm = 50u;
-    out->recover_th_pm = 800u;
-    out->recover_miss_th_pm = 20u;
-    out->queue_th = 8u;
-    out->recover_windows = 3u;
-    out->recover_step_pct = 110u;
-    out->budget_min_ms = 0u;
-    out->period_max_ms = 0u;
     out->flags = ADS_FLAG_ENHANCED_ALL;
     out->ewma_alpha_pct = 25u;
     out->vd_scale_pct = 75u;
     out->severe_miss_th_pm = 200u;
 }
 
+int scheduler_set_ads_v2_config(scheduler_t *s, const ads_v2_config_t *cfg)
+{
+    sched_impl_t *impl = sched_impl_from_public(s);
+    if (s == NULL) return OWL_ERR_PARAM;
+    if (impl == NULL || impl->initialized == 0u) return OWL_ERR_STATE;
+    if (impl->policy != SCHED_ADS) return OWL_ERR_PARAM;
+    if (cfg == NULL) {
+        memset(&impl->v2_cfg, 0, sizeof(impl->v2_cfg));
+        impl->ads_hi_mode = 0u;
+        impl->ewma_initialized = 0u;
+        impl->ewma_util_pm = 0u;
+        return OWL_OK;
+    }
+    if ((cfg->flags & ~ADS_FLAG_ENHANCED_ALL) != 0u ||
+        cfg->ewma_alpha_pct > 100u ||
+        (cfg->vd_scale_pct != 0u &&
+         (cfg->vd_scale_pct < 50u || cfg->vd_scale_pct > 99u)) ||
+        cfg->severe_miss_th_pm > 1000u)
+        return OWL_ERR_PARAM;
+    impl->v2_cfg = *cfg;
+    return OWL_OK;
+}
+
 static int ads_cmp(const sched_impl_t *impl, uint8_t lhs, uint8_t rhs)
 {
     const job_t *a = &impl->jobs[lhs];
     const job_t *b = &impl->jobs[rhs];
+    if (impl->ads_hi_mode != 0u && a->criticality != b->criticality)
+        return (int)a->criticality > (int)b->criticality;
     if (a->vdeadline_ms != b->vdeadline_ms) return a->vdeadline_ms < b->vdeadline_ms;
     if (a->criticality != b->criticality)
         return (int)a->criticality > (int)b->criticality;
@@ -41,17 +55,47 @@ static int ads_cmp(const sched_impl_t *impl, uint8_t lhs, uint8_t rhs)
     return lhs < rhs;
 }
 
-void ads_enter_hi_mode(sched_impl_t *impl)
+static int has_active_high_job(const sched_impl_t *impl)
+{
+    uint8_t i;
+    for (i = 0u; i < impl->task_count; ++i) {
+        if (impl->effective[i].criticality == CRIT_HIGH &&
+            (impl->jobs[i].state == JOB_STATE_READY ||
+             impl->jobs[i].state == JOB_STATE_RUNNING)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void ads_enter_hi_mode(sched_impl_t *impl, uint32_t now_ms)
 {
     uint8_t i;
     if (impl == NULL || impl->policy != SCHED_ADS ||
-        (impl->cfg.flags & ADS_FLAG_EDF_VD) == 0u ||
+        (impl->v2_cfg.flags & ADS_FLAG_EDF_VD) == 0u ||
         impl->ads_hi_mode != 0u)
         return;
     impl->ads_hi_mode = 1u;
     for (i = 0u; i < impl->task_count; ++i) {
-        if (impl->jobs[i].state == JOB_STATE_READY ||
-            impl->jobs[i].state == JOB_STATE_RUNNING) {
+        if (impl->effective[i].criticality == CRIT_LOW) {
+            impl->suppressed[i] = 1u;
+            if (impl->jobs[i].state == JOB_STATE_READY ||
+                impl->jobs[i].state == JOB_STATE_RUNNING) {
+                if (impl->heap_pos[i] >= 0) {
+                    (void)sched_heap_remove(impl, i);
+                }
+                impl->jobs[i].state = JOB_STATE_DROPPED;
+                impl->window_miss_jobs += 1u;
+                impl->window_dropped_jobs += 1u;
+                if ((int)impl->jobs[i].task_id == impl->last_running_task)
+                    impl->last_running_task = -1;
+                sched_emit_event(impl, now_ms, impl->jobs[i].task_id, LOG_EVT_MISS,
+                                 impl->jobs[i].executed_ms, impl->jobs[i].deadline_ms,
+                                 impl->jobs[i].budget_ms);
+                sched_common_sample_ready_q(impl);
+            }
+        } else if (impl->jobs[i].state == JOB_STATE_READY ||
+                   impl->jobs[i].state == JOB_STATE_RUNNING) {
             impl->jobs[i].vdeadline_ms = impl->jobs[i].deadline_ms;
         }
     }
@@ -309,7 +353,7 @@ static void ads_on_feedback(scheduler_t *s, const load_stats_t *stats)
                                       stats->total_jobs);
     }
 
-    if (impl->cfg.flags == 0u) {
+    if (impl->v2_cfg.flags == 0u) {
         /* Legacy M2-1C behavior preserved unchanged when flags == 0. */
         overloaded = (stats->utilization_pm > 1000u) ||
                      (eff_miss_rate_pm > (uint32_t)impl->cfg.miss_th_pm) ||
@@ -344,17 +388,17 @@ static void ads_on_feedback(scheduler_t *s, const load_stats_t *stats)
 
     /* Enhanced ADS v2 path. */
     {
-        int use_measured = (impl->cfg.flags & ADS_FLAG_MEASURED_UTIL) != 0u;
-        int use_elastic = (impl->cfg.flags & ADS_FLAG_ELASTIC_GRADED) != 0u;
-        int use_vd = (impl->cfg.flags & ADS_FLAG_EDF_VD) != 0u;
+        int use_measured = (impl->v2_cfg.flags & ADS_FLAG_MEASURED_UTIL) != 0u;
+        int use_elastic = (impl->v2_cfg.flags & ADS_FLAG_ELASTIC_GRADED) != 0u;
+        int use_vd = (impl->v2_cfg.flags & ADS_FLAG_EDF_VD) != 0u;
         uint32_t ctrl_util_pm = stats->utilization_pm;
-        uint32_t severe_th = impl->cfg.severe_miss_th_pm != 0u
-                                 ? (uint32_t)impl->cfg.severe_miss_th_pm
+        uint32_t severe_th = impl->v2_cfg.severe_miss_th_pm != 0u
+                                 ? (uint32_t)impl->v2_cfg.severe_miss_th_pm
                                  : 200u;
 
         if (use_measured) {
-            uint32_t alpha = impl->cfg.ewma_alpha_pct != 0u
-                                 ? (uint32_t)impl->cfg.ewma_alpha_pct
+            uint32_t alpha = impl->v2_cfg.ewma_alpha_pct != 0u
+                                 ? (uint32_t)impl->v2_cfg.ewma_alpha_pct
                                  : 25u;
             if (impl->ewma_initialized == 0u) {
                 impl->ewma_util_pm = stats->measured_util_pm;
@@ -376,7 +420,7 @@ static void ads_on_feedback(scheduler_t *s, const load_stats_t *stats)
             impl->ads_recover_count = 0u;
             impl->ads_in_recovery = 0u;
             if (use_vd && (stats->high_miss_jobs > 0u || eff_miss_rate_pm >= severe_th)) {
-                ads_enter_hi_mode(impl);
+                ads_enter_hi_mode(impl, stats->now_ms);
             }
             if (use_elastic) {
                 int compressed = ads_compress_low_graded(
@@ -418,7 +462,8 @@ static void ads_on_feedback(scheduler_t *s, const load_stats_t *stats)
         if (impl->ads_recover_count >= impl->cfg.recover_windows)
             impl->ads_in_recovery = 1u;
         if (impl->ads_in_recovery) {
-            if (use_vd && impl->ads_hi_mode != 0u && stats->high_miss_jobs == 0u) {
+            if (use_vd && impl->ads_hi_mode != 0u &&
+                stats->high_miss_jobs == 0u && !has_active_high_job(impl)) {
                 impl->ads_hi_mode = 0u;
             }
             if (use_elastic) {

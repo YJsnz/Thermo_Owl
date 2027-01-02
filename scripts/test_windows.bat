@@ -28,6 +28,9 @@ if errorlevel 1 set "RC=1"
 echo === test_ads_bridge ===
 build\test_ads_bridge.exe
 if errorlevel 1 set "RC=1"
+echo === test_ads_enhanced ===
+build\test_ads_enhanced.exe
+if errorlevel 1 set "RC=1"
 popd
 echo [test] combined exit code = %RC%
 endlocal & exit /b %RC%

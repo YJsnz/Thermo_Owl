@@ -22,6 +22,7 @@ struct sched_impl {
     uint8_t ewma_initialized;
     const scheduler_ops_t *ops;
     ads_params_t cfg;
+    ads_v2_config_t v2_cfg;
     ads_task_param_t initial[SCHED_MAX_TASKS];
     ads_task_param_t effective[SCHED_MAX_TASKS];
     uint8_t suppressed[SCHED_MAX_TASKS];
@@ -84,7 +85,7 @@ void sched_common_on_slice_end(scheduler_t *s, uint16_t task_id,
                                uint32_t slice_ms, uint32_t now_ms);
 void sched_common_on_job_complete(scheduler_t *s, uint16_t task_id, uint32_t now_ms);
 void sched_common_sample_ready_q(sched_impl_t *impl);
-void ads_enter_hi_mode(sched_impl_t *impl);
+void ads_enter_hi_mode(sched_impl_t *impl, uint32_t now_ms);
 extern const scheduler_ops_t sched_fifo_ops;
 extern const scheduler_ops_t sched_fp_ops;
 extern const scheduler_ops_t sched_edf_ops;

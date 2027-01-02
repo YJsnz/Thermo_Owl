@@ -45,7 +45,11 @@ echo [build] compiling test_ads_bridge.exe ...
 gcc -std=c11 -Wall -Wextra -Werror -O2 -Ifirmware\include -Ifirmware\runtime -Ifirmware\ads firmware\platform\windows\osal_windows.c firmware\runtime\task_manager.c firmware\runtime\task_config.c firmware\runtime\task_runtime.c firmware\runtime\ads_bridge.c firmware\runtime\owl_shared_state.c firmware\ads\ads_heap.c firmware\ads\sched_core.c firmware\ads\sched_common.c firmware\ads\sched_fifo.c firmware\ads\sched_fp.c firmware\ads\sched_edf.c firmware\ads\sched_ads.c firmware\tests\test_ads_bridge.c -o build\test_ads_bridge.exe
 if errorlevel 1 goto fail
 
-echo [build] OK: thermo_owl, eight test executables, and sim_main
+echo [build] compiling test_ads_enhanced.exe ...
+gcc -std=c11 -Wall -Wextra -Werror -O2 -Ifirmware\include -Ifirmware\ads -Ifirmware\ads\sim firmware\ads\ads_heap.c firmware\ads\sched_core.c firmware\ads\sched_common.c firmware\ads\sched_fifo.c firmware\ads\sched_fp.c firmware\ads\sched_edf.c firmware\ads\sched_ads.c firmware\ads\sim\sim_core.c firmware\tests\test_ads_enhanced.c -o build\test_ads_enhanced.exe
+if errorlevel 1 goto fail
+
+echo [build] OK: thermo_owl, nine test executables, and sim_main
 popd
 goto :eof
 

@@ -84,7 +84,8 @@ int sim_event_name(uint8_t event, const char **name)
     *name = names[event]; return OWL_OK;
 }
 
-int sim_run(sched_policy_t policy, const sim_config_t *cfg, sim_result_t *out)
+static int sim_run_impl(sched_policy_t policy, const sim_config_t *cfg,
+                        const ads_v2_config_t *v2_cfg, sim_result_t *out)
 {
     scheduler_t *s;
     const scheduler_ops_t *ops;
@@ -99,6 +100,7 @@ int sim_run(sched_policy_t policy, const sim_config_t *cfg, sim_result_t *out)
     s = scheduler_create(policy); if (!s) return OWL_ERR_FULL;
     ops = scheduler_get_ops(s);
     if (!ops || ops->init(s, cfg->tasks, cfg->task_count, cfg->params) != OWL_OK) { scheduler_destroy(s); return OWL_ERR_PARAM; }
+    if (v2_cfg != NULL && scheduler_set_ads_v2_config(s, v2_cfg) != OWL_OK) { scheduler_destroy(s); return OWL_ERR_PARAM; }
     scheduler_set_event_sink(s, event_sink, out);
     for (i = 0; i < cfg->task_count; ++i) { next_release[i] = 0u; last_release[i] = 0u; release_order[i] = (uint8_t)i; }
     for (i = 1; i < cfg->task_count; ++i) {
@@ -195,4 +197,14 @@ int sim_run(sched_policy_t policy, const sim_config_t *cfg, sim_result_t *out)
     }
     { load_stats_t st; if (scheduler_collect_stats(s, t, &st) == OWL_OK) out->context_switches = st.context_switches; }
     ops->deinit(s); scheduler_destroy(s); return out->overflow ? OWL_ERR_FULL : OWL_OK;
+}
+
+int sim_run(sched_policy_t policy, const sim_config_t *cfg, sim_result_t *out)
+{
+    return sim_run_impl(policy, cfg, NULL, out);
+}
+
+int sim_run_ads_v2(const sim_config_t *cfg, const ads_v2_config_t *v2_cfg, sim_result_t *out)
+{
+    return sim_run_impl(SCHED_ADS, cfg, v2_cfg, out);
 }

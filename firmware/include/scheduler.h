@@ -58,11 +58,14 @@ typedef struct {
                                no other default value allowed. */
     uint32_t period_max_ms; /* Default 0 (Q1 confirmed): formal default, no period ceiling;
                                no other default value allowed. */
-    uint8_t flags;             /* Bitmask of ADS_FLAG_* (0 = legacy M2-1C behavior) */
-    uint8_t ewma_alpha_pct;    /* Measured-util EWMA weight in [1, 100]; 0 -> default 25 */
-    uint16_t vd_scale_pct;     /* EDF-VD virtual deadline % for CRIT_HIGH in [50, 99]; 0 -> default 75 */
-    uint16_t severe_miss_th_pm;/* Severe miss threshold per-mille in [0, 1000]; 0 -> default 200 */
 } ads_params_t;
+
+typedef struct {
+    uint8_t flags;              /* Bitmask of ADS_FLAG_* (0 = legacy M2-1C behavior) */
+    uint8_t ewma_alpha_pct;     /* Busy-ratio EWMA weight in [1, 100]; 0 -> default 25 */
+    uint16_t vd_scale_pct;      /* EDF-VD virtual deadline % for CRIT_HIGH in [50, 99]; 0 -> default 75 */
+    uint16_t severe_miss_th_pm; /* Severe miss threshold per-mille in [0, 1000]; 0 -> default 200 */
+} ads_v2_config_t;
 
 typedef struct {
     uint32_t now_ms;
@@ -78,7 +81,7 @@ typedef struct {
     uint32_t ready_q_len;
     uint32_t avg_ready_q_x100;
     uint32_t context_switches;
-    uint32_t measured_util_pm; /* Window actual executed_ms * 1000 / window_ms */
+    uint32_t measured_util_pm; /* Window busy-ratio estimate (exec_ms * 1000 / window_ms): simulated CPU busy ratio in sim, callback wall-clock estimate in bridge. */
     uint32_t high_miss_jobs;   /* Window CRIT_HIGH miss + overrun count */
 } load_stats_t;
 
@@ -123,8 +126,9 @@ int scheduler_collect_stats(scheduler_t *s, uint32_t now_ms, load_stats_t *out);
 int scheduler_get_effective_param(scheduler_t *s, uint16_t task_id,
                                   ads_task_param_t *out);
 int scheduler_set_event_sink(scheduler_t *s, sched_event_sink_t sink, void *user);
-/* Initialize recommended ADS v2 parameters (measured util + elastic graded + EDF-VD). */
-void ads_params_init_enhanced(ads_params_t *out);
+void ads_v2_config_init_default(ads_v2_config_t *out);
+int scheduler_set_ads_v2_config(scheduler_t *s, const ads_v2_config_t *cfg);
+int scheduler_abort_job(scheduler_t *s, uint16_t task_id, uint32_t now_ms);
 
 #ifdef __cplusplus
 }
