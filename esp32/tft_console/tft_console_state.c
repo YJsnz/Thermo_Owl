@@ -444,6 +444,14 @@ const char *OwlTftConsoleLayerLegend(const OwlTftConsoleState *st)
     return "RISK";
 }
 
+const char *OwlTftConsoleEnvLabel(const OwlTftConsoleState *st)
+{
+    if (st && st->env_valid && !st->env_from_uart2) {
+        return "AIR(TEST)";
+    }
+    return "AIR";
+}
+
 void OwlTftConsoleFormatCentiC(int32_t centi_c, uint8_t valid, char *out, size_t out_sz)
 {
     if (!out || out_sz == 0u) return;

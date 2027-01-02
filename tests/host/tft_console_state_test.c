@@ -113,8 +113,12 @@ int main(void)
     OwlTftConsoleInit(&st);
     assert(OwlTftConsoleParseCommand(&st, "PING 2 T=23.8 RH=42 LUX=103", 1000u, false, &seq) == OWL_CMD_REDRAW);
     assert(!st.uart_online && st.env_valid);
+    assert(strcmp(OwlTftConsoleEnvLabel(&st), "AIR(TEST)") == 0);
     OwlTftConsoleTick(&st, 6001u); /* USB env expires after 5000 ms */
     assert(!st.env_valid);
+    assert(strcmp(OwlTftConsoleEnvLabel(&st), "AIR") == 0);
+    assert(OwlTftConsoleParseCommand(&st, "PING 3 T=23.8 RH=42 LUX=103", 6100u, true, &seq) == OWL_CMD_PONG_REPLY);
+    assert(strcmp(OwlTftConsoleEnvLabel(&st), "AIR") == 0);
 
     /* Re-review 3: strict line framer (embedded NUL/CR) & PING separator/precision */
     {

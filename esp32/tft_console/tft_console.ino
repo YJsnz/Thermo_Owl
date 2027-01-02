@@ -156,13 +156,15 @@ static void drawStandbyView() {
   tft.drawRoundRect(36, 194, 408, 52, 6, 0x4208);
   OwlTftConsoleFormatCentiC(console_st.air_centi_c, console_st.env_valid, air_str, sizeof(air_str));
   if (console_st.env_valid) {
-    snprintf(line, sizeof(line), "AIR:%s  RH:%ld%%  LUX:%lu",
-             air_str, (long)console_st.rh_percent, (unsigned long)console_st.lux);
+    const char *env_lbl = OwlTftConsoleEnvLabel(&console_st);
+    snprintf(line, sizeof(line), "%s:%s  RH:%ld%%  LUX:%lu",
+             env_lbl, air_str, (long)console_st.rh_percent, (unsigned long)console_st.lux);
+    tft.setTextColor(console_st.env_from_uart2 ? 0x07FF : 0xFD20, 0x0000);
   } else {
     snprintf(line, sizeof(line), "AIR:--.-C  RH:--%%  LUX:----");
+    tft.setTextColor(0x07FF, 0x0000);
   }
-  tft.setTextColor(0x07FF, 0x0000);
-  tft.setCursor(62, 212);
+  tft.setCursor(44, 212);
   tft.print(line);
 
   uint16_t bcol = console_st.scan_active ? 0x041F : (console_st.calibrated ? 0x03E0 : 0x8800);
@@ -210,9 +212,12 @@ static void drawSidebar() {
   tft.setCursor(SIDE_X + 8, MAP_Y + 172); tft.setTextColor(0x07FF, 0x1082); tft.print(v);
 
   tft.setTextColor(0xFFFF, 0x1082);
-  tft.setCursor(SIDE_X + 8, MAP_Y + 194); tft.print("AIR");
+  tft.setCursor(SIDE_X + 8, MAP_Y + 194);
+  tft.print(OwlTftConsoleEnvLabel(&console_st));
   OwlTftConsoleFormatCentiC(console_st.air_centi_c, console_st.env_valid, v, sizeof(v));
-  tft.setCursor(SIDE_X + 8, MAP_Y + 208); tft.setTextColor(0x07E0, 0x1082); tft.print(v);
+  tft.setCursor(SIDE_X + 8, MAP_Y + 208);
+  tft.setTextColor((console_st.env_valid && !console_st.env_from_uart2) ? 0xFD20 : 0x07E0, 0x1082);
+  tft.print(v);
 
   tft.setTextColor(0xFFFF, 0x1082);
   tft.setCursor(SIDE_X + 8, MAP_Y + 232);

@@ -112,6 +112,7 @@ void OwlTftConsoleTick(OwlTftConsoleState *st, uint32_t now_ms);
 const char *OwlTftConsoleBanner(const OwlTftConsoleState *st);
 const char *OwlTftConsoleLayerName(uint8_t layer);
 const char *OwlTftConsoleLayerLegend(const OwlTftConsoleState *st);
+const char *OwlTftConsoleEnvLabel(const OwlTftConsoleState *st);
 void OwlTftConsoleFormatCentiC(int32_t centi_c, uint8_t valid, char *out, size_t out_sz);
 
 #ifdef __cplusplus
