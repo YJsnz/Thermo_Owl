@@ -10,6 +10,8 @@
 extern "C" {
 #endif
 
+#define OWL_NET_DEFAULT_AP_PSK "12345678"
+
 int owl_hi3861_net_load_config(owl_net_config_t *cfg);
 int owl_hi3861_net_save_config(const owl_net_config_t *cfg);
 int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_config_t *out);
@@ -18,6 +20,7 @@ int owl_hi3861_mqtt_connect(const owl_net_config_t *cfg);
 int owl_hi3861_mqtt_publish(const char *topic, const char *payload, size_t payload_len, uint8_t qos);
 void owl_hi3861_mqtt_ping(void);
 void owl_hi3861_mqtt_close(void);
+void owl_hi3861_net_start_thread(void);
 
 #ifdef __cplusplus
 }

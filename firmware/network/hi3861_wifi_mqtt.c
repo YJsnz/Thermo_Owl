@@ -27,6 +27,22 @@ static uint16_t g_pkt_id = 1;
 static char g_http_rx[1024];
 static char g_http_html[2048];
 static uint8_t g_mqtt_pkt[512];
+static WifiEvent g_wifi_ev;
+static owl_net_config_t g_thread_cfg;
+
+static void on_hotspot_state_changed(int state) {
+    printf("[Thermo_Owl][NET] Hotspot state=%d\r\n", state);
+}
+
+static void on_hotspot_sta_join(StationInfo *info) {
+    (void)info;
+    printf("[Thermo_Owl][NET] Client joined SoftAP\r\n");
+}
+
+static void on_hotspot_sta_leave(StationInfo *info) {
+    (void)info;
+    printf("[Thermo_Owl][NET] Client left SoftAP\r\n");
+}
 
 int owl_hi3861_net_load_config(owl_net_config_t *cfg) {
     if (!cfg) return -1;
@@ -53,16 +69,29 @@ int owl_hi3861_net_save_config(const owl_net_config_t *cfg) {
 }
 
 int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_config_t *out) {
+    memset(&g_wifi_ev, 0, sizeof(g_wifi_ev));
+    g_wifi_ev.OnHotspotStateChanged = on_hotspot_state_changed;
+    g_wifi_ev.OnHotspotStaJoin = on_hotspot_sta_join;
+    g_wifi_ev.OnHotspotStaLeave = on_hotspot_sta_leave;
+    WifiErrorCode err = RegisterWifiEvent(&g_wifi_ev);
+    printf("[Thermo_Owl][NET] RegisterWifiEvent rc=%d\r\n", (int)err);
+
     HotspotConfig ap_cfg;
     memset(&ap_cfg, 0, sizeof(ap_cfg));
     strncpy(ap_cfg.ssid, OWL_NET_DEFAULT_AP_SSID, sizeof(ap_cfg.ssid) - 1);
-    ap_cfg.securityType = WIFI_SEC_TYPE_OPEN;
+    strncpy(ap_cfg.preSharedKey, OWL_NET_DEFAULT_AP_PSK, sizeof(ap_cfg.preSharedKey) - 1);
+    ap_cfg.securityType = WIFI_SEC_TYPE_PSK;
     ap_cfg.band = HOTSPOT_BAND_TYPE_2G;
-    ap_cfg.channelNum = 6;
-    if (SetHotspotConfig(&ap_cfg) != WIFI_SUCCESS || EnableHotspot() != WIFI_SUCCESS) {
-        printf("[Thermo_Owl][NET] EnableHotspot failed\r\n");
-        return -1;
-    }
+    ap_cfg.channelNum = 7;
+
+    err = SetHotspotConfig(&ap_cfg);
+    printf("[Thermo_Owl][NET] SetHotspotConfig rc=%d\r\n", (int)err);
+    if (err != WIFI_SUCCESS) return -1;
+
+    err = EnableHotspot();
+    printf("[Thermo_Owl][NET] EnableHotspot rc=%d\r\n", (int)err);
+    if (err != WIFI_SUCCESS) return -1;
+
     osDelay(100);
     struct netif *ap = netifapi_netif_find("ap0");
     if (ap) {
@@ -70,10 +99,12 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
         IP4_ADDR(&gw, 192, 168, 4, 1);
         IP4_ADDR(&ip, 192, 168, 4, 1);
         IP4_ADDR(&mask, 255, 255, 255, 0);
-        netifapi_netif_set_addr(ap, &ip, &mask, &gw);
-        netifapi_dhcps_start(ap, 0, 0);
+        err_t r1 = netifapi_netif_set_addr(ap, &ip, &mask, &gw);
+        err_t r2 = netifapi_dhcps_start(ap, 0, 0);
+        printf("[Thermo_Owl][NET] ap0 set_addr=%d dhcps_start=%d\r\n", (int)r1, (int)r2);
     }
-    printf("[Thermo_Owl][NET] SoftAP %s ready at http://192.168.4.1\r\n", OWL_NET_DEFAULT_AP_SSID);
+    printf("[Thermo_Owl][NET] SoftAP %s (psk=%s) ready at http://192.168.4.1\r\n",
+           OWL_NET_DEFAULT_AP_SSID, OWL_NET_DEFAULT_AP_PSK);
 
     int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd < 0) return -1;
@@ -199,6 +230,73 @@ void owl_hi3861_mqtt_close(void) {
     }
 }
 
+static void owl_net_thread_entry(void *arg) {
+    (void)arg;
+    osDelay(200);
+    printf("[Thermo_Owl][NET] OwlNetTask started\r\n");
+
+    if (owl_hi3861_net_load_config(&g_thread_cfg) != 0) {
+        printf("[Thermo_Owl][NET] No saved Wi-Fi config; starting SoftAP portal\r\n");
+        owl_hi3861_net_start_softap_portal(&g_thread_cfg, &g_thread_cfg);
+    }
+
+    int sta_ok = 0;
+    int mqtt_ok = 0;
+    uint32_t seq = 1u;
+    uint32_t ping_ticks = 0u;
+    char topic[96];
+    char json[256];
+
+    while (1) {
+        if (!sta_ok) {
+            if (owl_hi3861_net_connect_sta(&g_thread_cfg) == 0) {
+                sta_ok = 1;
+            } else {
+                osDelay(300);
+                continue;
+            }
+        }
+        if (!mqtt_ok) {
+            if (owl_hi3861_mqtt_connect(&g_thread_cfg) == 0) {
+                printf("[Thermo_Owl][NET] MQTT connected %s:%u\r\n",
+                       g_thread_cfg.broker_host, (unsigned)g_thread_cfg.broker_port);
+                mqtt_ok = 1;
+                ping_ticks = 0u;
+            } else {
+                osDelay(300);
+                continue;
+            }
+        }
+        int tlen = snprintf(topic, sizeof(topic), "ts/v1/%s/env", g_thread_cfg.device_id);
+        if (tlen > 0 && (size_t)tlen < sizeof(topic)) {
+            uint32_t cur_seq = seq++;
+            int jlen = owl_mqtt_format_env_json(
+                json, sizeof(json), g_thread_cfg.device_id, "hi3861-boot",
+                cur_seq, cur_seq * 2000u, "air_temperature", 2400 + (int32_t)((cur_seq % 20u) * 10u), "centi_celsius", 0u);
+            if (jlen > 0 && owl_hi3861_mqtt_publish(topic, json, (size_t)jlen, 1u) != 0) {
+                owl_hi3861_mqtt_close();
+                mqtt_ok = 0;
+            }
+        }
+        if (++ping_ticks >= 10u) {
+            ping_ticks = 0u;
+            owl_hi3861_mqtt_ping();
+        }
+        osDelay(200);
+    }
+}
+
+void owl_hi3861_net_start_thread(void) {
+    osThreadAttr_t attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.name = "OwlNetTask";
+    attr.stack_size = 4096u;
+    attr.priority = osPriorityNormal;
+    if (osThreadNew(owl_net_thread_entry, NULL, &attr) == NULL) {
+        printf("[Thermo_Owl][NET] Failed to create OwlNetTask\r\n");
+    }
+}
+
 #else /* Host stub */
 
 int owl_hi3861_net_load_config(owl_net_config_t *cfg) { (void)cfg; return -1; }
@@ -209,5 +307,6 @@ int owl_hi3861_mqtt_connect(const owl_net_config_t *cfg) { (void)cfg; return -1;
 int owl_hi3861_mqtt_publish(const char *topic, const char *payload, size_t payload_len, uint8_t qos) { (void)topic; (void)payload; (void)payload_len; (void)qos; return -1; }
 void owl_hi3861_mqtt_ping(void) {}
 void owl_hi3861_mqtt_close(void) {}
+void owl_hi3861_net_start_thread(void) {}
 
 #endif
