@@ -1,5 +1,7 @@
 #include "hi3861_wifi_mqtt.h"
 #include "mqtt_v1_codec.h"
+#include "owl_shared_state.h"
+#include "osal.h"
 
 #ifdef THERMO_OWL_OPENHARMONY
 
@@ -17,6 +19,7 @@
 #include "wifi_hotspot.h"
 
 extern int closesocket(int s);
+extern void LOS_GetCpuCycle(uint32_t *cntHi, uint32_t *cntLo);
 #define owl_close(fd) closesocket(fd)
 #define owl_htons(p)  ((uint16_t)(((uint16_t)(p) >> 8) | ((uint16_t)(p) << 8)))
 
@@ -230,6 +233,22 @@ void owl_hi3861_mqtt_close(void) {
     }
 }
 
+static int publish_env_metric(const char *device, const char *boot_id,
+                              uint32_t *env_seq, uint32_t t_mono_ms,
+                              const char *kind, int32_t value,
+                              const char *unit, uint32_t flags,
+                              char *topic, size_t topic_cap,
+                              char *json, size_t json_cap) {
+    int tlen = snprintf(topic, topic_cap, "ts/v1/%s/env", device);
+    if (tlen <= 0 || (size_t)tlen >= topic_cap) return -1;
+    int32_t v = (flags & 1u) ? 0 : value;
+    uint32_t cur_seq = (*env_seq)++;
+    int jlen = owl_mqtt_format_env_json(
+        json, json_cap, device, boot_id, cur_seq, t_mono_ms, kind, v, unit, flags);
+    if (jlen <= 0) return -1;
+    return owl_hi3861_mqtt_publish(topic, json, (size_t)jlen, 1u);
+}
+
 static void owl_net_thread_entry(void *arg) {
     (void)arg;
     osDelay(200);
@@ -240,12 +259,20 @@ static void owl_net_thread_entry(void *arg) {
         owl_hi3861_net_start_softap_portal(&g_thread_cfg, &g_thread_cfg);
     }
 
+    uint32_t cyc_hi = 0u, cyc_lo = 0u;
+    LOS_GetCpuCycle(&cyc_hi, &cyc_lo);
+    char boot_id[32];
+    snprintf(boot_id, sizeof(boot_id), "hi3861-%08lx", (unsigned long)(cyc_lo ^ osKernelGetTickCount()));
+
     int sta_ok = 0;
     int mqtt_ok = 0;
-    uint32_t seq = 1u;
+    uint32_t env_seq = 0u;
+    uint32_t os_seq = 0u;
+    uint32_t last_os_trace_seq = 0u;
+    uint32_t last_mono_ms = 0u;
     uint32_t ping_ticks = 0u;
-    char topic[96];
-    char json[256];
+    static char topic[96];
+    static char json[320];
 
     while (1) {
         if (!sta_ok) {
@@ -258,8 +285,8 @@ static void owl_net_thread_entry(void *arg) {
         }
         if (!mqtt_ok) {
             if (owl_hi3861_mqtt_connect(&g_thread_cfg) == 0) {
-                printf("[Thermo_Owl][NET] MQTT connected %s:%u\r\n",
-                       g_thread_cfg.broker_host, (unsigned)g_thread_cfg.broker_port);
+                printf("[Thermo_Owl][NET] MQTT connected %s:%u boot_id=%s\r\n",
+                       g_thread_cfg.broker_host, (unsigned)g_thread_cfg.broker_port, boot_id);
                 mqtt_ok = 1;
                 ping_ticks = 0u;
             } else {
@@ -267,17 +294,80 @@ static void owl_net_thread_entry(void *arg) {
                 continue;
             }
         }
-        int tlen = snprintf(topic, sizeof(topic), "ts/v1/%s/env", g_thread_cfg.device_id);
-        if (tlen > 0 && (size_t)tlen < sizeof(topic)) {
-            uint32_t cur_seq = seq++;
-            int jlen = owl_mqtt_format_env_json(
-                json, sizeof(json), g_thread_cfg.device_id, "hi3861-boot",
-                cur_seq, cur_seq * 2000u, "air_temperature", 2400 + (int32_t)((cur_seq % 20u) * 10u), "centi_celsius", 0u);
-            if (jlen > 0 && owl_hi3861_mqtt_publish(topic, json, (size_t)jlen, 1u) != 0) {
-                owl_hi3861_mqtt_close();
-                mqtt_ok = 0;
+
+        owl_sensor_snapshot_t snap;
+        memset(&snap, 0, sizeof(snap));
+        (void)owl_shared_read_sensor(&snap);
+
+        uint32_t now_ms = osal_time_now_ms();
+        if (now_ms < last_mono_ms) now_ms = last_mono_ms;
+        last_mono_ms = now_ms;
+
+        uint32_t dht_flags = (snap.valid & OWL_SENSOR_VALID_DHT) ? 0u : 1u;
+        uint32_t bh_flags  = (snap.valid & OWL_SENSOR_VALID_BH)  ? 0u : 1u;
+
+        int32_t temp_cc = snap.temp_mc / 10;
+        if (temp_cc < -4000 || temp_cc > 12500) {
+            dht_flags = 1u;
+            temp_cc = 0;
+        }
+        int32_t rh_pct = (int32_t)(snap.rh_permil / 10u);
+        if (rh_pct < 0 || rh_pct > 100) {
+            dht_flags = 1u;
+            rh_pct = 0;
+        }
+        int32_t lux = (int32_t)snap.lux;
+        if (lux < 0 || lux > 65535) {
+            bh_flags = 1u;
+            lux = 0;
+        }
+
+        if (publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, now_ms,
+                               "air_temperature", temp_cc, "centi_celsius", dht_flags,
+                               topic, sizeof(topic), json, sizeof(json)) != 0 ||
+            publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, now_ms,
+                               "humidity", rh_pct, "percent_rh", dht_flags,
+                               topic, sizeof(topic), json, sizeof(json)) != 0 ||
+            publish_env_metric(g_thread_cfg.device_id, boot_id, &env_seq, now_ms,
+                               "illuminance", lux, "lux", bh_flags,
+                               topic, sizeof(topic), json, sizeof(json)) != 0) {
+            owl_hi3861_mqtt_close();
+            mqtt_ok = 0;
+            osDelay(200);
+            continue;
+        }
+
+        owl_os_trace_snapshot_t tr;
+        memset(&tr, 0, sizeof(tr));
+        if (owl_shared_read_os_trace(&tr) == OWL_OK && tr.valid && tr.seq != last_os_trace_seq) {
+            last_os_trace_seq = tr.seq;
+            uint32_t t_msg = osal_time_now_ms();
+            if (t_msg < last_mono_ms) t_msg = last_mono_ms;
+            if (tr.release_ms > t_msg) tr.release_ms = t_msg;
+            if (tr.start_ms < tr.release_ms) tr.start_ms = tr.release_ms;
+            if (tr.start_ms > t_msg) tr.start_ms = t_msg;
+            if (tr.finish_ms < tr.start_ms) tr.finish_ms = tr.start_ms;
+            if (tr.finish_ms > t_msg) tr.finish_ms = t_msg;
+            tr.wait_ms = tr.start_ms - tr.release_ms;
+            last_mono_ms = t_msg;
+
+            int otlen = snprintf(topic, sizeof(topic), "ts/v1/%s/os", g_thread_cfg.device_id);
+            if (otlen > 0 && (size_t)otlen < sizeof(topic)) {
+                uint32_t cur_os_seq = os_seq++;
+                int ojlen = owl_mqtt_format_os_json(
+                    json, sizeof(json), g_thread_cfg.device_id, boot_id,
+                    cur_os_seq, t_msg, tr.task, tr.instance,
+                    tr.release_ms, tr.start_ms, tr.finish_ms, tr.due_ms,
+                    tr.wait_ms, tr.budget_ms, tr.reason);
+                if (ojlen > 0 && owl_hi3861_mqtt_publish(topic, json, (size_t)ojlen, 1u) != 0) {
+                    owl_hi3861_mqtt_close();
+                    mqtt_ok = 0;
+                    osDelay(200);
+                    continue;
+                }
             }
         }
+
         if (++ping_ticks >= 10u) {
             ping_ticks = 0u;
             owl_hi3861_mqtt_ping();
