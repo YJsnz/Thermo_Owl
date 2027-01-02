@@ -200,11 +200,7 @@
           <div class="hig-card ai-chat-card antx-wrap">
             <div class="ai-chat-head">
               <div class="ai-title-wrap">
-                <img
-                  class="ai-head-logo"
-                  src="/branding/product-symbol.png"
-                  alt="OwlLAB"
-                />
+                <OwlMascot :size="30" />
                 <span class="ai-chat-name">DeepSeek 顾问</span>
               </div>
               <span class="ai-pill-status" :class="{ 'is-live': aiOnline }">
@@ -258,6 +254,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ConfigProvider, theme as antdThemeTokens } from 'ant-design-vue'
 import { Bubble, Prompts, Sender } from 'ant-design-x-vue'
+import OwlMascot from '../../components/OwlMascot.vue'
 import { requestEnvironmentAdvice } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'

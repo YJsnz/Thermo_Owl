@@ -132,18 +132,31 @@
       </div>
     </Transition>
 
+    <RouterLink
+      v-if="route.path !== '/assistant'"
+      to="/assistant"
+      class="mascot-fab glass3d"
+      :title="`${workbenchStore.mascotCaption} · 点击打开 OwlBot`"
+      aria-label="打开 OwlBot 智能体助手"
+    >
+      <OwlMascot :size="46" />
+      <span class="fab-caption">{{ workbenchStore.mascotCaption }}</span>
+    </RouterLink>
+
     <GlobalDrawers v-model:notif-open="notifOpen" v-model:settings-open="settingsOpen" />
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink, RouterView } from 'vue-router'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
 import LucideIcon from './components/LucideIcon.vue'
+import OwlMascot from './components/OwlMascot.vue'
 import GlobalDrawers from './components/GlobalDrawers.vue'
 import { fetchHealth } from './api/telemetryClient.js'
 import { workbenchStore } from './stores/workbenchStore.js'
 
+const route = useRoute()
 const notifOpen = ref(false)
 const settingsOpen = ref(false)
 const unreadCount = computed(
@@ -176,5 +189,30 @@ onMounted(async () => {
   display: grid;
   place-items: center;
   line-height: 1;
+}
+
+.mascot-fab {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 5px 6px;
+  border-radius: 999px;
+  color: #f5f5f7;
+  text-decoration: none;
+  transition: transform 180ms ease;
+}
+
+.mascot-fab:hover {
+  transform: translateY(-2px) scale(1.03);
+}
+
+.fab-caption {
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 </style>

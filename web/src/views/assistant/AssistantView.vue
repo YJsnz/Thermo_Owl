@@ -7,9 +7,7 @@
           <!-- Single-row refined header -->
           <div class="stage-head">
             <div class="bot-id">
-              <span class="bot-orb" aria-hidden="true">
-                <LucideIcon name="sparkles" :size="14" :stroke-width="2.2" />
-              </span>
+              <OwlMascot :size="40" />
               <div class="bot-id-txt">
                 <strong class="bot-name">OwlBot</strong>
                 <span class="bot-mood">{{ activePersonaMeta.tagline }}</span>
@@ -315,6 +313,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ConfigProvider, theme as antdThemeTokens } from 'ant-design-vue'
 import { Bubble, Prompts, Sender, ThoughtChain } from 'ant-design-x-vue'
 import LucideIcon from '../../components/LucideIcon.vue'
+import OwlMascot from '../../components/OwlMascot.vue'
 import { requestAssistantAgent } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 
@@ -537,6 +536,7 @@ function triggerProactiveGift(reason = '功率模块温度骤升 +3.8°C') {
     `突发异常触发主动提醒：${reason}。当前为静默总管巡检模式（仅突发变化推送），建议立即核验。`,
   )
   messages.value.push({ id: nextId++, role: 'assistant', isGift: true, time: nowStr(), content: text, reactions: [] })
+  workbenchStore.setMascotState('alert', '突发变化提醒！', 5000)
   addChronicle(`突发主动提醒：${reason}`)
   scrollBottom()
 }
@@ -612,6 +612,7 @@ async function sendPrompt(text) {
   await scrollBottom()
 
   loading.value = true
+  workbenchStore.setMascotState('thinking', '正在思考分析…')
   try {
     const data = await requestAssistantAgent({
       prompt,
@@ -624,8 +625,10 @@ async function sendPrompt(text) {
     } else {
       messages.value.push({ id: nextId++, role: 'assistant', ...buildPersonaReply(prompt) })
     }
+    workbenchStore.setMascotState('success', '回复已就绪', 3200)
   } catch {
     messages.value.push({ id: nextId++, role: 'assistant', ...buildPersonaReply(prompt) })
+    workbenchStore.setMascotState('success', '回复已就绪', 3200)
   } finally {
     loading.value = false
     await scrollBottom()

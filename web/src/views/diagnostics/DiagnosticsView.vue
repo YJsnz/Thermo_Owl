@@ -340,7 +340,7 @@
           <aside class="hig-card agent-card">
           <div class="agent-head">
             <div class="agent-title-wrap">
-              <img class="agent-logo" src="/branding/product-symbol.png" alt="OwlLAB" />
+              <OwlMascot :size="30" />
               <span class="agent-name">DeepSeek 调度官</span>
             </div>
             <span class="agent-status" :class="{ 'is-live': aiOnline }">
@@ -454,6 +454,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ConfigProvider, theme as antdThemeTokens } from 'ant-design-vue'
 import { Bubble, Prompts, Sender } from 'ant-design-x-vue'
+import OwlMascot from '../../components/OwlMascot.vue'
 import { requestSchedulerAgent } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 

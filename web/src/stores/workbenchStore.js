@@ -54,6 +54,10 @@ export const workbenchStore = reactive({
   emergencyStopSeq: 0,
   _toastTimer: null,
 
+  mascotState: 'idle',
+  mascotCaption: '待机巡检中',
+  _mascotTimer: null,
+
   settings: loadSettings(),
 
   notifications: [
@@ -155,8 +159,34 @@ export const workbenchStore = reactive({
     }, durationMs)
   },
 
+  setMascotState(state, caption = '', revertMs = 0) {
+    const allowed = ['idle', 'thinking', 'scanning', 'alert', 'success']
+    const next = allowed.includes(state) ? state : 'idle'
+    this.mascotState = next
+    const defaultCaptions = {
+      idle: '待机巡检中',
+      thinking: '思考分析中…',
+      scanning: '红外扫描中…',
+      alert: '异常告警！',
+      success: '任务已完成',
+    }
+    this.mascotCaption = caption || defaultCaptions[next]
+    if (this._mascotTimer) {
+      clearTimeout(this._mascotTimer)
+      this._mascotTimer = null
+    }
+    if (revertMs > 0 && next !== 'idle') {
+      this._mascotTimer = setTimeout(() => {
+        this.mascotState = 'idle'
+        this.mascotCaption = defaultCaptions.idle
+        this._mascotTimer = null
+      }, revertMs)
+    }
+  },
+
   triggerEmergencyStop() {
     this.emergencyStopSeq += 1
+    this.setMascotState('alert', 'STOP 急停触发', 5000)
     this.addNotification({
       level: 'critical',
       module: '急停',

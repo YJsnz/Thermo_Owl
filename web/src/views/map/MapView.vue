@@ -937,6 +937,7 @@ function startThermalScan() {
   if (scanning.value) return
   scanning.value = true
   scanCount.value = 0
+  workbenchStore.setMascotState('scanning', '7×7 红外扫描中…')
   buildGrid(0)
   drawThermal()
   logTerm(`[TX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
@@ -955,6 +956,7 @@ function startThermalScan() {
     drawThermal()
     if (scanCount.value >= 49) {
       stopThermalScan()
+      workbenchStore.setMascotState('success', '热场扫描完成', 3500)
       logTerm('[RX] SCAN_DONE 49/49 points reconstructed')
     }
   }, 110)
