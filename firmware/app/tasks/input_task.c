@@ -33,7 +33,7 @@ static OwlInputAction Select(OwlInputState *s, bool held)
     }
     if (s->gesture == OWL_BUTTON_F1) {
         if (held) s->window = (s->window + 1) % (sizeof windows / sizeof windows[0]);
-        else s->page = (OwlOledPage)((s->page + 1) % 3);
+        else s->page = (OwlOledPage)((s->page + 1) % OWL_OLED_PAGE_COUNT);
         return OWL_OLED_REQUEST;
     }
     if (!held) {

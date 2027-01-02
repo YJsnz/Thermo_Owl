@@ -120,6 +120,7 @@ int main(void)
     Run(0, 4, OWL_INPUT_NONE);
     assert(Press(1, 79, OWL_OLED_REQUEST).oled.page == OWL_RH_PAGE);
     assert(Press(1, 5, OWL_OLED_REQUEST).oled.page == OWL_LUX_PAGE);
+    assert(Press(1, 5, OWL_OLED_REQUEST).oled.page == OWL_DIAG_PAGE);
     assert(Press(1, 5, OWL_OLED_REQUEST).oled.page == OWL_TEMP_PAGE);
     const unsigned win[] = {1800, 7200, 86400, 300};
     for (unsigned i = 0; i < 4; ++i)
