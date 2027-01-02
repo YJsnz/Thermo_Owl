@@ -197,12 +197,9 @@
             </button>
           </div>
 
-          <!-- Living Memory Cards -->
+          <!-- Living Memory Cards (autonomously distilled by OwlBot) -->
           <div v-if="rightTab === 'memory'" class="tab-body">
-            <form class="mem-add" @submit.prevent="addManualMemory">
-              <input v-model="newMemoryText" class="mem-inp" placeholder="+ 添加一条长期记忆…" />
-              <button type="submit" class="mem-add-btn">记住</button>
-            </form>
+            <div class="mem-caption">由 OwlBot 从对话与运行状态自动总结</div>
 
             <div
               v-for="m in sortedMemories"
@@ -225,6 +222,9 @@
                 </div>
               </div>
               <p class="mc-text">{{ m.text }}</p>
+              <div class="mc-foot">
+                <span class="mc-src">{{ m.source || '自动总结' }}</span>
+              </div>
               <div class="mc-bar">
                 <span class="mc-bar-fill" :style="{ width: `${m.weight}%` }"></span>
               </div>
@@ -280,7 +280,6 @@ const proactiveOn = ref(true)
 const rightTab = ref('memory')
 const loading = ref(false)
 const inputText = ref('')
-const newMemoryText = ref('')
 const feedRef = ref(null)
 
 const activePersonaMeta = computed(
@@ -301,9 +300,9 @@ const antdTheme = computed(() => ({
 }))
 
 const defaultMemories = [
-  { id: 1, category: '课设目标', text: '正在打磨 OwlLAB 操作系统课设，答辩重点是 ADS v2 (EDF-VD) 九线程调度。', pinned: true, weight: 95 },
-  { id: 2, category: '硬件基线', text: '主控 Hi3861，彩屏终端 ESP32 + ST7796S，标定版本 cal_id=#3 (RMSE 14.2mm)。', pinned: true, weight: 88 },
-  { id: 3, category: '偏好', text: '喜欢 Apple HIG + 液态玻璃极简风格，不要堆砌多余按钮和花哨表情。', pinned: false, weight: 76 },
+  { id: 1, category: '课设目标', text: '正在打磨 OwlLAB 操作系统课设，答辩重点是 ADS v2 (EDF-VD) 九线程调度。', pinned: true, weight: 95, source: '总结自会话上下文' },
+  { id: 2, category: '硬件基线', text: '主控 Hi3861，彩屏终端 ESP32 + ST7796S，标定版本 cal_id=#3 (RMSE 14.2mm)。', pinned: true, weight: 88, source: '总结自设备遥测' },
+  { id: 3, category: '审美偏好', text: '偏好 Apple HIG + 液态玻璃极简风格，反感多余按钮和花哨表情。', pinned: false, weight: 76, source: '总结自历史对话' },
 ]
 
 function loadMemories() {
@@ -355,7 +354,7 @@ const promptItems = [
   { key: 'council', label: '全系统联合会诊' },
   { key: 'rule', label: '创建规则：超 29°C 且强光时加密扫温' },
   { key: 'report', label: '生成实验体检报告' },
-  { key: 'mem', label: '记住：我答辩演示偏好深色主题' },
+  { key: 'chat', label: '今天调课设有点累，答辩时我打算切深色模式演示' },
 ]
 
 let nextId = 20
@@ -396,13 +395,27 @@ function forgetMemory(id) {
   addChronicle('遗忘了一条记忆卡片')
 }
 
-function addManualMemory() {
-  const text = newMemoryText.value.trim()
-  if (!text) return
-  newMemoryText.value = ''
-  memories.value.unshift({ id: nextId++, category: '偏好', text, pinned: false, weight: 86 })
-  addChronicle(`新增记忆：「${text}」`)
-  workbenchStore.showToast('已写入长期记忆卡片')
+function autoDistillMemory(prompt) {
+  const q = prompt.trim()
+  let candidate = null
+  if (/深色|暗色|dark/i.test(q)) {
+    candidate = { category: '显示偏好', text: '用户计划在答辩或演示时优先使用深色模式界面。' }
+  } else if (/累|熬夜|困|休息|压力/.test(q)) {
+    candidate = { category: '状态观察', text: '近期连续调试课设较疲劳，建议交互保持简洁并适当提醒休息。' }
+  } else if (/喜欢|偏好|习惯|常用|打算/.test(q)) {
+    candidate = { category: '行为偏好', text: `从对话中总结：${q.slice(0, 32)}${q.length > 32 ? '…' : ''}` }
+  }
+  if (!candidate) return null
+  if (memories.value.some((m) => m.text === candidate.text)) return null
+  memories.value.unshift({
+    id: nextId++,
+    ...candidate,
+    pinned: false,
+    weight: 84,
+    source: `自动总结于 ${nowStr()}`,
+  })
+  addChronicle(`自动总结新记忆：「${candidate.text}」`)
+  return `已自动总结记忆：${candidate.text}`
 }
 
 function approveRule(draft) {
@@ -458,22 +471,7 @@ function triggerProactiveGift() {
 
 function buildPersonaReply(prompt) {
   const q = prompt.trim()
-
-  // Auto-learn memory
-  if (/^记住[:：]?|我喜欢|我偏好|以后.*用/.test(q)) {
-    const cleaned = q.replace(/^记住[:：]?\s*/, '')
-    memories.value.unshift({ id: nextId++, category: '偏好', text: cleaned, pinned: false, weight: 90 })
-    rightTab.value = 'memory'
-    addChronicle(`自动学习新记忆：「${cleaned}」`)
-    return {
-      content: styleText(
-        `记在心里啦：「${cleaned}」。以后每次聊实验和做建议时我都会优先考虑这一点。`,
-        `行，小本本记下了：「${cleaned}」。要是哪天我忘了，欢迎随时回来敲我。`,
-        `已写入长期记忆库（localStorage）：「${cleaned}」，后续推理将自动引用。`,
-      ),
-      memoryRef: `已记住新卡片：${cleaned}`,
-    }
-  }
+  const distilled = autoDistillMemory(q)
 
   // Feature 2: Rule Compiler
   if (/规则|如果|超过|当.*自动|联动/.test(q)) {
@@ -525,7 +523,7 @@ function buildPersonaReply(prompt) {
       '三方会诊结果：内核稳、热场有块 39.2°C 的热点但远没到冒烟的程度。真不放心就点批准，让云台去扫个 5×5 加密网格。',
       '三专家联合会诊完成：Miss=0，p99=1.2ms，U(t)=63%，热源峰值 39.2°C @ (0.68, 0.38)。建议人工审批后执行 5×5 局部加密复测。',
     ),
-    memoryRef: '引用记忆：ADS v2 课设重点 · cal_id=#3 标定基线',
+    memoryRef: distilled || '引用记忆：ADS v2 课设重点 · cal_id=#3 标定基线',
     actionGate: {
       summary: '对主热源 (u=0.68, v=0.38) 执行 5×5 局部加密红外复测',
       target: 'ESP32 云台 · cal_id=#3',
@@ -703,9 +701,19 @@ onBeforeUnmount(() => {
 .mini-seg-btn.is-active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1); }
 
 .tab-body { display: flex; flex-direction: column; gap: 9px; overflow-y: auto; }
-.mem-add { display: flex; gap: 5px; }
-.mem-inp { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-muted); color: var(--ink); font-size: 0.72rem; outline: none; }
-.mem-add-btn { padding: 5px 11px; border-radius: 999px; border: none; background: var(--ios-blue); color: #fff; font-size: 0.68rem; font-weight: 600; cursor: pointer; }
+.mem-caption {
+  font-size: 0.67rem;
+  color: var(--muted);
+  padding: 2px 2px 4px;
+}
+.mc-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+.mc-src {
+  font-size: 0.61rem;
+  color: var(--muted-light);
+}
 
 .mem-card { padding: 10px 12px; border-radius: 13px; background: var(--surface-muted); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .mem-card.is-pinned { border-color: rgba(249, 115, 22, 0.38); }
