@@ -136,17 +136,17 @@
 
                 <!-- Floating Liquid Glass HUD Pill -->
                 <div class="stage-hud glass3d">
-                  <span class="sh-item"><strong>GD60914F</strong> 31×21 IDW</span>
+                  <span class="sh-item"><strong>GD60914F</strong> 31×21 (SIM 演示场)</span>
                   <span class="sh-dot"></span>
                   <span class="sh-item">{{ scanCount }}/49 · {{ scanning ? '扫描中' : scanCount === 49 ? '完成' : '待命' }}</span>
                 </div>
 
                 <!-- Floating Liquid Glass Colorbar -->
                 <div class="cb-float glass3d" aria-label="色标范围">
-                  <span>{{ tStats.max.toFixed(1) }}°</span>
+                  <span>{{ Number.isFinite(tStats.max) ? `${tStats.max.toFixed(1)}°` : '—' }}</span>
                   <div class="cb-bar" :style="{ background: activeColorbarBg }"></div>
-                  <span>{{ tStats.mid.toFixed(1) }}°</span>
-                  <span>{{ tStats.min.toFixed(1) }}°</span>
+                  <span>{{ Number.isFinite(tStats.mid) ? `${tStats.mid.toFixed(1)}°` : '—' }}</span>
+                  <span>{{ Number.isFinite(tStats.min) ? `${tStats.min.toFixed(1)}°` : '—' }}</span>
                 </div>
 
                 <div
@@ -463,14 +463,14 @@ import { workbenchStore } from '../../stores/workbenchStore.js'
 const step = ref(1)
 const stageView = ref('thermal')
 const deckTab = ref('quick')
-const safetyOpen = ref(false)
+const safetyOpen = ref(true)
 
 const ports = ref(['COM6 (SIM)', 'COM3 (SIM)'])
 const selectedPort = ref('COM6 (SIM)')
 const connected = ref(false)
-const calApplied = ref(true)
-const armed = ref(true)
-const pwmOn = ref(true)
+const calApplied = ref(false)
+const armed = ref(false)
+const pwmOn = ref(false)
 
 const panDeg = ref(0)
 const tiltDeg = ref(0)
@@ -507,7 +507,7 @@ const validationPoints = reactive([
 ])
 
 const clearanceVerified = ref(false)
-const valResult = reactive({ pass: true, text: '待计算：阈值 RMSE ≤ 35 mm 且单点 ≤ 50 mm' })
+const valResult = reactive({ pass: false, rmse: null, text: '待计算：请填写全部验证点误差（阈值 RMSE ≤ 35 mm 且单点 ≤ 50 mm）' })
 
 const opts = reactive({
   irOffset: true,
@@ -597,6 +597,13 @@ function sampleField(u, v, shift = 0) {
 }
 
 function buildGrid(limit = 49, shift = 0) {
+  if (limit <= 0) {
+    grid.fill(NaN)
+    tStats.min = NaN
+    tStats.max = NaN
+    tStats.mid = NaN
+    return
+  }
   let minV = Infinity
   let maxV = -Infinity
   const ratio = Math.max(0, Math.min(1, limit / 49))
@@ -742,8 +749,28 @@ function drawThermal() {
           else if (code === 2 || code === 13) { ctx.moveTo(cx, cy + ch * 0.5); ctx.lineTo(cx + cw * 0.5, cy) }
           else if (code === 3 || code === 12) { ctx.moveTo(cx - cw * 0.5, cy); ctx.lineTo(cx + cw * 0.5, cy) }
           else if (code === 4 || code === 11) { ctx.moveTo(cx, cy - ch * 0.5); ctx.lineTo(cx + cw * 0.5, cy) }
+          else if (code === 5) {
+            const avg = (a + b + c + dd) * 0.25
+            if (avg >= lv) {
+              ctx.moveTo(cx - cw * 0.5, cy); ctx.lineTo(cx, cy - ch * 0.5)
+              ctx.moveTo(cx, cy + ch * 0.5); ctx.lineTo(cx + cw * 0.5, cy)
+            } else {
+              ctx.moveTo(cx - cw * 0.5, cy); ctx.lineTo(cx, cy + ch * 0.5)
+              ctx.moveTo(cx, cy - ch * 0.5); ctx.lineTo(cx + cw * 0.5, cy)
+            }
+          }
           else if (code === 6 || code === 9) { ctx.moveTo(cx, cy - ch * 0.5); ctx.lineTo(cx, cy + ch * 0.5) }
           else if (code === 7 || code === 8) { ctx.moveTo(cx - cw * 0.5, cy); ctx.lineTo(cx, cy - ch * 0.5) }
+          else if (code === 10) {
+            const avg = (a + b + c + dd) * 0.25
+            if (avg >= lv) {
+              ctx.moveTo(cx - cw * 0.5, cy); ctx.lineTo(cx, cy + ch * 0.5)
+              ctx.moveTo(cx, cy - ch * 0.5); ctx.lineTo(cx + cw * 0.5, cy)
+            } else {
+              ctx.moveTo(cx - cw * 0.5, cy); ctx.lineTo(cx, cy - ch * 0.5)
+              ctx.moveTo(cx, cy + ch * 0.5); ctx.lineTo(cx + cw * 0.5, cy)
+            }
+          }
         }
       }
       ctx.stroke()
@@ -814,22 +841,22 @@ async function refreshPorts() {
 
 function toggleConnect() {
   connected.value = !connected.value
-  logTerm(connected.value ? `[TX] CONNECT ${selectedPort.value}` : '[TX] DISCONNECT')
-  workbenchStore.showToast(connected.value ? `已连接 ${selectedPort.value}` : '已断开连接')
+  logTerm(connected.value ? `[SIM] 模拟连接 ${selectedPort.value}（未打开真实串口）` : '[SIM] 断开模拟连接')
+  workbenchStore.showToast(connected.value ? `[SIM] 已切换模拟连接 ${selectedPort.value}` : '[SIM] 已断开模拟连接')
 }
 
 function initAndArm() {
   armed.value = true
   pwmOn.value = true
-  logTerm('[TX] INIT & ARM → OK')
-  workbenchStore.showToast('INIT & ARM 已就绪')
+  logTerm('[SIM] INIT & ARM → 仅本地状态就绪（未下发真实舵机）')
+  workbenchStore.showToast('[SIM] INIT & ARM 本地模拟就绪')
 }
 
 function reArm() {
   armed.value = true
   pwmOn.value = true
-  logTerm('[TX] ARM → OK')
-  workbenchStore.showToast('已重新授权 ARM')
+  logTerm('[SIM] ARM → 仅本地状态授权')
+  workbenchStore.showToast('[SIM] 已模拟重新授权 ARM')
 }
 
 function goHome() {
@@ -900,19 +927,31 @@ function gotoValidation(vp) {
 }
 
 function calcValidation() {
-  const errs = validationPoints.map((v) => Number(v.errMm) || 0)
+  const rawErrs = validationPoints.map((v) => v.errMm)
+  if (rawErrs.some((val) => val === '' || val === null || val === undefined || !Number.isFinite(Number(val)) || Number(val) < 0)) {
+    valResult.pass = false
+    valResult.rmse = null
+    valResult.text = '请填写全部验证点的有效非负误差后再计算（不能为空）。'
+    return
+  }
+  const errs = rawErrs.map((val) => Number(val))
   const rmse = Math.sqrt(errs.reduce((a, b) => a + b * b, 0) / errs.length)
   const maxE = Math.max(...errs)
   const pass = rmse <= 35 && maxE <= 50
   valResult.pass = pass
-  valResult.text = `${pass ? '验收通过 ✓' : '超限 ✗'}：RMSE = ${rmse.toFixed(1)} mm，单点最大 = ${maxE.toFixed(1)} mm`
+  valResult.rmse = rmse
+  valResult.text = `${pass ? '验收通过 ✓（SIM）' : '超限 ✗'}：RMSE = ${rmse.toFixed(1)} mm，单点最大 = ${maxE.toFixed(1)} mm`
 }
 
 function saveCalibration() {
-  const id = calVersions.value.length + 1
+  if (!valResult.pass || valResult.rmse === null || !clearanceVerified.value) {
+    workbenchStore.showToast('请先完成验收计算（通过）并勾选机械限位确认后再保存')
+    return
+  }
+  const id = Math.max(0, ...calVersions.value.map((v) => Number(v.id) || 0)) + 1
   calVersions.value.forEach((v) => { v.active = false })
-  calVersions.value.unshift({ id, name: `cal_v${id}`, rmse: 15.1, time: '刚刚', active: true })
-  workbenchStore.showToast(`已保存并激活 cal_id=#${id}`)
+  calVersions.value.unshift({ id, name: `sim_cal_v${id}`, rmse: Number(valResult.rmse.toFixed(1)), time: '刚刚 (SIM)', active: true })
+  workbenchStore.showToast(`[SIM] 已保存本地演示记录 #${id}（未写入 SQLite）`)
 }
 
 function exportJson() {
@@ -955,18 +994,21 @@ function startThermalScan() {
     buildGrid(scanCount.value)
     drawThermal()
     if (scanCount.value >= 49) {
-      stopThermalScan()
-      workbenchStore.setMascotState('success', '热场扫描完成', 3500)
-      logTerm('[RX] SCAN_DONE 49/49 points reconstructed')
+      stopThermalScan(false)
+      workbenchStore.setMascotState('success', '热场扫描完成（SIM）', 3500)
+      logTerm('[SIM] SCAN_DONE 49/49 points reconstructed')
     }
   }, 110)
 }
 
-function stopThermalScan() {
+function stopThermalScan(revertMascot = true) {
   scanning.value = false
   if (scanTimer) {
     clearInterval(scanTimer)
     scanTimer = null
+  }
+  if (revertMascot && workbenchStore.mascotState === 'scanning') {
+    workbenchStore.setMascotState('idle')
   }
 }
 
@@ -982,7 +1024,13 @@ function sendRawCmd() {
   if (!c) return
   rawCmd.value = ''
   logTerm(`[TX] ${c}`)
-  logTerm(`[RX] OK (${c})`)
+  const head = c.split(/\s+/)[0].toUpperCase()
+  const known = ['STATUS', 'HOME', 'SQSPEED', 'SQDRAW', 'CHECK5', 'ARM', 'STOP', 'IROFFSET', 'SQHOMOG']
+  if (known.includes(head)) {
+    logTerm(`[SIM] 已记录演示指令 ${head}（未连接真实串口）`)
+  } else {
+    logTerm(`[SIM] 未知指令或未连接真实串口：${c}`)
+  }
 }
 
 function startJoy(ev) {

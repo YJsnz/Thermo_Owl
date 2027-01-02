@@ -43,12 +43,12 @@
         <div class="hig-card gantt-card">
           <div class="card-head">
             <div class="head-left">
-              <h2 class="panel-title">{{ mainView === 'timeline' ? '九线程实时执行甘特图' : 'IPC 线程通信与资源拓扑' }}</h2>
-              <span class="pill-tag">ADS v2 · EDF-VD</span>
+              <h2 class="panel-title">{{ mainView === 'timeline' ? '九线程调度示意甘特图 (SIM)' : 'IPC 线程通信与资源拓扑 (SIM)' }}</h2>
+              <span class="pill-tag">ADS v2 · EDF-VD · SIM</span>
               <span class="pill-tag" :class="hiCrit ? 'pill-tag--hi' : 'pill-tag--lo'">
                 {{ hiCrit ? 'HI-CRIT 模式' : 'LO-CRIT 模式' }}
               </span>
-              <span v-if="stopFlash > 0" class="pill-tag pill-tag--hi">STOP 抢占</span>
+              <span v-if="stopFlash > 0" class="pill-tag pill-tag--hi">STOP 抢占 (SIM)</span>
             </div>
             <div class="head-right">
               <div class="mini-seg" role="tablist" aria-label="视图切换">
@@ -405,43 +405,47 @@
           <div class="card-head">
             <h2 class="panel-title">设备连接与链路</h2>
             <span class="pill-tag" :class="workbenchStore.backendOnline ? 'pill-tag--lo' : ''">
-              {{ workbenchStore.backendOnline ? '全链路在线' : 'SIM 预演' }}
+              {{ workbenchStore.backendOnline ? '后端已连' : 'SIM 预演' }}
             </span>
           </div>
           <div class="dev-list">
             <div class="dev-row">
-              <span class="dev-dot is-ok"></span>
+              <span class="dev-dot" :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'is-ok' : 'is-sim'"></span>
               <div class="dev-meta">
                 <span class="dev-name">Hi3861 主控板</span>
                 <span class="dev-sub">LiteOS-M · 9 线程</span>
               </div>
-              <span class="dev-badge is-ok">在线</span>
-            </div>
-            <div class="dev-row">
-              <span class="dev-dot is-ok"></span>
-              <div class="dev-meta">
-                <span class="dev-name">ESP32 彩屏终端</span>
-                <span class="dev-sub">UART 115200 · ST7796S</span>
-              </div>
-              <span class="dev-badge is-ok">心跳正常</span>
-            </div>
-            <div class="dev-row">
-              <span class="dev-dot" :class="workbenchStore.backendOnline ? 'is-ok' : 'is-sim'"></span>
-              <div class="dev-meta">
-                <span class="dev-name">FastAPI / MQTT</span>
-                <span class="dev-sub">127.0.0.1:8000</span>
-              </div>
-              <span class="dev-badge" :class="workbenchStore.backendOnline ? 'is-ok' : 'is-sim'">
-                {{ workbenchStore.backendOnline ? '已连接' : 'SIM 回退' }}
+              <span class="dev-badge" :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'is-ok' : 'is-sim'">
+                {{ workbenchStore.backendOnline ? (workbenchStore.onlineDeviceCount > 0 ? '在线' : '未检测到') : '未知 (SIM)' }}
               </span>
             </div>
             <div class="dev-row">
-              <span class="dev-dot is-ok"></span>
+              <span class="dev-dot" :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'is-ok' : 'is-sim'"></span>
+              <div class="dev-meta">
+                <span class="dev-name">ESP32 彩屏终端</span>
+                <span class="dev-sub">UART {{ workbenchStore.settings.baudRate }} · ST7796S</span>
+              </div>
+              <span class="dev-badge" :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'is-ok' : 'is-sim'">
+                {{ workbenchStore.backendOnline ? (workbenchStore.onlineDeviceCount > 0 ? '在线' : '未检测到') : '未知 (SIM)' }}
+              </span>
+            </div>
+            <div class="dev-row">
+              <span class="dev-dot" :class="workbenchStore.backendOnline && workbenchStore.mqttConnected ? 'is-ok' : 'is-sim'"></span>
+              <div class="dev-meta">
+                <span class="dev-name">FastAPI / MQTT</span>
+                <span class="dev-sub">同源 /api 代理</span>
+              </div>
+              <span class="dev-badge" :class="workbenchStore.backendOnline && workbenchStore.mqttConnected ? 'is-ok' : 'is-sim'">
+                {{ workbenchStore.backendOnline ? (workbenchStore.mqttConnected ? 'MQTT 已连' : 'MQTT 未连') : 'SIM 回退' }}
+              </span>
+            </div>
+            <div class="dev-row">
+              <span class="dev-dot is-sim"></span>
               <div class="dev-meta">
                 <span class="dev-name">I²C / PWM 总线</span>
                 <span class="dev-sub">OLED · DHT11 · BH1750 · 云台</span>
               </div>
-              <span class="dev-badge is-ok">4/4 就绪</span>
+              <span class="dev-badge is-sim">未接实测</span>
             </div>
           </div>
         </section>
@@ -547,7 +551,7 @@ const chatMessages = ref([
   {
     id: 1,
     role: 'assistant',
-    text: 'ADS v2 (EDF-VD) 内核运行正常：当前 9 线程无超时（Miss=0），采集抖动 1.2ms。我可以随时诊断任务或调用调度工具主动优化。',
+    text: '[SIM 演示模式] ADS v2 (EDF-VD) 示意数据已就绪：当前 9 线程参数为前端模拟基线（非板端实测轨迹），我可以协助只读诊断或演示调度模式切换。',
   },
 ])
 
@@ -555,6 +559,7 @@ let rafId = null
 let monitorTimer = null
 let simTime = 0
 let lastAlertSig = ''
+let isUnmounted = false
 
 const threadViews = computed(() =>
   baseThreads.map((th) => {
@@ -672,8 +677,11 @@ function jitterY(val) {
 
 const jitterStats = computed(() => {
   const sorted = [...jitterSamples.value].sort((a, b) => a - b)
-  const p50 = sorted[Math.floor(sorted.length * 0.5)] ?? 0
-  const p99 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.96))] ?? 0
+  if (sorted.length === 0) return { p50: 0, p99: 0, max: 0 }
+  const p50Idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * 0.5) - 1))
+  const p99Idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * 0.99) - 1))
+  const p50 = sorted[p50Idx] ?? 0
+  const p99 = sorted[p99Idx] ?? 0
   const max = sorted[sorted.length - 1] ?? 0
   return { p50, p99, max }
 })
@@ -730,69 +738,80 @@ async function scrollChatToBottom() {
 
 function executeLocalTool(prompt) {
   const q = prompt.trim()
+  const isNegatedOrReadOnly = /不要|别|勿|只诊断|仅诊断|只看|检查一下/.test(q)
 
-  if (/过载|模拟|压测|自动调度/.test(q)) {
+  if (!isNegatedOrReadOnly && /过载|模拟|压测|自动调度/.test(q)) {
+    const prevJitter = jitterMs.value
     burstLoad.value = true
     hiCrit.value = true
     elasticScale.value = 1.6
     sensorQos.value = true
     jitterSamples.value = seedJitter(jitterMs.value)
-    pushKernelEvent('HI-CRIT', 'Burst load detected; LO OledUi/Log/Mqtt dropped, Miss=0', 'warn')
+    pushKernelEvent('HI-CRIT', '[SIM] Burst load injected; LO OledUi/Log/Mqtt dropped', 'warn')
     pushUtilSample()
-    workbenchStore.showToast('AI 已模拟过载并切换 HI-CRIT + 弹性降级')
+    workbenchStore.showToast('[SIM] 已模拟过载并切换 HI-CRIT + 弹性降级')
+    const jitterDesc =
+      jitterMs.value < prevJitter
+        ? `抖动压降至 ${jitterMs.value.toFixed(1)}ms`
+        : `当前抖动 ${jitterMs.value.toFixed(1)}ms`
     return {
       toolCall: {
         name: 'switch_hi_crit',
         args: 'enabled=true, scale=1.6×',
-        result: `已丢弃 LO 刷新，U(t) 稳控 ${utilizationPct.value}%，Miss=0`,
+        result: `[SIM 本地演示，未下发板端] U(t)=${utilizationPct.value}%，Miss=${missCount.value}`,
       },
-      reply: `已注入高显示负载并主动介入调度：切换 EDF-VD 为 HI-CRIT 模式，将 OledUi / Log / Mqtt 周期弹性拉长至 1.6×，并紧缩 SensorTask 预算。当前关键任务 Miss=0，抖动压降至 ${jitterMs.value.toFixed(1)}ms。`,
+      reply: `[SIM 本地演示，未下发板端] 已注入高显示负载并切换 EDF-VD 为 HI-CRIT 模式，OledUi / Log / Mqtt 弹性周期 1.6×，${jitterDesc}。`,
     }
   }
 
-  if (/弹性|降级|保采集|节能/.test(q)) {
+  if (!isNegatedOrReadOnly && /弹性|降级|保采集|节能/.test(q)) {
+    const prevJitter = jitterMs.value
     elasticScale.value = 1.8
     sensorQos.value = true
     jitterSamples.value = seedJitter(jitterMs.value)
-    pushKernelEvent('ELASTIC', 'LO period scaled to 1.8x; SensorTask VD tightened', 'info')
+    pushKernelEvent('ELASTIC', '[SIM] LO period scaled to 1.8x; SensorTask VD tightened', 'info')
     pushUtilSample()
-    workbenchStore.showToast('AI 已执行 elastic_throttle(1.8×)')
+    workbenchStore.showToast('[SIM] 已执行 elastic_throttle(1.8×)')
+    const jitterDesc =
+      jitterMs.value < prevJitter
+        ? `抖动降至 ${jitterMs.value.toFixed(1)}ms`
+        : `当前抖动 ${jitterMs.value.toFixed(1)}ms`
     return {
       toolCall: {
         name: 'elastic_throttle',
         args: 'scale=1.8×, boost_qos=true',
-        result: `U(t) 降至 ${utilizationPct.value}%，抖动 ${jitterMs.value.toFixed(1)}ms`,
+        result: `[SIM 本地演示，未下发板端] U(t)=${utilizationPct.value}%，${jitterDesc}`,
       },
-      reply: `已对低关键度线程（OledUiTask / LogTask / MqttTask）应用 1.8× 弹性周期缩放，并提升 SensorTask 虚拟截止优先级，采集抖动降至 ${jitterMs.value.toFixed(1)}ms。`,
+      reply: `[SIM 本地演示，未下发板端] 已对低关键度线程应用 1.8× 弹性周期缩放，${jitterDesc}。`,
     }
   }
 
-  if (/恢复|默认|复位|常规|lo/.test(q)) {
+  if (!isNegatedOrReadOnly && /恢复|默认|复位|常规|lo/.test(q)) {
     burstLoad.value = false
     hiCrit.value = false
     elasticScale.value = 1.0
     sensorQos.value = false
     jitterSamples.value = seedJitter(jitterMs.value)
-    pushKernelEvent('RESET', 'Restored LO-CRIT nominal schedule (9 threads)', 'ok')
+    pushKernelEvent('RESET', '[SIM] Restored LO-CRIT nominal schedule (9 threads)', 'ok')
     pushUtilSample()
-    workbenchStore.showToast('AI 已恢复默认 LO-CRIT 调度')
+    workbenchStore.showToast('[SIM] 已恢复默认 LO-CRIT 调度')
     return {
       toolCall: {
         name: 'reset_scheduler',
         args: 'mode="LO-CRIT"',
-        result: `U(t)=${utilizationPct.value}%，全线程恢复常规`,
+        result: `[SIM 本地演示，未下发板端] U(t)=${utilizationPct.value}%`,
       },
-      reply: `已复位 ADS v2 至默认 LO-CRIT 混合关键模式：9 线程均恢复标称周期，当前利用率 ${utilizationPct.value}%，空闲堆 ${heapFreeKb.value} KB。`,
+      reply: `[SIM 本地演示，未下发板端] 已复位至默认 LO-CRIT 模式，当前模拟利用率 ${utilizationPct.value}%，空闲堆 ${heapFreeKb.value} KB。`,
     }
   }
 
   return {
     toolCall: {
       name: 'inspect_tasks',
-      args: 'window="600ms"',
-      result: `Miss=${missCount.value}, U(t)=${utilizationPct.value}%, MaxStack=${maxStackPct.value}%`,
+      args: 'window="600ms", readonly=true',
+      result: `[SIM 只读诊断] Miss=${missCount.value}, U(t)=${utilizationPct.value}%, MaxStack=${maxStackPct.value}%`,
     },
-    reply: `九线程巡检完成：当前为 ${hiCrit.value ? 'HI-CRIT' : 'LO-CRIT'} 模式，CPU 利用率 ${utilizationPct.value}%，采集抖动 ${jitterMs.value.toFixed(1)}ms，空闲堆 ${heapFreeKb.value} KB，栈高水位峰值 ${maxStackPct.value}%${maxStackPct.value >= 75 ? '（已逼近 75% 告警线，建议执行弹性降级）' : '（安全裕度充足）'}。`,
+    reply: `[SIM 只读诊断] 当前为 ${hiCrit.value ? 'HI-CRIT' : 'LO-CRIT'} 演示模式，模拟 CPU 利用率 ${utilizationPct.value}%，抖动 ${jitterMs.value.toFixed(1)}ms，空闲堆 ${heapFreeKb.value} KB，栈高水位峰值 ${maxStackPct.value}%${maxStackPct.value >= (Number(workbenchStore.settings.stackWarnPct) || 75) ? '（已逼近告警线，可考虑执行弹性降级）' : '（处于安全裕度内）'}。`,
   }
 }
 
@@ -823,6 +842,7 @@ async function sendAgentPrompt(text) {
         maxStackPct: maxStackPct.value,
       },
     })
+    if (isUnmounted) return
     if (typeof data?.reply === 'string' && data.reply.trim()) {
       aiOnline.value = true
       chatMessages.value.push({
@@ -842,6 +862,7 @@ async function sendAgentPrompt(text) {
       })
     }
   } catch {
+    if (isUnmounted) return
     aiOnline.value = false
     const res = executeLocalTool(prompt)
     chatMessages.value.push({
@@ -851,8 +872,10 @@ async function sendAgentPrompt(text) {
       text: res.reply,
     })
   } finally {
-    aiLoading.value = false
-    await scrollChatToBottom()
+    if (!isUnmounted) {
+      aiLoading.value = false
+      await scrollChatToBottom()
+    }
   }
 }
 
@@ -864,11 +887,17 @@ function onSenderSubmit(val) {
 
 function checkKernelProactiveAlert() {
   pushUtilSample()
-  const sig = `${utilizationPct.value >= 82}-${maxStackPct.value >= 75}-${missCount.value > 0}`
-  if (sig === 'false-false-false' || sig === lastAlertSig) return
+  const cpuWarn = Number(workbenchStore.settings.cpuWarnPct) || 82
+  const stackWarn = Number(workbenchStore.settings.stackWarnPct) || 75
+  const sig = `${utilizationPct.value >= cpuWarn}-${maxStackPct.value >= stackWarn}-${missCount.value > 0}`
+  if (sig === 'false-false-false') {
+    lastAlertSig = ''
+    return
+  }
+  if (sig === lastAlertSig) return
   lastAlertSig = sig
 
-  const msg = `检测到内核压力升高：U(t)=${utilizationPct.value}%，最大栈水位 ${maxStackPct.value}%，Miss=${missCount.value}。建议回复「弹性降级保采集」让我主动介入。`
+  const msg = `[SIM 演示告警] 模拟内核压力升高：U(t)=${utilizationPct.value}%，最大栈水位 ${maxStackPct.value}%，Miss=${missCount.value}。`
   chatMessages.value.push({
     id: nextMsgId++,
     role: 'assistant',
@@ -885,7 +914,7 @@ watch(
     hiCrit.value = true
     elasticScale.value = 1.6
     jitterSamples.value = seedJitter(jitterMs.value)
-    pushKernelEvent('STOP_GUARD', 'Preempted LO tasks in <0.8ms; HI-CRIT engaged', 'warn')
+    pushKernelEvent('STOP_GUARD', '[SIM] Local STOP signal received; HI-CRIT preview engaged', 'warn')
     pushUtilSample()
     chatMessages.value.push({
       id: nextMsgId++,
@@ -894,9 +923,9 @@ watch(
       toolCall: {
         name: 'switch_hi_crit',
         args: 'trigger="STOP_GUARD"',
-        result: '已抢占 LO 线程，保障急停响应 < 1ms',
+        result: '[SIM 演示] 已切换本地 HI-CRIT 保护态（未测量真实硬件抢占耗时）',
       },
-      text: '收到全局 STOP 急停信号，StopGuard 已在 0.8ms 内抢占低优先级任务并切入 HI-CRIT 保护态。',
+      text: '[SIM 演示] 已收到本地 STOP 信号，模拟切换至 HI-CRIT 保护态（未测量真实硬件抢占耗时）。',
     })
     scrollChatToBottom()
   },

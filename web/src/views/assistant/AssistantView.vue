@@ -37,7 +37,7 @@
                 @click="proactiveOn = !proactiveOn"
               >
                 <i class="pro-dot"></i>
-                <span>{{ proactiveOn ? '总管巡检 · 各项平稳' : '巡检已静默' }}</span>
+                <span>{{ proactiveOn ? '总管巡检 (SIM)' : '巡检已静默' }}</span>
               </button>
               <button type="button" class="nudge-btn" @click="triggerProactiveGift('功率模块温度骤升 +3.8°C')">
                 模拟突发
@@ -162,7 +162,7 @@
                       </span>
                     </div>
                     <div class="gate-desc">{{ msg.actionGate.summary }}</div>
-                    <div class="gate-meta">限位校验通过 · 目标 {{ msg.actionGate.target }}</div>
+                    <div class="gate-meta">SIM 演示门禁（未连接真实云台，未执行真实限位校验）· 目标 {{ msg.actionGate.target }}</div>
                     <div v-if="msg.actionGate.status === 'pending'" class="ac-actions">
                       <button type="button" class="ac-btn ac-btn--ok" @click="resolveGate(msg.actionGate, true)">
                         批准执行
@@ -228,6 +228,13 @@
                 placeholder="聊聊当前实验、让我「记住」你的偏好、编译规则或导出报告…"
                 @submit="onSubmit"
               />
+              <div class="privacy-row">
+                <label class="privacy-chk">
+                  <input v-model="shareContextOn" type="checkbox" />
+                  <span>向后端附带记忆与规则（默认关闭）</span>
+                </label>
+                <span class="privacy-hint">SIM 预演模式</span>
+              </div>
             </div>
           </div>
         </main>
@@ -248,7 +255,13 @@
 
           <!-- Living Memory Cards (autonomously distilled by OwlBot) -->
           <div v-if="rightTab === 'memory'" class="tab-body">
-            <div class="mem-caption">由 OwlBot 从对话与运行状态自动总结</div>
+            <div class="mem-head-row">
+              <div class="mem-caption">自动总结（本地 SIM 存储）</div>
+              <label class="ios-switch ios-switch--sm" title="暂停/开启自动总结记忆">
+                <input v-model="autoMemoryOn" type="checkbox" />
+                <span class="ios-switch-track"></span>
+              </label>
+            </div>
 
             <div
               v-for="m in sortedMemories"
@@ -325,12 +338,15 @@ const personas = [
   { id: 'precision', label: '严谨科研', color: '#007aff', tagline: '像 Gemini 一样用证据说话' },
 ]
 
-const persona = ref('warm')
+const persona = ref(workbenchStore.settings.aiDefaultPersona || 'warm')
 const proactiveOn = ref(true)
+const autoMemoryOn = ref(true)
+const shareContextOn = ref(false)
 const rightTab = ref('memory')
 const loading = ref(false)
 const inputText = ref('')
 const feedRef = ref(null)
+let isUnmounted = false
 
 const activePersonaMeta = computed(
   () => personas.find((p) => p.id === persona.value) || personas[0],
@@ -350,27 +366,36 @@ const antdTheme = computed(() => ({
 }))
 
 const defaultMemories = [
-  { id: 1, category: '课设目标', text: '正在打磨 OwlLAB 操作系统课设，答辩重点是 ADS v2 (EDF-VD) 九线程调度。', pinned: true, weight: 95, source: '总结自会话上下文' },
-  { id: 2, category: '硬件基线', text: '主控 Hi3861，彩屏终端 ESP32 + ST7796S，标定版本 cal_id=#3 (RMSE 14.2mm)。', pinned: true, weight: 88, source: '总结自设备遥测' },
-  { id: 3, category: '审美偏好', text: '偏好 Apple HIG + 液态玻璃极简风格，反感多余按钮和花哨表情。', pinned: false, weight: 76, source: '总结自历史对话' },
+  { id: 1, category: '课设目标', text: '正在打磨 OwlLAB 操作系统课设，答辩重点是 ADS v2 (EDF-VD) 九线程调度。', pinned: true, weight: 95, source: 'SIM 预置示例' },
+  { id: 2, category: '硬件基线', text: '主控 Hi3861，彩屏终端 ESP32 + ST7796S，标定版本示例 cal_id=#3 (RMSE 14.2mm)。', pinned: true, weight: 88, source: 'SIM 预置示例' },
+  { id: 3, category: '审美偏好', text: '偏好 Apple HIG + 液态玻璃极简风格，反感多余按钮和花哨表情。', pinned: false, weight: 76, source: 'SIM 预置示例' },
 ]
 
 function loadMemories() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed
+    if (raw === null) {
+      return defaultMemories.map((m) => ({ ...m }))
     }
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) return parsed
   } catch {
     // ignore storage errors
   }
-  return defaultMemories
+  return defaultMemories.map((m) => ({ ...m }))
 }
 
 const memories = ref(loadMemories())
 const sortedMemories = computed(() =>
   [...memories.value].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.weight - a.weight),
+)
+
+watch(
+  () => workbenchStore.memoryClearSeq,
+  () => {
+    memories.value = []
+    addChronicle('已清空全部长期记忆')
+  },
 )
 
 watch(
@@ -409,7 +434,7 @@ const promptItems = [
 
 const reactionPalette = ['💗', '👍', '👎', '‼️', '😂', '✅']
 
-let nextId = 20
+let nextId = Math.max(20, ...memories.value.map((m) => Number(m.id) || 0) + 1)
 let giftTimer = null
 const lastPatrolCheck = ref(nowStr())
 
@@ -449,7 +474,11 @@ function forgetMemory(id) {
 }
 
 function autoDistillMemory(prompt) {
+  if (!autoMemoryOn.value) return null
   const q = prompt.trim()
+  if (/不要记|别记|不用记|别存|不喜欢|不打算|不想|不要用/.test(q)) {
+    return null
+  }
   let candidate = null
   if (/深色|暗色|dark/i.test(q)) {
     candidate = { category: '显示偏好', text: '用户计划在答辩或演示时优先使用深色模式界面。' }
@@ -475,8 +504,8 @@ function approveRule(draft) {
   draft.status = 'enabled'
   rules.value.unshift({ id: nextId++, name: draft.name, condition: draft.condition, action: draft.action, enabled: true })
   rightTab.value = 'rules'
-  addChronicle(`批准并启用联动规则：「${draft.name}」`)
-  workbenchStore.showToast(`规则「${draft.name}」已启用`)
+  addChronicle(`[SIM] 本地启用规则草案：「${draft.name}」（未下发后端）`)
+  workbenchStore.showToast(`[SIM] 规则「${draft.name}」仅在本地启用`)
 }
 
 function dismissRule(draft) {
@@ -485,8 +514,8 @@ function dismissRule(draft) {
 
 function resolveGate(gate, approved) {
   gate.status = approved ? 'approved' : 'rejected'
-  addChronicle(`${approved ? '批准执行' : '拒绝'}动作：${gate.summary}`)
-  workbenchStore.showToast(approved ? '已通过人工门禁' : '已拦截该动作')
+  addChronicle(`[SIM] ${approved ? '批准演示' : '拒绝'}动作：${gate.summary}`)
+  workbenchStore.showToast(approved ? '[SIM] 已记录本地确认（未下发真实硬件）' : '[SIM] 已拦截该动作')
 }
 
 function downloadReport(report) {
@@ -531,13 +560,13 @@ function pickBotReaction(prompt) {
 
 function triggerProactiveGift(reason = '功率模块温度骤升 +3.8°C') {
   const text = styleText(
-    `刚在后台巡检发现突发情况：${reason}。平时我都静默帮你盯着，只有真有大波动才喊你——要不要立刻发起联合会诊？`,
-    `警报拉响：${reason}。平时我不烦你，这次真有突发状况了，点下面直接会诊或导出报告。`,
-    `突发异常触发主动提醒：${reason}。当前为静默总管巡检模式（仅突发变化推送），建议立即核验。`,
+    `[SIM 演示突发] ${reason}。平时我都静默待命，这是手动触发的突发提醒示例——要不要看看联合会诊或报告样例？`,
+    `[SIM 演示突发] ${reason}。这是本地演示告警，不代表真实硬件异常。`,
+    `[SIM 演示突发] 触发本地提醒示例：${reason}（非板端实测事件）。`,
   )
   messages.value.push({ id: nextId++, role: 'assistant', isGift: true, time: nowStr(), content: text, reactions: [] })
-  workbenchStore.setMascotState('alert', '突发变化提醒！', 5000)
-  addChronicle(`突发主动提醒：${reason}`)
+  workbenchStore.setMascotState('alert', '突发提醒（SIM）', 5000)
+  addChronicle(`[SIM] 演示突发提醒：${reason}`)
   scrollBottom()
 }
 
@@ -545,60 +574,78 @@ function buildPersonaReply(prompt) {
   const q = prompt.trim()
   const distilled = autoDistillMemory(q)
 
-  // Feature 2: Rule Compiler
+  // Feature 2: Rule Compiler (SIM template with basic intent reflection)
   if (/规则|如果|超过|当.*自动|联动/.test(q)) {
+    const notifyOnly = /只提醒|仅提醒|不执行|不要动作|别执行/.test(q)
+    const condMatch = q.match(/(?:如果|当)([^，。,.]+)/)
+    const condition = condMatch ? condMatch[1].trim() : 'T̂ ≥ 29.0°C 且 BH1750 ≥ 750 lx（持续 10s）'
+    const action = notifyOnly
+      ? '仅发送提醒通知（不执行任何硬件动作）'
+      : '主热源 5×5 加密扫温 + OledUiTask 弹性降频 1.6×（SIM 草案）'
     return {
       council: [
-        { key: '1', title: '意图解析', status: 'success', description: '识别为 IF-THEN 自动化联动规则' },
-        { key: '2', title: '限位安全校验', status: 'success', description: '附带 HI-CRIT 保护前提' },
+        { key: '1', title: '意图解析（SIM）', status: 'success', description: notifyOnly ? '识别为仅提醒规则' : '识别为 IF-THEN 联动规则草案' },
+        { key: '2', title: '本地模板校验', status: 'success', description: '未连接后端，不会自动下发硬件' },
       ],
       content: styleText(
-        '我已经把你的想法整理成一条贴心的自动化规则啦，确认没问题就能直接开启：',
-        '大白话翻译成硬核规则了——看着没毛病就点批准，让板子自己干活：',
-        '已将自然语言编译为结构化 IF-THEN 规则草案，请核验条件与动作后启用：',
+        '我已经按你的意思整理成一条本地规则草案啦（SIM 模板，未下发后端）：',
+        '大白话整理成规则草案了——仅在前端本地演示，不会真动板子：',
+        '已按用户输入生成结构化 IF-THEN 规则草案（SIM 预演，未下发后端）：',
       ),
       ruleDraft: {
-        name: '高温强光自动巡检',
-        condition: 'T̂ ≥ 29.0°C 且 BH1750 ≥ 750 lx（持续 10s）',
-        action: '主热源 5×5 加密扫温 + OledUiTask 弹性降频 1.6×',
+        name: notifyOnly ? '条件提醒规则（SIM）' : '自动巡检规则草案（SIM）',
+        condition,
+        action,
         status: 'pending',
       },
     }
   }
 
-  // Feature 3: Report Export
+  // Feature 3: Report Export (clearly marked SIM sample)
   if (/报告|摘要|导出|体检报告/.test(q)) {
-    const md = `# OwlLAB 系统联合体检报告\n\n- 生成时间：${new Date().toLocaleString()}\n- 回答风格：${activePersonaMeta.value.label}\n- 调度引擎：ADS v2 (EDF-VD 混合关键)\n\n## 1. 环境监测\n- 温度 T̂：24.6°C（RTS 双向平滑），湿度 51%，光照 820 lx\n\n## 2. 实时内核\n- Miss：0 · U(t)：63% · p99 抖动：1.2 ms · 最大栈水位：69%\n\n## 3. 热场与标定\n- cal_id=#3（RMSE 14.2mm）· 主热源峰值：39.2°C\n`
+    const md = `# OwlLAB 系统联合体检报告（SIM 演示样例）\n\n> ⚠️ **注意**：以下指标为前端离线演示样例，非真实数据库实测数据，不可直接作为正式实验或答辩实测依据。\n\n- 生成时间：${new Date().toLocaleString()}\n- 回答风格：${activePersonaMeta.value.label}\n- 调度引擎：ADS v2 (EDF-VD 混合关键)\n\n## 1. 环境监测 [SIM 示例]\n- 温度 T̂：24.6°C（RTS 双向平滑），湿度 51%，光照 820 lx\n\n## 2. 实时内核 [SIM 示例]\n- Miss：0 · U(t)：63% · p99 抖动：1.2 ms · 最大栈水位：69%\n\n## 3. 热场与标定 [SIM 示例]\n- cal_id=#3（RMSE 14.2mm）· 主热源峰值：39.2°C\n`
     return {
       council: [
-        { key: '1', title: '采集环境与预测', status: 'success', description: 'RTS 平滑与 +30s 预测区间' },
-        { key: '2', title: '汇总 ADS v2 内核', status: 'success', description: 'Miss=0, U(t)=63%, p99=1.2ms' },
+        { key: '1', title: '采集环境样例（SIM）', status: 'success', description: '离线演示数据' },
+        { key: '2', title: '汇总内核样例（SIM）', status: 'success', description: '非板端实测轨迹' },
       ],
       content: styleText(
-        '帮你把最新的实验数据都理整齐了，答辩前直接点导出就能拿去用：',
-        '报告给你码好了，数字全都在这儿，拿去直接镇住评委：',
-        '已完成跨模块指标汇总，生成 Markdown 体检报告：',
+        '帮你生成了 Markdown 报告样例（已标注 SIM 演示数据，正式答辩请替换为真实实验记录）：',
+        '报告样例给你码好了，上面标明了是 SIM 演示数据，别直接当实测用哦：',
+        '已生成 Markdown 演示报告模板（所有数值均标注 [SIM 示例]）：',
       ),
-      report: { title: 'OwlLAB 系统联合体检报告', preview: md.slice(0, 240) + '…', markdown: md },
+      report: { title: 'OwlLAB 体检报告（SIM 样例）', preview: md.slice(0, 240) + '…', markdown: md },
     }
   }
 
-  // Feature 1: Multi-Agent Council
+  // Feature 1: Multi-Agent Council (only attach actionGate when scan/council explicitly requested)
+  const needsGate = /会诊|复测|扫描|检查热源/.test(q)
+  if (!needsGate) {
+    return {
+      content: styleText(
+        `收到～「${q.slice(0, 40)}」。当前我在离线 SIM 演示模式陪你调试，你可以让我发起「全系统联合会诊」、写一条规则或导出报告样例。`,
+        `听到了：「${q.slice(0, 40)}」。离线演示模式中，有事直接点快捷提示或喊我做会诊。`,
+        `已收到输入（离线 SIM 模式）。如需分析演示指标，请发起「全系统联合会诊」或「生成实验体检报告」。`,
+      ),
+      memoryRef: distilled || undefined,
+    }
+  }
+
   return {
     council: [
-      { key: 'env', title: '环境分析官', status: 'success', description: '光照 820lx，温度平稳抬升，无卡死异常' },
-      { key: 'ads', title: '内核调度官', status: 'success', description: 'EDF-VD 健康：Miss=0，U(t)=63%' },
-      { key: 'therm', title: '热场光学官', status: 'success', description: '主热源 39.2°C，cal_id=#3 RMSE=14.2mm' },
+      { key: 'env', title: '环境分析官 (SIM)', status: 'success', description: '光照 820lx，温度平稳抬升（示例）' },
+      { key: 'ads', title: '内核调度官 (SIM)', status: 'success', description: 'EDF-VD 演示参数：Miss=0，U(t)=63%' },
+      { key: 'therm', title: '热场光学官 (SIM)', status: 'success', description: '主热源示例 39.2°C，cal_id=#3 RMSE=14.2mm' },
     ],
     content: styleText(
-      '三位专家刚一起帮你看了一遍：系统整体非常安稳，热点在功率模块 39.2°C。如果你想更放心，可以点下面的门禁批准做一次 5×5 局部复测。',
-      '三方会诊结果：内核稳、热场有块 39.2°C 的热点但远没到冒烟的程度。真不放心就点批准，让云台去扫个 5×5 加密网格。',
-      '三专家联合会诊完成：Miss=0，p99=1.2ms，U(t)=63%，热源峰值 39.2°C @ (0.68, 0.38)。建议人工审批后执行 5×5 局部加密复测。',
+      '[SIM 演示会诊] 三位专家的演示结论：当前示例指标稳健，主热源 39.2°C。如需演练确认流程，可点击下方模拟门禁：',
+      '[SIM 演示会诊] 示例数据里内核挺稳、热场有块 39.2°C 热点。想走一遍审批流就点下面：',
+      '[SIM 演示会诊] 离线示例指标：Miss=0，p99=1.2ms，U(t)=63%，热源峰值 39.2°C（非实测）。下方为模拟门禁卡片：',
     ),
-    memoryRef: distilled || '引用记忆：ADS v2 课设重点 · cal_id=#3 标定基线',
+    memoryRef: distilled || '引用记忆：SIM 预置示例',
     actionGate: {
-      summary: '对主热源 (u=0.68, v=0.38) 执行 5×5 局部加密红外复测',
-      target: 'ESP32 云台 · cal_id=#3',
+      summary: '对主热源 (u=0.68, v=0.38) 执行 5×5 局部加密红外复测（SIM 演练）',
+      target: 'ESP32 云台 · cal_id=#3（未连接）',
       status: 'pending',
     },
   }
@@ -614,12 +661,13 @@ async function sendPrompt(text) {
   loading.value = true
   workbenchStore.setMascotState('thinking', '正在思考分析…')
   try {
-    const data = await requestAssistantAgent({
+    const payload = {
       prompt,
       persona: persona.value,
-      memories: memories.value,
-      rules: rules.value,
-    })
+      ...(shareContextOn.value ? { memories: memories.value, rules: rules.value } : {}),
+    }
+    const data = await requestAssistantAgent(payload)
+    if (isUnmounted) return
     if (typeof data?.reply === 'string' && data.reply.trim()) {
       messages.value.push({ id: nextId++, role: 'assistant', content: data.reply.trim(), council: data.council || [] })
     } else {
@@ -627,11 +675,14 @@ async function sendPrompt(text) {
     }
     workbenchStore.setMascotState('success', '回复已就绪', 3200)
   } catch {
+    if (isUnmounted) return
     messages.value.push({ id: nextId++, role: 'assistant', ...buildPersonaReply(prompt) })
     workbenchStore.setMascotState('success', '回复已就绪', 3200)
   } finally {
-    loading.value = false
-    await scrollBottom()
+    if (!isUnmounted) {
+      loading.value = false
+      await scrollBottom()
+    }
   }
 }
 
@@ -651,15 +702,17 @@ watch(
 )
 
 onMounted(() => {
-  // Silent 10s steward patrol: only updates status, never spams unless a sudden anomaly occurs
+  // Silent steward patrol respecting user-configured interval
+  const intervalMs = Math.max(5, Number(workbenchStore.settings.patrolIntervalSec) || 10) * 1000
   giftTimer = setInterval(() => {
     if (proactiveOn.value) {
       lastPatrolCheck.value = nowStr()
     }
-  }, 10000)
+  }, intervalMs)
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   if (giftTimer) clearInterval(giftTimer)
 })
 </script>

@@ -44,7 +44,7 @@
             <p class="nc-detail">{{ n.detail }}</p>
           </div>
           <div v-if="filteredNotifications.length === 0" class="empty-state">
-            暂无相关异常报告，系统各项运行平稳。
+            当前暂无告警记录（离线演示模式下不代表真实硬件状态）。
           </div>
         </div>
       </aside>
@@ -79,34 +79,15 @@
             <!-- Tab 1: DeepSeek API -->
             <div v-if="activeTab === 'deepseek'" class="st-pane">
               <div class="st-group">
-                <label class="st-field">
-                  <span>API Key</span>
-                  <div class="key-row">
-                    <input
-                      v-model="workbenchStore.settings.deepseekApiKey"
-                      :type="showKey ? 'text' : 'password'"
-                      class="st-input"
-                      placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx"
-                      autocomplete="off"
-                    />
-                    <button type="button" class="st-mini-btn" @click="showKey = !showKey">
-                      {{ showKey ? '隐藏' : '显示' }}
-                    </button>
-                  </div>
-                </label>
+                <div class="security-note">
+                  <strong>安全策略：浏览器不保存 API Key</strong>
+                  <p>
+                    为防止密钥泄露或向任意 URL 发送凭据，<code>DEEPSEEK_API_KEY</code> 仅在 FastAPI 服务端环境变量（<code>.env</code>）中配置，前端不会将密钥写入 <code>localStorage</code> 或直连外部任意地址。
+                  </p>
+                </div>
 
                 <label class="st-field">
-                  <span>Base URL</span>
-                  <input
-                    v-model="workbenchStore.settings.deepseekBaseUrl"
-                    type="text"
-                    class="st-input"
-                    placeholder="https://api.deepseek.com"
-                  />
-                </label>
-
-                <label class="st-field">
-                  <span>默认模型</span>
+                  <span>偏好模型（后端代理接入后生效）</span>
                   <select v-model="workbenchStore.settings.deepseekModel" class="st-input">
                     <option value="deepseek-chat">deepseek-chat（通用对话 / 快速响应）</option>
                     <option value="deepseek-reasoner">deepseek-reasoner（深度推理 / 联合会诊）</option>
@@ -116,10 +97,10 @@
 
               <div class="st-btn-row">
                 <button type="button" class="hig-btn hig-btn--primary" :disabled="testingApi" @click="testDeepSeek">
-                  {{ testingApi ? '测试中…' : '测试连通性' }}
+                  {{ testingApi ? '检测中…' : '检测后端与模型代理状态' }}
                 </button>
                 <button type="button" class="hig-btn" @click="workbenchStore.saveSettings()">
-                  保存配置
+                  保存模型偏好
                 </button>
               </div>
 
@@ -127,7 +108,7 @@
                 {{ apiTestResult.text }}
               </div>
               <p class="st-hint">
-                说明：Key 仅保存在当前浏览器 localStorage，供本地调试测试连通性；正式部署建议通过 FastAPI 后端代理转发。
+                说明：仅向同源 <code>/api/v1/health</code> 发起健康检测；模型调用将统一由后端代理转发。
               </p>
             </div>
 
@@ -153,7 +134,7 @@
                 </label>
 
                 <label class="st-switch-row">
-                  <span>允许 AI 主动调度（弹性降级 / HI-CRIT）</span>
+                  <span>允许 AI 预演主动调度（仅 SIM 演示）</span>
                   <span class="ios-switch">
                     <input v-model="workbenchStore.settings.allowAiAutoSchedule" type="checkbox" />
                     <span class="ios-switch-track"></span>
@@ -161,9 +142,9 @@
                 </label>
 
                 <label class="st-switch-row">
-                  <span>硬件动作人工确认门禁</span>
+                  <span>硬件动作人工确认门禁（强制开启，不可关闭）</span>
                   <span class="ios-switch">
-                    <input v-model="workbenchStore.settings.requireHumanGate" type="checkbox" />
+                    <input :checked="true" disabled type="checkbox" />
                     <span class="ios-switch-track"></span>
                   </span>
                 </label>
@@ -213,14 +194,14 @@
                   <input v-model.number="workbenchStore.settings.cpuWarnPct" type="number" min="50" max="98" class="st-input" />
                 </label>
                 <label class="st-field">
-                  <span>串口波特率</span>
+                  <span>串口波特率（预演配置，后端接入后生效）</span>
                   <select v-model.number="workbenchStore.settings.baudRate" class="st-input">
                     <option :value="115200">115200 8N1</option>
                     <option :value="921600">921600 8N1</option>
                   </select>
                 </label>
                 <label class="st-field">
-                  <span>FastAPI 后端地址</span>
+                  <span>FastAPI 后端地址（预演配置，当前使用同源 /api 代理）</span>
                   <input v-model="workbenchStore.settings.backendUrl" type="text" class="st-input" />
                 </label>
               </div>
@@ -281,7 +262,6 @@ const settingsTabs = [
   { id: 'theme', label: '外观与重置' },
 ]
 const activeTab = ref('deepseek')
-const showKey = ref(false)
 const testingApi = ref(false)
 const apiTestResult = ref(null)
 const backendTestText = ref('')
@@ -300,53 +280,48 @@ const filteredNotifications = computed(() => {
 })
 
 async function testDeepSeek() {
-  const key = workbenchStore.settings.deepseekApiKey.trim()
-  const base = workbenchStore.settings.deepseekBaseUrl.trim().replace(/\/+$/, '')
-  if (!key) {
-    apiTestResult.value = { ok: false, text: '请先填写 DeepSeek API Key（sk-...）。' }
-    return
-  }
   testingApi.value = true
   apiTestResult.value = null
   const t0 = performance.now()
   try {
-    const resp = await fetch(`${base}/models`, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${key}` },
-    })
+    const h = await fetchHealth({ timeoutMs: 3000 })
     const ms = Math.round(performance.now() - t0)
-    if (resp.ok) {
-      apiTestResult.value = { ok: true, text: `连通成功 ✓（HTTP ${resp.status}，延迟 ${ms} ms）` }
-      workbenchStore.showToast('DeepSeek API 连通成功')
-    } else {
-      apiTestResult.value = { ok: false, text: `接口返回异常：HTTP ${resp.status}（请核对 Key 或 Base URL）` }
-    }
+    const ok = Boolean(h?.ok)
+    const mqtt = Boolean(ok && h?.mqtt_connected)
+    workbenchStore.backendOnline = ok
+    workbenchStore.mqttConnected = mqtt
+    apiTestResult.value = ok
+      ? { ok: true, text: `FastAPI 同源代理在线 ✓（${ms} ms，MQTT=${mqtt ? '已连接' : '未连接'}；DeepSeek 密钥由服务端 .env 管理）` }
+      : { ok: false, text: '后端健康检查未返回 ok=true，请检查服务状态。' }
   } catch (err) {
-    apiTestResult.value = { ok: false, text: `请求失败（可能是跨域 CORS 或网络未通）：${err?.message || 'Unknown error'}` }
+    workbenchStore.backendOnline = false
+    workbenchStore.mqttConnected = false
+    apiTestResult.value = { ok: false, text: `FastAPI 离线（未发起任何外部模型请求）：${err?.message || 'Unknown error'}` }
   } finally {
     testingApi.value = false
   }
 }
 
 async function testBackend() {
-  backendTestText.value = '正在检测…'
+  backendTestText.value = '正在检测同源 /api/v1/health…'
   try {
-    await fetchHealth({ timeoutMs: 2000 })
-    workbenchStore.backendOnline = true
-    backendTestText.value = 'FastAPI 后端在线 ✓'
+    const h = await fetchHealth({ timeoutMs: 2500 })
+    const ok = Boolean(h?.ok)
+    const mqtt = Boolean(ok && h?.mqtt_connected)
+    workbenchStore.backendOnline = ok
+    workbenchStore.mqttConnected = mqtt
+    backendTestText.value = ok
+      ? `FastAPI 后端在线 ✓（MQTT=${mqtt ? '已连接' : '未连接'}）`
+      : 'FastAPI 返回异常状态（ok≠true）'
   } catch {
     workbenchStore.backendOnline = false
+    workbenchStore.mqttConnected = false
     backendTestText.value = 'FastAPI 离线（当前使用本地 SIM 回退）'
   }
 }
 
 function clearOwlMemories() {
-  try {
-    localStorage.removeItem('owllab_memories_v1')
-  } catch {
-    // ignore
-  }
-  workbenchStore.showToast('已清空 OwlBot 长期记忆（刷新页面后生效）')
+  workbenchStore.clearOwlMemories()
 }
 </script>
 
@@ -474,6 +449,15 @@ function clearOwlMemories() {
 .test-banner.is-ok { background: var(--success-soft); color: var(--success); }
 .test-banner.is-err { background: var(--danger-soft); color: var(--danger); }
 .st-hint { margin: 0; font-size: 0.69rem; line-height: 1.45; color: var(--muted); }
+.security-note {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(0, 122, 255, 0.25);
+  font-size: 0.74rem;
+  color: var(--ink-soft);
+}
+.security-note p { margin: 4px 0 0; line-height: 1.48; color: var(--muted); }
 
 .drawer-fade-enter-active, .drawer-fade-leave-active { transition: opacity 200ms ease; }
 .drawer-fade-enter-from, .drawer-fade-leave-to { opacity: 0; }

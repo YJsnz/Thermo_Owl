@@ -55,9 +55,10 @@
               type="button"
               class="mini-toggle"
               :class="{ 'mini-toggle--on': useRtsSmooth }"
+              title="非因果双向历史平滑（仅用于回顾分析，不代表实时前向精度）"
               @click="useRtsSmooth = !useRtsSmooth"
             >
-              RTS 平滑
+              RTS 历史平滑
             </button>
             <button
               type="button"
@@ -260,7 +261,13 @@ import { workbenchStore } from '../../stores/workbenchStore.js'
 import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
 
 const rawBuffer = ref(seedEnvHistory(120))
-const useRtsSmooth = ref(true)
+const useRtsSmooth = ref(Boolean(workbenchStore.settings.defaultRtsSmooth))
+watch(
+  () => workbenchStore.settings.defaultRtsSmooth,
+  (val) => {
+    useRtsSmooth.value = Boolean(val)
+  },
+)
 const aiOnline = ref(false)
 const aiLoading = ref(false)
 const chatInput = ref('')
@@ -295,7 +302,7 @@ const chatMessages = ref([
     id: 1,
     role: 'assistant',
     time: nowTimeLabel(),
-    text: '已接入当前实时流与 +30s 预测数据。你可以直接问我穿衣、通风、照明或趋势变化。',
+    text: '已接入本地 SIM 演示流与 +30s 预测数据（非实测传感器）。你可以直接问我穿衣、通风、照明或趋势变化。',
   },
 ])
 const showHindcast = ref(true)
@@ -323,6 +330,8 @@ let rafId = null
 let pulsePhase = 0
 let seqT = 120
 let lastBaseline = null
+let lastProactiveSig = ''
+let isUnmounted = false
 
 const prefersReducedMotion =
   typeof window !== 'undefined' &&
@@ -383,49 +392,68 @@ function fmtTemp(v) {
 
 function buildLocalReply(prompt) {
   const s = analysis.value.summary
-  const t = s.latestTemp ?? 23
-  const fc = s.forecastEndMean ?? t
-  const rh = s.latestHumidity ?? 52
-  const lux = s.latestLux ?? 400
-  const vel = s.latestVelocity ?? 0
+  const t = typeof s.latestTemp === 'number' ? s.latestTemp : null
+  const fc = typeof s.forecastEndMean === 'number' ? s.forecastEndMean : t
+  const rh = typeof s.latestHumidity === 'number' ? s.latestHumidity : null
+  const lux = typeof s.latestLux === 'number' ? s.latestLux : null
+  const vel = typeof s.latestVelocity === 'number' ? s.latestVelocity : 0
+  const tempWarn = Number(workbenchStore.settings.tempWarnC) || 29
+  const rhHigh = Number(workbenchStore.settings.rhHighPct) || 70
+  const rhLow = Number(workbenchStore.settings.rhLowPct) || 35
   const q = prompt.trim()
 
   if (/穿衣|冷|热|体感|温度/.test(q)) {
-    if (t >= 27 || fc >= 28) {
-      return `当前 ${t.toFixed(1)}°C，+30s 预计到 ${fc.toFixed(1)}°C，偏暖。建议穿轻薄透气衣物，可适度开启散热或微风。`
+    if (t === null) {
+      return '[SIM·本地规则] 当前温度通道缺测或等待采样，暂无法判断穿衣体感。'
     }
-    if (t <= 18 || fc <= 17) {
-      return `当前 ${t.toFixed(1)}°C，+30s 预计到 ${fc.toFixed(1)}°C，偏凉。建议添置薄外套并避免冷风直吹。`
+    if (t >= tempWarn || (fc !== null && fc >= tempWarn + 1)) {
+      return `[SIM·本地规则] 当前 ${t.toFixed(1)}°C，+30s 预计到 ${fc.toFixed(1)}°C，偏暖（高于阈值 ${tempWarn}°C）。建议穿轻薄透气衣物。`
     }
-    return `当前 ${t.toFixed(1)}°C，预测稳定在 ${fc.toFixed(1)}°C 附近，体感舒适，保持常规穿着即可。`
+    if (t <= 18 || (fc !== null && fc <= 17)) {
+      return `[SIM·本地规则] 当前 ${t.toFixed(1)}°C，+30s 预计到 ${fc.toFixed(1)}°C，偏凉。建议添置薄外套并避免冷风直吹。`
+    }
+    return `[SIM·本地规则] 当前 ${t.toFixed(1)}°C，预测在 ${fc.toFixed(1)}°C 附近，体感舒适。`
   }
 
   if (/通风|湿|干|除湿|加湿|空气/.test(q)) {
-    if (rh >= 68) {
-      return `当前相对湿度 ${rh.toFixed(0)}%，偏潮湿。建议短时开窗通风或除湿，避免电子设备受潮。`
+    if (rh === null) {
+      return '[SIM·本地规则] 当前湿度通道缺测或等待采样，暂无法判断通风除湿需求。'
     }
-    if (rh <= 38) {
-      return `当前相对湿度 ${rh.toFixed(0)}%，空气偏干。建议补充饮水并开启加湿。`
+    if (rh >= rhHigh) {
+      return `[SIM·本地规则] 当前相对湿度 ${rh.toFixed(0)}%，高于预警线 ${rhHigh}%，偏潮湿。建议短时开窗通风或除湿。`
     }
-    return `当前湿度 ${rh.toFixed(0)}%，处于 40%–65% 舒适区间，暂无需除湿或加湿。`
+    if (rh <= rhLow) {
+      return `[SIM·本地规则] 当前相对湿度 ${rh.toFixed(0)}%，低于预警线 ${rhLow}%，空气偏干。建议补充饮水并开启加湿。`
+    }
+    return `[SIM·本地规则] 当前湿度 ${rh.toFixed(0)}%，处于 ${rhLow}%–${rhHigh}% 舒适区间。`
   }
 
   if (/灯|光|亮|护眼|照明|屏幕/.test(q)) {
+    if (lux === null) {
+      return '[SIM·本地规则] 当前光照通道缺测或等待采样，暂无法判断照明状态。'
+    }
     if (lux >= 750) {
-      return `当前光照 ${lux} lx，偏强。长时间看屏幕建议略微遮光，减少眩光。`
+      return `[SIM·本地规则] 当前光照 ${lux} lx，偏强。长时间看屏幕建议略微遮光，减少眩光。`
     }
     if (lux < 200) {
-      return `当前光照 ${lux} lx，偏暗。建议补光至 300–500 lx，保护视力。`
+      return `[SIM·本地规则] 当前光照 ${lux} lx，偏暗。建议补光至 300–500 lx，保护视力。`
     }
-    return `当前光照 ${lux} lx，属于适合阅读与办公的柔和亮度区间。`
+    return `[SIM·本地规则] 当前光照 ${lux} lx，属于适合阅读与办公的柔和亮度区间。`
   }
 
   if (/预测|趋势|告警|漂移|异常|cusum/.test(q)) {
+    if (t === null || fc === null) {
+      return `[SIM·本地规则] 当前有效温度样本不足，暂无法生成趋势预测（窗口内缺测 ${s.missingCount}s）。`
+    }
     const dir = vel >= 0.02 ? '缓慢升温' : vel <= -0.02 ? '缓慢降温' : '基本平稳'
-    return `趋势呈${dir}（斜率 ${vel >= 0 ? '+' : ''}${vel.toFixed(3)}°C/s），+30s 预计 ${fc.toFixed(1)}°C；窗口内共触发 ${s.alertCount} 次 CUSUM 漂移告警、${s.missingCount}s 缺测。`
+    return `[SIM·本地规则] 趋势呈${dir}（斜率 ${vel >= 0 ? '+' : ''}${vel.toFixed(3)}°C/s），+30s 预计 ${fc.toFixed(1)}°C；窗口内共触发 ${s.alertCount} 次 CUSUM 漂移告警、${s.missingCount}s 缺测。`
   }
 
-  return `当前 ${t.toFixed(1)}°C · 湿度 ${rh.toFixed(0)}% · 光照 ${lux} lx（+30s 预计 ${fc.toFixed(1)}°C）。整体环境平稳；接入 DeepSeek API 后可获得更细致的个性化生活建议。`
+  const tLabel = t === null ? '缺测' : `${t.toFixed(1)}°C`
+  const rhLabel = rh === null ? '缺测' : `${rh.toFixed(0)}%`
+  const luxLabel = lux === null ? '缺测' : `${lux} lx`
+  const fcLabel = fc === null ? '—' : `${fc.toFixed(1)}°C`
+  return `[SIM·本地规则] 当前 ${tLabel} · 湿度 ${rhLabel} · 光照 ${luxLabel}（+30s 预计 ${fcLabel}）。当前为本地演示规则回退，接入后端 DeepSeek 代理后可获得个性化建议。`
 }
 
 async function scrollChatToBottom() {
@@ -451,6 +479,8 @@ async function sendChatPrompt(text) {
   const s = analysis.value.summary
   try {
     const data = await requestEnvironmentAdvice({
+      source: 'SIM',
+      capturedAt: new Date().toISOString(),
       prompt,
       temp: s.latestTemp,
       humidity: s.latestHumidity,
@@ -460,6 +490,7 @@ async function sendChatPrompt(text) {
       cusumAlerts: s.alertCount,
       missingSeconds: s.missingCount,
     })
+    if (isUnmounted) return
     if (typeof data?.reply === 'string' && data.reply.trim()) {
       aiOnline.value = true
       chatMessages.value.push({
@@ -486,6 +517,7 @@ async function sendChatPrompt(text) {
       })
     }
   } catch {
+    if (isUnmounted) return
     aiOnline.value = false
     chatMessages.value.push({
       id: nextMsgId++,
@@ -494,8 +526,10 @@ async function sendChatPrompt(text) {
       text: buildLocalReply(prompt),
     })
   } finally {
-    aiLoading.value = false
-    await scrollChatToBottom()
+    if (!isUnmounted) {
+      aiLoading.value = false
+      await scrollChatToBottom()
+    }
   }
 }
 
@@ -508,51 +542,70 @@ function onSenderSubmit(val) {
 function captureBaseline() {
   const s = analysis.value.summary
   return {
-    temp: s.latestTemp ?? 23,
-    humidity: s.latestHumidity ?? 52,
-    lux: s.latestLux ?? 400,
+    temp: typeof s.latestTemp === 'number' ? s.latestTemp : null,
+    humidity: typeof s.latestHumidity === 'number' ? s.latestHumidity : null,
+    lux: typeof s.latestLux === 'number' ? s.latestLux : null,
     alertCount: s.alertCount ?? 0,
   }
 }
 
 async function checkProactiveAlert() {
-  if (aiLoading.value) return
+  if (aiLoading.value || isUnmounted) return
   const s = analysis.value.summary
   if (!lastBaseline) {
     lastBaseline = captureBaseline()
     return
   }
 
-  const curTemp = s.latestTemp ?? lastBaseline.temp
-  const curRh = s.latestHumidity ?? lastBaseline.humidity
-  const curLux = s.latestLux ?? lastBaseline.lux
-  const vel = s.latestVelocity ?? 0
+  const curTemp = typeof s.latestTemp === 'number' ? s.latestTemp : null
+  const curRh = typeof s.latestHumidity === 'number' ? s.latestHumidity : null
+  const curLux = typeof s.latestLux === 'number' ? s.latestLux : null
+  const vel = typeof s.latestVelocity === 'number' ? s.latestVelocity : 0
   const alerts = s.alertCount ?? 0
 
   const reasons = []
-  const dT = curTemp - lastBaseline.temp
-  const dRh = curRh - lastBaseline.humidity
-  const dLux = curLux - lastBaseline.lux
+  if (curTemp !== null && lastBaseline.temp !== null) {
+    const dT = curTemp - lastBaseline.temp
+    if (Math.abs(dT) >= 1.5) {
+      reasons.push(`温度${dT > 0 ? '骤升' : '骤降'} ${Math.abs(dT).toFixed(1)}°C`)
+    }
+  } else if (curTemp !== null && lastBaseline.temp === null) {
+    lastBaseline.temp = curTemp
+  }
 
-  if (Math.abs(dT) >= 1.5) {
-    reasons.push(`温度${dT > 0 ? '骤升' : '骤降'} ${Math.abs(dT).toFixed(1)}°C`)
+  if (curRh !== null && lastBaseline.humidity !== null) {
+    const dRh = curRh - lastBaseline.humidity
+    if (Math.abs(dRh) >= 8) {
+      reasons.push(`湿度${dRh > 0 ? '上升' : '下降'} ${Math.abs(dRh).toFixed(0)}%`)
+    }
+  } else if (curRh !== null && lastBaseline.humidity === null) {
+    lastBaseline.humidity = curRh
   }
-  if (Math.abs(dRh) >= 8) {
-    reasons.push(`湿度${dRh > 0 ? '上升' : '下降'} ${Math.abs(dRh).toFixed(0)}%`)
+
+  if (curLux !== null && lastBaseline.lux !== null) {
+    const dLux = curLux - lastBaseline.lux
+    if (Math.abs(dLux) >= 220) {
+      reasons.push(`光照${dLux > 0 ? '激增' : '骤暗'} ${Math.abs(Math.round(dLux))} lx`)
+    }
+  } else if (curLux !== null && lastBaseline.lux === null) {
+    lastBaseline.lux = curLux
   }
-  if (Math.abs(dLux) >= 220) {
-    reasons.push(`光照${dLux > 0 ? '激增' : '骤暗'} ${Math.abs(Math.round(dLux))} lx`)
-  }
-  if (Math.abs(vel) >= 0.08) {
-    reasons.push(`升温速率达 ${vel >= 0 ? '+' : ''}${vel.toFixed(3)}°C/s`)
+
+  if (curTemp !== null && Math.abs(vel) >= 0.08) {
+    reasons.push(`${vel >= 0 ? '升温速率' : '降温速率'}达 ${vel >= 0 ? '+' : ''}${vel.toFixed(3)}°C/s`)
   }
   if (alerts > lastBaseline.alertCount) {
     reasons.push(`新增 ${alerts - lastBaseline.alertCount} 次 CUSUM 漂移告警`)
   }
 
   if (reasons.length === 0) {
+    lastProactiveSig = ''
     return
   }
+
+  const sig = reasons.join('|')
+  if (sig === lastProactiveSig) return
+  lastProactiveSig = sig
 
   lastBaseline = captureBaseline()
   const summaryReason = reasons.join('，')
@@ -561,6 +614,8 @@ async function checkProactiveAlert() {
   aiLoading.value = true
   try {
     const data = await requestEnvironmentAdvice({
+      source: 'SIM',
+      capturedAt: new Date().toISOString(),
       prompt,
       temp: s.latestTemp,
       humidity: s.latestHumidity,
@@ -570,12 +625,15 @@ async function checkProactiveAlert() {
       cusumAlerts: s.alertCount,
       missingSeconds: s.missingCount,
     })
+    if (isUnmounted) return
     const replyText =
       typeof data?.reply === 'string' && data.reply.trim()
         ? data.reply.trim()
         : `检测到剧烈变化：${summaryReason}。${buildLocalReply(summaryReason)}`
     if (typeof data?.reply === 'string' && data.reply.trim()) {
       aiOnline.value = true
+    } else {
+      aiOnline.value = false
     }
     chatMessages.value.push({
       id: nextMsgId++,
@@ -584,8 +642,10 @@ async function checkProactiveAlert() {
       time: nowTimeLabel(),
       text: replyText,
     })
-    workbenchStore.showToast(`环境主动提醒：${summaryReason}`)
+    workbenchStore.showToast(`[SIM] 环境主动提醒：${summaryReason}`)
   } catch {
+    if (isUnmounted) return
+    aiOnline.value = false
     chatMessages.value.push({
       id: nextMsgId++,
       role: 'assistant',
@@ -593,10 +653,12 @@ async function checkProactiveAlert() {
       time: nowTimeLabel(),
       text: `检测到剧烈变化：${summaryReason}。${buildLocalReply(summaryReason)}`,
     })
-    workbenchStore.showToast(`环境主动提醒：${summaryReason}`)
+    workbenchStore.showToast(`[SIM] 环境主动提醒：${summaryReason}`)
   } finally {
-    aiLoading.value = false
-    await scrollChatToBottom()
+    if (!isUnmounted) {
+      aiLoading.value = false
+      await scrollChatToBottom()
+    }
   }
 }
 

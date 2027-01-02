@@ -14,13 +14,14 @@ export function buildApiUrl(path, query = {}) {
   return qs ? `${base}?${qs}` : base
 }
 
-export function buildWsUrl(path = '/api/v1/ws/events') {
+export function buildWsUrl(path = '/api/v1/ws/events', query = {}) {
+  const basePath = buildApiUrl(path, query)
   const loc = globalThis.location
   if (!loc) {
-    return `ws://127.0.0.1:8000${path}`
+    return `ws://127.0.0.1:8000${basePath}`
   }
   const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${loc.host}${path}`
+  return `${proto}//${loc.host}${basePath}`
 }
 
 function readControlToken() {
@@ -30,12 +31,20 @@ function readControlToken() {
 }
 
 export async function fetchJson(path, options = {}) {
-  const { timeoutMs = 5000, fetchImpl = globalThis.fetch, headers = {}, ...rest } = options
+  const { timeoutMs = 5000, fetchImpl = globalThis.fetch, headers = {}, signal, ...rest } = options
   if (typeof fetchImpl !== 'function') {
     throw new Error('fetch is unavailable in this environment')
   }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const onExternalAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort()
+    } else {
+      signal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+  }
   const token = readControlToken()
   try {
     const resp = await fetchImpl(path, {
@@ -53,6 +62,9 @@ export async function fetchJson(path, options = {}) {
     return await resp.json()
   } finally {
     clearTimeout(timer)
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort)
+    }
   }
 }
 
@@ -68,8 +80,12 @@ export function fetchDevices(opts) {
   return fetchJson('/api/v1/devices', opts)
 }
 
-export function fetchReplay(afterId = 0, limit = 200, opts) {
-  return fetchJson(buildApiUrl('/api/v1/replay', { after_id: afterId, limit }), opts)
+export function fetchReplay(afterId = 0, limit = 200, opts = {}) {
+  const { device, ...rest } = opts || {}
+  return fetchJson(
+    buildApiUrl('/api/v1/events', { after_id: afterId, limit, device }),
+    rest,
+  )
 }
 
 export function fetchExperiments(opts) {
@@ -120,6 +136,11 @@ export function requestAssistantAgent(payload, { timeoutMs = 5000, ...rest } = {
   })
 }
 
+function eventIdOf(ev) {
+  const id = Number(ev?.event_id ?? ev?.id ?? 0)
+  return Number.isFinite(id) && id > 0 ? id : 0
+}
+
 export function createTelemetryStream({
   onEvent = () => {},
   onStatus = () => {},
@@ -128,6 +149,8 @@ export function createTelemetryStream({
   initialCursor = 0,
   baseDelayMs = 1000,
   maxDelayMs = 15000,
+  pageLimit = 200,
+  maxReplayPages = 50,
 } = {}) {
   let cursor = initialCursor
   let seenIds = new Set()
@@ -135,11 +158,15 @@ export function createTelemetryStream({
   let stopped = false
   let attempt = 0
   let reconnectTimer = null
+  let generation = 0
+  let replaying = false
+  let liveBuffer = []
+  let replayController = null
 
   function ingest(ev) {
     if (!ev || typeof ev !== 'object') return
-    const id = Number(ev.event_id ?? ev.id ?? 0)
-    if (Number.isFinite(id) && id > 0) {
+    const id = eventIdOf(ev)
+    if (id > 0) {
       if (seenIds.has(id)) return
       seenIds.add(id)
       if (seenIds.size > 2000) {
@@ -151,77 +178,164 @@ export function createTelemetryStream({
     onEvent(ev)
   }
 
-  async function replayMissed() {
-    if (cursor <= 0) return
+  async function replayMissed(gen) {
+    let pageCursor = cursor
+    const controller = new AbortController()
+    replayController = controller
+    const replayed = []
+
     try {
-      const data = await fetchReplay(cursor, 200, { fetchImpl })
-      const items = Array.isArray(data?.items)
-        ? data.items
-        : Array.isArray(data?.events)
-          ? data.events
-          : Array.isArray(data)
-            ? data
-            : []
-      for (const item of items) ingest(item)
+      for (let page = 0; page < maxReplayPages; page += 1) {
+        if (stopped || gen !== generation || controller.signal.aborted) return
+        const data = await fetchReplay(pageCursor, pageLimit, {
+          fetchImpl,
+          signal: controller.signal,
+        })
+        if (stopped || gen !== generation || controller.signal.aborted) return
+
+        const items = Array.isArray(data?.items)
+          ? data.items
+          : Array.isArray(data?.events)
+            ? data.events
+            : Array.isArray(data)
+              ? data
+              : []
+        for (const item of items) {
+          replayed.push(item)
+        }
+
+        const lastItemId = items.length > 0 ? eventIdOf(items[items.length - 1]) : pageCursor
+        const nextCursor = Number(data?.next_cursor ?? lastItemId)
+        if (
+          items.length < pageLimit ||
+          !Number.isFinite(nextCursor) ||
+          nextCursor <= pageCursor
+        ) {
+          break
+        }
+        pageCursor = nextCursor
+      }
+
+      if (stopped || gen !== generation || controller.signal.aborted) return
+      const merged = [...replayed, ...liveBuffer]
+        .map((ev, index) => ({ ev, index, id: eventIdOf(ev) }))
+        .sort((a, b) => {
+          if (a.id > 0 && b.id > 0 && a.id !== b.id) return a.id - b.id
+          return a.index - b.index
+        })
+        .map((x) => x.ev)
+
+      liveBuffer = []
+      replaying = false
+      for (const item of merged) {
+        ingest(item)
+      }
+      onStatus('live')
     } catch {
-      // Keep stream alive; next reconnect will retry cursor replay.
+      if (stopped || gen !== generation) return
+      liveBuffer = []
+      replaying = false
+      onStatus('degraded')
+    } finally {
+      if (replayController === controller) {
+        replayController = null
+      }
     }
   }
 
-  function scheduleReconnect() {
-    if (stopped) return
+  function scheduleReconnect(gen) {
+    if (stopped || gen !== generation) return
     const delay = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs)
     attempt += 1
     onStatus('reconnecting')
     reconnectTimer = setTimeout(() => {
-      connect()
+      if (!stopped && gen === generation) {
+        connect(gen)
+      }
     }, delay)
   }
 
-  function connect() {
-    if (stopped) return
+  function connect(gen) {
+    if (stopped || gen !== generation) return
     onStatus('connecting')
+    const token = readControlToken()
+    const wsUrl = buildWsUrl('/api/v1/ws/events', {
+      after_id: cursor > 0 ? cursor : 0,
+      ...(token ? { token } : {}),
+    })
+    let sock = null
     try {
-      ws = wsFactory(buildWsUrl('/api/v1/ws/events'))
+      sock = wsFactory(wsUrl)
     } catch {
-      scheduleReconnect()
+      scheduleReconnect(gen)
       return
     }
-    ws.onopen = () => {
+    ws = sock
+    sock.onopen = () => {
+      if (stopped || gen !== generation || ws !== sock) return
       attempt = 0
-      onStatus('live')
-      replayMissed()
+      if (cursor > 0) {
+        replaying = true
+        liveBuffer = []
+        onStatus('replaying')
+        replayMissed(gen)
+      } else {
+        replaying = false
+        onStatus('live')
+      }
     }
-    ws.onmessage = (msg) => {
+    sock.onmessage = (msg) => {
+      if (stopped || gen !== generation || ws !== sock) return
       try {
-        ingest(JSON.parse(msg.data))
+        const parsed = JSON.parse(msg.data)
+        if (replaying) {
+          liveBuffer.push(parsed)
+        } else {
+          ingest(parsed)
+        }
       } catch {
         // Ignore malformed frames
       }
     }
-    ws.onerror = () => {
+    sock.onerror = () => {
+      if (stopped || gen !== generation || ws !== sock) return
       onStatus('error')
     }
-    ws.onclose = () => {
-      if (!stopped) scheduleReconnect()
+    sock.onclose = () => {
+      if (stopped || gen !== generation || ws !== sock) return
+      scheduleReconnect(gen)
     }
+  }
+
+  function teardown() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    if (replayController) {
+      replayController.abort()
+      replayController = null
+    }
+    if (ws) {
+      const prev = ws
+      ws = null
+      prev.close()
+    }
+    liveBuffer = []
+    replaying = false
   }
 
   return {
     start() {
+      teardown()
+      generation += 1
       stopped = false
-      connect()
+      connect(generation)
     },
     stop() {
       stopped = true
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer)
-        reconnectTimer = null
-      }
-      if (ws) {
-        ws.close()
-        ws = null
-      }
+      generation += 1
+      teardown()
       onStatus('stopped')
     },
     getCursor() {

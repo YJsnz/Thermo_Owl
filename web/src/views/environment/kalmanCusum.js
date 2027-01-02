@@ -325,37 +325,39 @@ export function runKalmanCusum(
     }
   }
 
-  // Generate +forecastLen horizon forecast from causal forward state
+  // Generate +forecastLen horizon forecast ONLY when initialized from a real sample
   const forecast = []
-  let fT = xT
-  let fV = xV
-  let fp00 = p00
-  let fp01 = p01
-  let fp10 = p10
-  let fp11 = p11
-  const lastT = points.length > 0 ? points[points.length - 1].t : 0
+  if (initialized) {
+    let fT = xT
+    let fV = xV
+    let fp00 = p00
+    let fp01 = p01
+    let fp10 = p10
+    let fp11 = p11
+    const lastT = points.length > 0 ? points[points.length - 1].t : 0
 
-  for (let step = 1; step <= forecastLen; step += 1) {
-    fT += fV
-    const np00 = fp00 + fp01 + fp10 + fp11 + qVar
-    const np01 = fp01 + fp11
-    const np10 = fp10 + fp11
-    const np11 = fp11 + qVar * 0.22
-    fp00 = np00
-    fp01 = np01
-    fp10 = np10
-    fp11 = np11
-    const std = Math.sqrt(Math.max(0, fp00))
-    forecast.push({
-      t: lastT + step,
-      step,
-      mean: fT,
-      std,
-      upper50: fT + 0.6745 * std,
-      lower50: fT - 0.6745 * std,
-      upper: fT + 1.96 * std,
-      lower: fT - 1.96 * std,
-    })
+    for (let step = 1; step <= forecastLen; step += 1) {
+      fT += fV
+      const np00 = fp00 + fp01 + fp10 + fp11 + qVar
+      const np01 = fp01 + fp11
+      const np10 = fp10 + fp11
+      const np11 = fp11 + qVar * 0.22
+      fp00 = np00
+      fp01 = np01
+      fp10 = np10
+      fp11 = np11
+      const std = Math.sqrt(Math.max(0, fp00))
+      forecast.push({
+        t: lastT + step,
+        step,
+        mean: fT,
+        std,
+        upper50: fT + 0.6745 * std,
+        lower50: fT - 0.6745 * std,
+        upper: fT + 1.96 * std,
+        lower: fT - 1.96 * std,
+      })
+    }
   }
 
   const lastPoint = points[points.length - 1] ?? null

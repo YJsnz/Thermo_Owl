@@ -4,7 +4,26 @@ import {
   createTelemetryStream,
   fetchEnv,
   fetchHealth,
+  fetchReplay,
 } from '../src/api/telemetryClient.js'
+
+function makeWsHarness() {
+  const sockets = []
+  const urls = []
+  const wsFactory = (url) => {
+    urls.push(url)
+    const sock = {
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+      close: vi.fn(),
+    }
+    sockets.push(sock)
+    return sock
+  }
+  return { sockets, urls, wsFactory }
+}
 
 describe('telemetryClient', () => {
   it('builds clean query URLs skipping empty values', () => {
@@ -13,30 +32,28 @@ describe('telemetryClient', () => {
     expect(buildApiUrl('api/v1/health')).toBe('/api/v1/health')
   })
 
+  it('uses /api/v1/events for cursor replay requests', async () => {
+    const okFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ items: [], next_cursor: 10 }),
+    })
+    await fetchReplay(10, 200, { fetchImpl: okFetch })
+    expect(okFetch.mock.calls[0][0]).toBe('/api/v1/events?after_id=10&limit=200')
+  })
+
   it('returns JSON payload on HTTP 200 and throws on error status', async () => {
     const okFetch = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ status: 'ok' }),
+      json: async () => ({ ok: true }),
     })
-    expect(await fetchHealth({ fetchImpl: okFetch })).toEqual({ status: 'ok' })
+    expect(await fetchHealth({ fetchImpl: okFetch })).toEqual({ ok: true })
 
     const errFetch = vi.fn().mockResolvedValue({ ok: false, status: 503 })
     await expect(fetchEnv({}, { fetchImpl: errFetch })).rejects.toThrow('HTTP 503')
   })
 
   it('deduplicates events, tracks cursor, and replays missed items on reconnect', async () => {
-    const sockets = []
-    const wsFactory = () => {
-      const sock = {
-        onopen: null,
-        onmessage: null,
-        onerror: null,
-        onclose: null,
-        close: vi.fn(),
-      }
-      sockets.push(sock)
-      return sock
-    }
+    const { sockets, urls, wsFactory } = makeWsHarness()
     const replayFetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -44,6 +61,7 @@ describe('telemetryClient', () => {
           { event_id: 2, type: 'env' }, // duplicate
           { event_id: 3, type: 'point' }, // missed during disconnect
         ],
+        next_cursor: 3,
       }),
     })
     const events = []
@@ -67,12 +85,122 @@ describe('telemetryClient', () => {
     sockets[0].onclose()
     await new Promise((r) => setTimeout(r, 20))
     expect(sockets.length).toBe(2)
+    expect(urls[1]).toContain('after_id=2')
     sockets[1].onopen()
     await new Promise((r) => setTimeout(r, 10))
     expect(replayFetch).toHaveBeenCalledTimes(1)
     expect(events).toEqual([2, 3])
     expect(stream.getCursor()).toBe(3)
     expect(statuses).toContain('live')
+    stream.stop()
+  })
+
+  it('paginates >200 event gaps and merges buffered live frames in ascending order', async () => {
+    const { sockets, wsFactory } = makeWsHarness()
+    const makeRange = (start, end) =>
+      Array.from({ length: end - start + 1 }, (_, i) => ({ event_id: start + i, type: 'env' }))
+
+    const replayFetch = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ items: makeRange(11, 210), next_cursor: 210 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ items: makeRange(211, 410), next_cursor: 410 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ items: makeRange(411, 500), next_cursor: 500 }),
+      })
+
+    const events = []
+    const stream = createTelemetryStream({
+      wsFactory,
+      fetchImpl: replayFetch,
+      initialCursor: 10,
+      onEvent: (e) => events.push(e.event_id),
+    })
+
+    stream.start()
+    sockets[0].onopen()
+    // Live event 500 arrives while replay is still in flight
+    sockets[0].onmessage({ data: JSON.stringify({ event_id: 500, type: 'env' }) })
+    await new Promise((r) => setTimeout(r, 30))
+
+    expect(replayFetch).toHaveBeenCalledTimes(3)
+    expect(events).toHaveLength(490)
+    expect(events[0]).toBe(11)
+    expect(events[489]).toBe(500)
+    expect(stream.getCursor()).toBe(500)
+    stream.stop()
+  })
+
+  it('cancels in-flight replay delivery after stop()', async () => {
+    const { sockets, wsFactory } = makeWsHarness()
+    let resolveFetch = null
+    const replayFetch = vi.fn().mockImplementation(
+      () => new Promise((resolve) => { resolveFetch = resolve }),
+    )
+    const events = []
+    const stream = createTelemetryStream({
+      wsFactory,
+      fetchImpl: replayFetch,
+      initialCursor: 10,
+      onEvent: (e) => events.push(e.event_id),
+    })
+
+    stream.start()
+    sockets[0].onopen()
+    stream.stop()
+    resolveFetch({
+      ok: true,
+      json: async () => ({ items: [{ event_id: 11 }], next_cursor: 11 }),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(events).toEqual([])
+  })
+
+  it('ignores stale socket callbacks after repeated start()', () => {
+    const { sockets, wsFactory } = makeWsHarness()
+    const events = []
+    const stream = createTelemetryStream({
+      wsFactory,
+      onEvent: (e) => events.push(e.event_id),
+    })
+
+    stream.start()
+    stream.start()
+    expect(sockets).toHaveLength(2)
+    expect(sockets[0].close).toHaveBeenCalledTimes(1)
+
+    sockets[0].onopen()
+    sockets[0].onmessage({ data: JSON.stringify({ event_id: 99 }) })
+    expect(events).toEqual([])
+
+    sockets[1].onopen()
+    sockets[1].onmessage({ data: JSON.stringify({ event_id: 100 }) })
+    expect(events).toEqual([100])
+    stream.stop()
+  })
+
+  it('marks stream degraded and preserves cursor when replay fails', async () => {
+    const { sockets, wsFactory } = makeWsHarness()
+    const replayFetch = vi.fn().mockResolvedValue({ ok: false, status: 500 })
+    const statuses = []
+    const stream = createTelemetryStream({
+      wsFactory,
+      fetchImpl: replayFetch,
+      initialCursor: 10,
+      onStatus: (s) => statuses.push(s),
+    })
+
+    stream.start()
+    sockets[0].onopen()
+    sockets[0].onmessage({ data: JSON.stringify({ event_id: 50 }) })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(statuses).toContain('degraded')
+    expect(stream.getCursor()).toBe(10)
     stream.stop()
   })
 })

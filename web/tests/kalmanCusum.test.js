@@ -87,4 +87,19 @@ describe('kalmanCusum', () => {
     expect(upAlerts[0].sPosPeak).toBeGreaterThan(1.2)
     expect(res.summary.alertCount).toBeGreaterThan(0)
   })
+
+  it('returns empty forecast and null summary for empty or all-missing input', () => {
+    const emptyRes = runKalmanCusum([], { forecastLen: 15 })
+    expect(emptyRes.forecast).toEqual([])
+    expect(emptyRes.summary.latestTemp).toBeNull()
+    expect(emptyRes.summary.forecastEndMean).toBeNull()
+
+    const missingOnly = runKalmanCusum([
+      { t: 0, temp: null, lux: null, humidity: null, missing: true },
+      { t: 1, temp: null, lux: null, humidity: null, missing: true },
+    ], { forecastLen: 15 })
+    expect(missingOnly.forecast).toEqual([])
+    expect(missingOnly.summary.latestTemp).toBeNull()
+    expect(missingOnly.summary.forecastEndMean).toBeNull()
+  })
 })

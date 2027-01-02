@@ -41,12 +41,22 @@
 
       <div class="header-right">
         <div class="hw-pills" aria-label="链路状态">
-          <span class="hw-pill hw-pill--ok">Hi3861</span>
-          <span class="hw-pill hw-pill--ok">ESP32</span>
-          <span class="hw-pill" :class="workbenchStore.backendOnline ? 'hw-pill--ok' : 'hw-pill--sim'">
+          <span
+            class="hw-pill"
+            :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'hw-pill--ok' : 'hw-pill--sim'"
+          >
+            Hi3861
+          </span>
+          <span
+            class="hw-pill"
+            :class="workbenchStore.backendOnline && workbenchStore.onlineDeviceCount > 0 ? 'hw-pill--ok' : 'hw-pill--sim'"
+          >
+            ESP32
+          </span>
+          <span class="hw-pill" :class="workbenchStore.backendOnline && workbenchStore.mqttConnected ? 'hw-pill--ok' : 'hw-pill--sim'">
             MQTT
           </span>
-          <span class="hw-pill">CAL_V2</span>
+          <span class="hw-pill hw-pill--sim">SIM</span>
         </div>
 
         <button
@@ -96,11 +106,11 @@
         <button
           type="button"
           class="stop-btn"
-          title="触发全局急停并通知扫描与 ADS 抢占"
+          :title="workbenchStore.backendOnline ? '向后端下发 /api/v1/gimbal/stop 急停并停止本地模拟' : '离线演示模式：仅停止本地模拟，未发送真实硬件急停'"
           @click="workbenchStore.triggerEmergencyStop()"
         >
           <LucideIcon name="octagon-x" :size="15" :stroke-width="2.2" />
-          <span>STOP 急停</span>
+          <span>{{ workbenchStore.backendOnline ? 'STOP 急停' : 'STOP (SIM)' }}</span>
         </button>
       </div>
     </header>
@@ -153,7 +163,7 @@ import { RouterLink, RouterView, useRoute } from 'vue-router'
 import LucideIcon from './components/LucideIcon.vue'
 import OwlMascot from './components/OwlMascot.vue'
 import GlobalDrawers from './components/GlobalDrawers.vue'
-import { fetchHealth } from './api/telemetryClient.js'
+import { fetchDevices, fetchHealth } from './api/telemetryClient.js'
 import { workbenchStore } from './stores/workbenchStore.js'
 
 const route = useRoute()
@@ -165,10 +175,24 @@ const unreadCount = computed(
 
 onMounted(async () => {
   try {
-    await fetchHealth({ timeoutMs: 1800 })
-    workbenchStore.backendOnline = true
+    const h = await fetchHealth({ timeoutMs: 1800 })
+    const ok = Boolean(h?.ok)
+    workbenchStore.backendOnline = ok
+    workbenchStore.mqttConnected = Boolean(ok && h?.mqtt_connected)
+    if (ok) {
+      try {
+        const d = await fetchDevices({ timeoutMs: 1800 })
+        workbenchStore.onlineDeviceCount = Array.isArray(d?.items)
+          ? d.items.filter((x) => Boolean(x?.online)).length
+          : 0
+      } catch {
+        workbenchStore.onlineDeviceCount = null
+      }
+    }
   } catch {
     workbenchStore.backendOnline = false
+    workbenchStore.mqttConnected = false
+    workbenchStore.onlineDeviceCount = null
   }
 })
 </script>

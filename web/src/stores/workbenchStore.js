@@ -1,16 +1,16 @@
 import { reactive } from 'vue'
+import { fetchJson } from '../api/telemetryClient.js'
 
 const SETTINGS_KEY = 'owllab_settings_v1'
+const MEMORIES_KEY = 'owllab_memories_v1'
 
 export function createDefaultSettings() {
   return {
-    deepseekApiKey: '',
-    deepseekBaseUrl: 'https://api.deepseek.com',
     deepseekModel: 'deepseek-chat',
 
     aiDefaultPersona: 'warm',
     patrolIntervalSec: 10,
-    allowAiAutoSchedule: true,
+    allowAiAutoSchedule: false,
     requireHumanGate: true,
 
     tempWarnC: 29.0,
@@ -25,13 +25,31 @@ export function createDefaultSettings() {
   }
 }
 
+export function sanitizeSettings(rawObj) {
+  const base = createDefaultSettings()
+  if (!rawObj || typeof rawObj !== 'object') return { settings: base, hadLegacySecret: false }
+  const hadLegacySecret = 'deepseekApiKey' in rawObj || 'deepseekBaseUrl' in rawObj
+  const next = { ...base }
+  for (const key of Object.keys(base)) {
+    if (key in rawObj && rawObj[key] !== undefined) {
+      next[key] = rawObj[key]
+    }
+  }
+  next.requireHumanGate = true
+  return { settings: next, hadLegacySecret }
+}
+
 function loadSettings() {
   const base = createDefaultSettings()
   if (typeof localStorage === 'undefined') return base
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
     if (raw) {
-      return { ...base, ...JSON.parse(raw) }
+      const { settings, hadLegacySecret } = sanitizeSettings(JSON.parse(raw))
+      if (hadLegacySecret) {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+      }
+      return settings
     }
   } catch {
     // ignore storage errors
@@ -44,67 +62,56 @@ function nowClock() {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
 }
 
-let nextNotifId = 4
+let nextNotifId = 1
 
 export const workbenchStore = reactive({
   theme: 'light',
   backendOnline: false,
+  mqttConnected: false,
+  onlineDeviceCount: null,
   toastMsg: '',
   toastVisible: false,
   emergencyStopSeq: 0,
+  memoryClearSeq: 0,
   _toastTimer: null,
 
   mascotState: 'idle',
-  mascotCaption: '待机巡检中',
+  mascotCaption: '待机（SIM）',
   _mascotTimer: null,
 
   settings: loadSettings(),
 
-  notifications: [
-    {
-      id: 1,
-      level: 'warn',
-      module: '环境',
-      time: '16:12:08',
-      title: 'CUSUM 升温漂移告警',
-      detail: '光照度跃升至 820 lx 后，温度连续 12s 呈正向漂移（已触发一次 S⁺ 越限提醒）。',
-      read: false,
-    },
-    {
-      id: 2,
-      level: 'info',
-      module: 'ADS',
-      time: '16:14:22',
-      title: 'ReconTask 栈水位巡检记录',
-      detail: '当前栈高水位 69%（低于 75% 安全告警线），EDF-VD 调度保持 Miss=0。',
-      read: false,
-    },
-    {
-      id: 3,
-      level: 'warn',
-      module: '环境',
-      time: '16:18:45',
-      title: 'DHT11 信号短暂中断 7s',
-      detail: '采样序列已按缺测断线处理，未做补零插值；当前已恢复正常读数。',
-      read: true,
-    },
-  ],
+  notifications: [],
 
   saveSettings() {
+    this.settings.requireHumanGate = true
     if (typeof localStorage !== 'undefined') {
       try {
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings))
+        const { settings } = sanitizeSettings(this.settings)
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
       } catch {
         // ignore storage errors
       }
     }
-    this.showToast('系统设置已保存')
+    this.showToast('系统设置已保存（安全门禁强制开启）')
   },
 
   resetSettings() {
     Object.assign(this.settings, createDefaultSettings())
     this.saveSettings()
     this.showToast('已恢复默认设置')
+  },
+
+  clearOwlMemories() {
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(MEMORIES_KEY, '[]')
+      } catch {
+        // ignore storage errors
+      }
+    }
+    this.memoryClearSeq += 1
+    this.showToast('已清空 OwlBot 长期记忆')
   },
 
   addNotification({ level = 'info', module = '系统', title, detail }) {
@@ -162,11 +169,15 @@ export const workbenchStore = reactive({
   setMascotState(state, caption = '', revertMs = 0) {
     const allowed = ['idle', 'thinking', 'scanning', 'alert', 'success']
     const next = allowed.includes(state) ? state : 'idle'
+    // Keep active alert higher priority than transient success/thinking states
+    if (this.mascotState === 'alert' && (next === 'success' || next === 'thinking')) {
+      return
+    }
     this.mascotState = next
     const defaultCaptions = {
-      idle: '待机巡检中',
+      idle: '待机（SIM）',
       thinking: '思考分析中…',
-      scanning: '红外扫描中…',
+      scanning: '红外扫描中（SIM）',
       alert: '异常告警！',
       success: '任务已完成',
     }
@@ -184,15 +195,40 @@ export const workbenchStore = reactive({
     }
   },
 
-  triggerEmergencyStop() {
+  async triggerEmergencyStop() {
     this.emergencyStopSeq += 1
     this.setMascotState('alert', 'STOP 急停触发', 5000)
-    this.addNotification({
-      level: 'critical',
-      module: '急停',
-      title: '全局 STOP 急停已触发',
-      detail: '已撤去云台舵机 PWM 并通知 StopGuard 抢占低优先级线程（独立供电激光请使用物理开关关闭）。',
-    })
-    this.showToast('STOP 急停已触发：扫描已中止并通知调度抢占')
+
+    if (!this.backendOnline) {
+      this.addNotification({
+        level: 'warn',
+        module: '急停',
+        title: '本地演示 STOP 已触发（未连接硬件）',
+        detail: '当前处于离线 SIM 演示模式，未向云台或板端发送真实急停指令，仅停止本地模拟动画。',
+      })
+      this.showToast('演示模式：已停止本地模拟（未发送真实硬件急停）')
+      return false
+    }
+
+    try {
+      await fetchJson('/api/v1/gimbal/stop', { method: 'POST', timeoutMs: 2500 })
+      this.addNotification({
+        level: 'critical',
+        module: '急停',
+        title: '全局 STOP 急停已下发至后端',
+        detail: '后端已接收 /api/v1/gimbal/stop 急停请求（独立供电激光请使用物理开关关闭）。',
+      })
+      this.showToast('STOP 急停已下发至后端')
+      return true
+    } catch {
+      this.addNotification({
+        level: 'warn',
+        module: '急停',
+        title: 'STOP 急停未送达硬件（仅停止本地模拟）',
+        detail: '向 /api/v1/gimbal/stop 发送急停请求失败，请检查串口/后端连接并使用物理开关断开危险负载。',
+      })
+      this.showToast('急停请求失败：仅已停止本地模拟动画')
+      return false
+    }
   },
 })

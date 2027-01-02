@@ -1,36 +1,4 @@
-/* ===== Custom Typography (MiSans / Imbue / Jersey 20) ===== */
-@font-face {
-  font-family: "MiSans";
-  src: url("/fonts/MiSans-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "MiSans";
-  src: url("/fonts/MiSans-Medium.woff2") format("woff2");
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "MiSans";
-  src: url("/fonts/MiSans-Semibold.woff2") format("woff2");
-  font-weight: 600;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "MiSans";
-  src: url("/fonts/MiSans-Semibold.woff2") format("woff2");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
+/* ===== Custom Typography (Imbue / Jersey 20 + system MiSans fallback) ===== */
 @font-face {
   font-family: "Imbue";
   src: url("/fonts/Imbue-VariableFont_opsz,wght.ttf") format("truetype");
