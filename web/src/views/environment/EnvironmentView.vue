@@ -1,37 +1,5 @@
 <template>
   <section class="env-page">
-    <div class="hig-page-head">
-      <div>
-        <h1 class="hig-title">环境监测与二维卡尔曼预测</h1>
-        <p class="hig-subtitle">
-          Apple Weather 热感流体曲线 · 双层概率扇形锥（50% + 95%） · 同步 CUSUM 漂移轨与 BH1750 光照轨
-        </p>
-      </div>
-      <div class="scenario-strip" role="group" aria-label="场景注入">
-        <button type="button" class="scenario-btn" @click="injectLuxHeatStep">
-          <LucideIcon name="flame" :size="14" />
-          <span>光照突变</span>
-        </button>
-        <button type="button" class="scenario-btn" @click="injectMissingGap">
-          <LucideIcon name="wifi" :size="14" />
-          <span>8s 缺测断线</span>
-        </button>
-        <button type="button" class="scenario-btn" @click="injectValidZero">
-          <LucideIcon name="thermometer" :size="14" />
-          <span>合法 0°C</span>
-        </button>
-        <button
-          type="button"
-          class="scenario-btn"
-          :class="{ 'scenario-btn--active': !streaming }"
-          @click="toggleStreaming"
-        >
-          <LucideIcon name="play" :size="14" />
-          <span>{{ streaming ? '暂停流' : '继续流' }}</span>
-        </button>
-      </div>
-    </div>
-
     <div class="env-kpis">
       <article class="hig-card env-kpi">
         <span class="env-kpi-label">滤波温度 T̂</span>
@@ -232,12 +200,10 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import LucideIcon from '../../components/LucideIcon.vue'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
 
 const rawBuffer = ref(seedEnvHistory(120))
-const streaming = ref(true)
 const useRtsSmooth = ref(true)
 const showHindcast = ref(true)
 const showResiduals = ref(true)
@@ -262,9 +228,6 @@ let tickTimer = null
 let rafId = null
 let pulsePhase = 0
 let seqT = 120
-let pendingMissing = 0
-let pendingHeat = 0
-let pendingZero = 0
 
 const prefersReducedMotion =
   typeof window !== 'undefined' &&
@@ -323,53 +286,18 @@ function fmtTemp(v) {
   return `${v.toFixed(2)} °C`
 }
 
-function injectLuxHeatStep() {
-  pendingHeat = 18
-  workbenchStore.showToast('已注入光照→升温阶跃，观察中轨 CUSUM 越限与预测扇形')
-}
-
-function injectMissingGap() {
-  pendingMissing = 8
-  workbenchStore.showToast('已注入 8s 缺测断线，曲线将断开且不补零')
-}
-
-function injectValidZero() {
-  pendingZero = 6
-  workbenchStore.showToast('已注入合法 0.0°C 冰点采样（非缺测）')
-}
-
-function toggleStreaming() {
-  streaming.value = !streaming.value
-  workbenchStore.showToast(streaming.value ? '已恢复实时采样流' : '已暂停采样流')
-}
-
 function pushNextSample() {
   const last = rawBuffer.value[rawBuffer.value.length - 1]
   const prevTemp = last && typeof last.temp === 'number' ? last.temp : 23.2
   const prevLux = last && typeof last.lux === 'number' ? last.lux : 340
   const prevRh = last && typeof last.humidity === 'number' ? last.humidity : 52
 
-  let sample
-  if (pendingMissing > 0) {
-    pendingMissing -= 1
-    sample = { t: seqT, temp: null, lux: null, humidity: null, missing: true, label: 'INVALID' }
-  } else if (pendingZero > 0) {
-    pendingZero -= 1
-    sample = { t: seqT, temp: 0.0, lux: 180, humidity: 68.0, missing: false, label: 'ZERO' }
-  } else if (pendingHeat > 0) {
-    pendingHeat -= 1
-    const nextLux = Math.min(1200, Math.round(prevLux + 40 + Math.sin(seqT) * 18))
-    const nextTemp = Number((prevTemp + 0.24 + Math.sin(seqT * 1.4) * 0.09).toFixed(2))
-    const nextRh = Number(Math.max(15, prevRh - 0.55 + Math.cos(seqT * 1.2) * 0.25).toFixed(1))
-    sample = { t: seqT, temp: nextTemp, lux: nextLux, humidity: nextRh, missing: false, label: null }
-  } else {
-    const target = 24.4 + Math.sin(seqT / 15) * 0.45
-    const nextTemp = Number((prevTemp + (target - prevTemp) * 0.14 + Math.sin(seqT * 1.9) * 0.12).toFixed(2))
-    const nextLux = Math.max(0, Math.round(520 + Math.sin(seqT / 7) * 90 + Math.cos(seqT * 1.5) * 16))
-    const targetRh = 51.5 - Math.sin(seqT / 15) * 2.2
-    const nextRh = Number(Math.max(5, Math.min(99, prevRh + (targetRh - prevRh) * 0.14 + Math.cos(seqT * 1.4) * 0.4)).toFixed(1))
-    sample = { t: seqT, temp: nextTemp, lux: nextLux, humidity: nextRh, missing: false, label: null }
-  }
+  const target = 24.4 + Math.sin(seqT / 15) * 0.45
+  const nextTemp = Number((prevTemp + (target - prevTemp) * 0.14 + Math.sin(seqT * 1.9) * 0.12).toFixed(2))
+  const nextLux = Math.max(0, Math.round(520 + Math.sin(seqT / 7) * 90 + Math.cos(seqT * 1.5) * 16))
+  const targetRh = 51.5 - Math.sin(seqT / 15) * 2.2
+  const nextRh = Number(Math.max(5, Math.min(99, prevRh + (targetRh - prevRh) * 0.14 + Math.cos(seqT * 1.4) * 0.4)).toFixed(1))
+  const sample = { t: seqT, temp: nextTemp, lux: nextLux, humidity: nextRh, missing: false, label: null }
 
   seqT += 1
   const next = rawBuffer.value.slice(1)
@@ -1037,9 +965,7 @@ onMounted(() => {
   drawCharts()
   window.addEventListener('resize', drawCharts)
   tickTimer = setInterval(() => {
-    if (streaming.value) {
-      pushNextSample()
-    }
+    pushNextSample()
   }, 1000)
   if (!prefersReducedMotion) {
     rafId = requestAnimationFrame(animatePulse)
@@ -1064,12 +990,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.scenario-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .env-kpis {
