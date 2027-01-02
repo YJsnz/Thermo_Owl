@@ -28,6 +28,7 @@ static_library("thermo_sched_bringup") {
     "//kernel/liteos_m/components/cmsis/2.0",
     "//base/iot_hardware/interfaces/kits/wifiiot_lite",
     "//foundation/communication/interfaces/kits/wifi_lite/wifiservice",
+    "//vendor/hisi/hi3861/hi3861/third_party/lwip_sack/include/",
     "include",
     "runtime",
     "ads",
