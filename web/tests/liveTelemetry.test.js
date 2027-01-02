@@ -272,4 +272,58 @@ describe('createScanLifecycleController', () => {
     expect(r4xx.ok).toBe(false)
     expect(phase).toBe('IDLE')
   })
+
+  it('keeps phase STOPPING on repeated STOP clicks while start A is still in flight', async () => {
+    let phase = 'IDLE'
+    let resolveStartA
+    let resolveStopA
+    const startApi = vi.fn(() => new Promise((r) => { resolveStartA = r }))
+    const stopApi = vi.fn(() => new Promise((r) => { resolveStopA = r }))
+    const ctrl = createScanLifecycleController({
+      getPhase: () => phase,
+      setPhase: (p) => { phase = p },
+      startApi,
+      stopApi,
+    })
+
+    const pStartA = ctrl.start({ rows: 7 })
+    const pStop1 = ctrl.stop()
+    const pStop2 = ctrl.stop()
+    expect(pStop1).toBe(pStop2)
+    expect(phase).toBe('STOPPING')
+    expect(stopApi).toHaveBeenCalledTimes(0)
+
+    const bRes = await ctrl.start({ rows: 7 })
+    expect(bRes.ok).toBe(false)
+    expect(bRes.reason).toBe('busy')
+
+    resolveStartA({ ok: true })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(stopApi).toHaveBeenCalledTimes(1)
+    expect(phase).toBe('STOPPING')
+
+    resolveStopA({ stop_requested: true, device_confirmed: true })
+    await Promise.all([pStartA, pStop1, pStop2])
+    expect(phase).toBe('IDLE')
+  })
+
+  it('does not clear UNKNOWN from syncPhaseFromBackend without explicit device_stop_confirmed', () => {
+    let phase = 'UNKNOWN'
+    const ctrl = createScanLifecycleController({
+      getPhase: () => phase,
+      setPhase: (p) => { phase = p },
+      startApi: vi.fn(),
+      stopApi: vi.fn(),
+    })
+
+    ctrl.syncPhaseFromBackend({ status: 'cancelled', running: false })
+    expect(phase).toBe('UNKNOWN')
+
+    ctrl.syncPhaseFromBackend({ status: 'cancelled', running: false }, { device_stop_confirmed: true, sync_uncertain: true })
+    expect(phase).toBe('UNKNOWN')
+
+    ctrl.syncPhaseFromBackend({ status: 'cancelled', running: false }, { device_stop_confirmed: true, sync_uncertain: false })
+    expect(phase).toBe('IDLE')
+  })
 })

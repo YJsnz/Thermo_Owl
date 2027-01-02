@@ -82,6 +82,7 @@ export const workbenchStore = reactive({
   lastEventId: 0,
   bootFirstSeen: new Map(),
   realScanPhase: 'IDLE',
+  _scanLifecycle: null,
   lastLiveEventAt: '',
   lastEnvEventMs: 0,
   lastOsEventMs: 0,

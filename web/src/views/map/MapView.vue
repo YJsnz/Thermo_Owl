@@ -584,12 +584,12 @@ const isLiveThermalFrame = ref(false)
 const scanTransitioning = computed(() =>
   workbenchStore.realScanPhase === 'STARTING' || workbenchStore.realScanPhase === 'STOPPING',
 )
-const scanLifecycle = createScanLifecycleController({
+const scanLifecycle = workbenchStore._scanLifecycle || (workbenchStore._scanLifecycle = createScanLifecycleController({
   getPhase: () => workbenchStore.realScanPhase,
   setPhase: (p) => { workbenchStore.realScanPhase = p },
   startApi: (payload) => startThermalScanApi(payload, { timeoutMs: 4000 }),
   stopApi: () => stopThermalScanApi({ timeoutMs: 2500 }),
-})
+}))
 let scanTimer = null
 let scanPollTimer = null
 let scanPollGen = 0
