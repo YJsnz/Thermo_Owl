@@ -17,16 +17,6 @@
         </span>
         <span class="brand-copy">
           <span class="brand-name">OwlLAB</span>
-          <span class="brand-subtitle">
-            环境与热场工作台
-            <span
-              class="hig-badge"
-              :class="workbenchStore.backendOnline ? 'hig-badge--live' : 'hig-badge--sim'"
-              style="margin-left: 6px"
-            >
-              {{ workbenchStore.backendOnline ? 'LIVE' : 'SIM' }}
-            </span>
-          </span>
         </span>
       </RouterLink>
 
