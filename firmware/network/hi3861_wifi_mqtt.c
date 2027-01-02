@@ -6,13 +6,18 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <unistd.h>
+
 #include "cmsis_os2.h"
-#include "lwip/inet.h"
-#include "lwip/netifapi.h"
-#include "lwip/sockets.h"
+#include "arpa/inet.h"
+#include "sys/socket.h"
 #include "utils_file.h"
 #include "wifi_device.h"
 #include "wifi_hotspot.h"
+
+extern int closesocket(int s);
+#define owl_close(fd) closesocket(fd)
+#define owl_htons(p)  ((uint16_t)(((uint16_t)(p) >> 8) | ((uint16_t)(p) << 8)))
 
 #define OWL_CFG_FILE_PATH "owl_net.cfg"
 
@@ -59,10 +64,10 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(80);
+    addr.sin_port = owl_htons(80);
     addr.sin_addr.s_addr = INADDR_ANY;
     if (bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(listen_fd, 2) < 0) {
-        closesocket(listen_fd);
+        owl_close(listen_fd);
         return -1;
     }
 
@@ -104,10 +109,10 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
                 }
             }
         }
-        closesocket(cli);
+        owl_close(cli);
     }
 
-    closesocket(listen_fd);
+    owl_close(listen_fd);
     DisableHotspot();
     return 0;
 }
@@ -135,16 +140,16 @@ int owl_hi3861_mqtt_connect(const owl_net_config_t *cfg) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(cfg->broker_port);
+    addr.sin_port = owl_htons(cfg->broker_port);
     addr.sin_addr.s_addr = inet_addr(cfg->broker_host);
     if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        closesocket(s);
+        owl_close(s);
         return -1;
     }
     uint8_t pkt[256];
     int len = owl_mqtt_encode_connect(pkt, sizeof(pkt), cfg->device_id, cfg->mqtt_user, cfg->mqtt_pass, 30);
     if (len < 0 || send(s, pkt, len, 0) != len) {
-        closesocket(s);
+        owl_close(s);
         return -1;
     }
     g_mqtt_sock = s;
@@ -171,7 +176,7 @@ void owl_hi3861_mqtt_ping(void) {
 
 void owl_hi3861_mqtt_close(void) {
     if (g_mqtt_sock >= 0) {
-        closesocket(g_mqtt_sock);
+        owl_close(g_mqtt_sock);
         g_mqtt_sock = -1;
     }
 }
