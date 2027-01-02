@@ -1,3 +1,9 @@
 /build/fit-gauges/
 /build/*.log
 /build/*.exe
+/config/mqtt/mosquitto.conf
+/config/mqtt/acl.conf
+/config/mqtt/mosquitto.passwd
+/config/mqtt/data/
+/data/
+/server/.env.local

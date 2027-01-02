@@ -14,7 +14,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=1883)
-    parser.add_argument("--device", default="bearpi-01")
+    parser.add_argument("--device", default="bearpi-sim-01")
     parser.add_argument("--username", default="")
     parser.add_argument("--password", default="")
     parser.add_argument("--interval", type=float, default=2.0)
@@ -44,20 +44,25 @@ def main() -> None:
             ]
             for msg in env_msgs:
                 client.publish(f"ts/v1/{args.device}/env", json.dumps(msg, separators=(",", ":")), qos=1)
+            release_ms = mono_ms
+            start_ms = mono_ms + 1
+            finish_ms = mono_ms + 6
+            due_ms = mono_ms + 50
+            wait_ms = start_ms - release_ms
             os_msg = {
                 "schema": "ts/v1/os",
                 "device": args.device,
                 "boot_id": boot_id,
                 "seq": seq + 3,
-                "t_mono_ms": mono_ms,
+                "t_mono_ms": finish_ms,
                 "kind": "task_trace",
                 "task": "sensor",
                 "instance": seq,
-                "release_ms": mono_ms,
-                "start_ms": mono_ms + 1,
-                "finish_ms": mono_ms + 6,
-                "due_ms": mono_ms + 50,
-                "wait_ms": 1,
+                "release_ms": release_ms,
+                "start_ms": start_ms,
+                "finish_ms": finish_ms,
+                "due_ms": due_ms,
+                "wait_ms": wait_ms,
                 "budget_ms": 20,
                 "reason": "ok",
             }

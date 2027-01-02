@@ -196,19 +196,17 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
     memset(&ap_cfg, 0, sizeof(ap_cfg));
     strncpy(ap_cfg.ssid, OWL_NET_DEFAULT_AP_SSID, sizeof(ap_cfg.ssid) - 1);
 #ifdef THERMO_OWL_AP_PSK
-    strncpy(ap_cfg.preSharedKey, THERMO_OWL_AP_PSK, sizeof(ap_cfg.preSharedKey) - 1);
-#else
     {
-        unsigned char mac[WIFI_MAC_LEN];
-        memset(mac, 0, sizeof(mac));
-        if (GetDeviceMacAddress(mac) != WIFI_SUCCESS) {
-            printf("[Thermo_Owl][NET] SoftAP disabled: no THERMO_OWL_AP_PSK or MAC\r\n");
+        size_t psk_len = strlen(THERMO_OWL_AP_PSK);
+        if (psk_len < 8u || psk_len >= sizeof(ap_cfg.preSharedKey)) {
+            printf("[Thermo_Owl][NET] SoftAP disabled: THERMO_OWL_AP_PSK (>=8 chars) must be provided at build time\r\n");
             return -1;
         }
-        snprintf(ap_cfg.preSharedKey, sizeof(ap_cfg.preSharedKey),
-                 "TO-%02X%02X%02X%02X%02X%02X",
-                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        memcpy(ap_cfg.preSharedKey, THERMO_OWL_AP_PSK, psk_len + 1u);
     }
+#else
+    printf("[Thermo_Owl][NET] SoftAP disabled: THERMO_OWL_AP_PSK (>=8 chars) must be provided at build time\r\n");
+    return -1;
 #endif
     ap_cfg.securityType = WIFI_SEC_TYPE_PSK;
     ap_cfg.band = HOTSPOT_BAND_TYPE_2G;
