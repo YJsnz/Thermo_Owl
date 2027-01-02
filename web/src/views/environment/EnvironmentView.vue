@@ -1346,12 +1346,11 @@ onBeforeUnmount(() => {
 }
 
 .env-kpi-val {
-  font-family: var(--font-sans);
-  font-size: 1.36rem;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
+  font-family: var(--font-pixel);
+  font-size: 1.75rem;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  line-height: 1.05;
   color: var(--ink);
 }
 
