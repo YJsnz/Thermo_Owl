@@ -383,7 +383,7 @@ onBeforeUnmount(() => {
 }
 
 .kpi-label { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
-.kpi-val { font-family: var(--font-display); font-size: 1.9rem; font-weight: 600; letter-spacing: 0.015em; line-height: 1.05; }
+.kpi-val { font-family: var(--font-sans); font-size: 1.45rem; font-weight: 600; letter-spacing: -0.025em; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .kpi-val.is-bad { color: var(--ios-red); }
 .kpi-val.is-ok { color: var(--ios-green); }
 .kpi-sub { font-size: 0.75rem; color: var(--muted); }
