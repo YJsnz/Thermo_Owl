@@ -457,7 +457,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { parseThermalScanState } from './thermalScanHelpers.js'
+import { parseThermalScanState, createScanLifecycleController } from './thermalScanHelpers.js'
 import {
   aimGimbal,
   applyGimbalHomography,
@@ -581,7 +581,15 @@ const isRealHardware = computed(() => workbenchStore.backendOnline && realConnec
 const solvedHomography = ref(null)
 const activeCalId = ref(null)
 const isLiveThermalFrame = ref(false)
-const scanTransitioning = ref(false)
+const scanTransitioning = computed(() =>
+  workbenchStore.realScanPhase === 'STARTING' || workbenchStore.realScanPhase === 'STOPPING',
+)
+const scanLifecycle = createScanLifecycleController({
+  getPhase: () => workbenchStore.realScanPhase,
+  setPhase: (p) => { workbenchStore.realScanPhase = p },
+  startApi: (payload) => startThermalScanApi(payload, { timeoutMs: 4000 }),
+  stopApi: () => stopThermalScanApi({ timeoutMs: 2500 }),
+})
 let scanTimer = null
 let scanPollTimer = null
 let scanPollGen = 0
@@ -1375,78 +1383,79 @@ function activateVersion(v) {
 async function startThermalScan() {
   if (scanning.value || scanTransitioning.value) return
   if (isRealHardware.value) {
+    if (workbenchStore.realScanPhase !== 'IDLE') {
+      workbenchStore.showToast(`当前扫描状态为 ${workbenchStore.realScanPhase}，请等待后端确认后再启动`)
+      return
+    }
     const pollGen = ++scanPollGen
     let pollInFlight = false
-    scanTransitioning.value = true
-    try {
-      scanning.value = true
-      workbenchStore.setMascotState('scanning', '7×7 实测扫描中…')
-      await startThermalScanApi({
-        homography: solvedHomography.value,
-        cal_id: activeCalId.value,
-        clearance_verified: clearanceVerified.value,
-        allow_unverified_preview: activeCalId.value === null,
-        rows: 7,
-        cols: 7,
-        use_ir_offset: opts.irOffset,
-        use_mpc: opts.useMpc,
-      }, { timeoutMs: 4000 })
-      if (pollGen !== scanPollGen || mapUnmounted) {
-        // Compensate STOP if user cancelled or left while start request was in flight
-        stopThermalScanApi({ timeoutMs: 2000 }).catch((err) => {
-          logTerm(`[ERR] 启动竞态补偿 STOP 失败: ${err?.message || '请核验物理急停开关'}`)
-        })
-        return
-      }
-      logTerm(`[RX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
-      scanPollTimer = setInterval(async () => {
-        if (pollInFlight || pollGen !== scanPollGen || mapUnmounted) return
-        pollInFlight = true
-        try {
-          const st = await fetchThermalState({ timeoutMs: 2000 })
-          if (pollGen !== scanPollGen || mapUnmounted) return
-          const parsed = parseThermalScanState(st)
-          applyRealThermalField(st)
-          if (parsed.phase !== 'running') {
-            stopThermalScan(false)
-            if (parsed.phase === 'completed') {
-              workbenchStore.setMascotState('success', '实测热场扫描完成', 3500)
-              logTerm(`[RX] SCAN_DONE ${parsed.done}/${parsed.total || parsed.done} real thermal field updated`)
-              refreshThermalHistory()
-            } else if (parsed.phase === 'partial') {
-              workbenchStore.setMascotState('alert', '扫描部分完成（有效点不足）', 4500)
-              logTerm(`[WARN] SCAN_PARTIAL ${parsed.done}/${parsed.total || '?'} 有效点不足，未标为完整扫描`)
-              workbenchStore.showToast(`实测扫描部分完成（${parsed.done}/${parsed.total || '?'}，有效点不足）`)
-              refreshThermalHistory()
-            } else if (parsed.phase === 'cancelled') {
-              workbenchStore.setMascotState('idle', '实测扫描已取消')
-              logTerm(`[RX] SCAN_CANCELLED at ${parsed.done}/${parsed.total || '?'}`)
-            } else if (parsed.phase === 'failed') {
-              workbenchStore.setMascotState('alert', '实测扫描失败', 4500)
-              logTerm(`[ERR] SCAN_FAILED: ${parsed.error || '设备返回失败终态'}`)
-              workbenchStore.showToast(`实测扫描失败：${parsed.error || '请检查串口与限位'}`)
-            } else {
-              workbenchStore.setMascotState('idle')
-              logTerm('[RX] SCAN_IDLE 未收到完成确认')
-            }
-          }
-        } catch {
-          // keep polling until stopped or superseded
-        } finally {
-          pollInFlight = false
-        }
-      }, 350)
-      return
-    } catch (err) {
-      if (pollGen !== scanPollGen || mapUnmounted) return
+    scanning.value = true
+    workbenchStore.setMascotState('scanning', '7×7 实测扫描中…')
+    const startRes = await scanLifecycle.start({
+      homography: solvedHomography.value,
+      cal_id: activeCalId.value,
+      clearance_verified: clearanceVerified.value,
+      allow_unverified_preview: activeCalId.value === null,
+      rows: 7,
+      cols: 7,
+      use_ir_offset: opts.irOffset,
+      use_mpc: opts.useMpc,
+    })
+    if (!startRes.ok) {
       scanning.value = false
-      workbenchStore.setMascotState('idle')
-      logTerm(`[ERR] SCAN_START 失败: ${err?.message || 'Unknown error'}`)
-      workbenchStore.showToast(`启动实测扫描失败：${err?.message || '请先下发单应标定并确认限位'}`)
+      if (startRes.reason === 'stop_failed') {
+        workbenchStore.setMascotState('alert', 'STOP 未确认（状态未知）', 5000)
+        logTerm(`[ERR] 补偿 STOP 失败，状态已锁定为 UNKNOWN: ${startRes.error?.message || '请核验物理急停'}`)
+        workbenchStore.showToast('STOP 未获设备确认，状态未知，请核验物理开关')
+      } else if (startRes.reason === 'start_failed') {
+        workbenchStore.setMascotState('idle')
+        logTerm(`[ERR] SCAN_START 失败: ${startRes.error?.message || 'Unknown error'}`)
+        workbenchStore.showToast(`启动实测扫描失败：${startRes.error?.message || '请先下发单应标定并确认限位'}`)
+      }
       return
-    } finally {
-      scanTransitioning.value = false
     }
+    if (pollGen !== scanPollGen || mapUnmounted) {
+      return
+    }
+    logTerm(`[RX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
+    scanPollTimer = setInterval(async () => {
+      if (pollInFlight || pollGen !== scanPollGen || mapUnmounted) return
+      pollInFlight = true
+      try {
+        const st = await fetchThermalState({ timeoutMs: 2000 })
+        if (pollGen !== scanPollGen || mapUnmounted) return
+        const parsed = scanLifecycle.syncPhaseFromBackend(st)
+        applyRealThermalField(st)
+        if (parsed.phase !== 'running') {
+          stopThermalScan(false)
+          if (parsed.phase === 'completed') {
+            workbenchStore.setMascotState('success', '实测热场扫描完成', 3500)
+            logTerm(`[RX] SCAN_DONE ${parsed.done}/${parsed.total || parsed.done} real thermal field updated`)
+            refreshThermalHistory()
+          } else if (parsed.phase === 'partial') {
+            workbenchStore.setMascotState('alert', '扫描部分完成（有效点不足）', 4500)
+            logTerm(`[WARN] SCAN_PARTIAL ${parsed.done}/${parsed.total || '?'} 有效点不足，未标为完整扫描`)
+            workbenchStore.showToast(`实测扫描部分完成（${parsed.done}/${parsed.total || '?'}，有效点不足）`)
+            refreshThermalHistory()
+          } else if (parsed.phase === 'cancelled') {
+            workbenchStore.setMascotState('idle', '实测扫描已取消')
+            logTerm(`[RX] SCAN_CANCELLED at ${parsed.done}/${parsed.total || '?'}`)
+          } else if (parsed.phase === 'failed') {
+            workbenchStore.setMascotState('alert', '实测扫描失败', 4500)
+            logTerm(`[ERR] SCAN_FAILED: ${parsed.error || '设备返回失败终态'}`)
+            workbenchStore.showToast(`实测扫描失败：${parsed.error || '请检查串口与限位'}`)
+          } else {
+            workbenchStore.setMascotState('idle')
+            logTerm('[RX] SCAN_IDLE 未收到完成确认')
+          }
+        }
+      } catch {
+        // keep polling until stopped or superseded
+      } finally {
+        pollInFlight = false
+      }
+    }, 350)
+    return
   }
   scanning.value = true
   isLiveThermalFrame.value = false
@@ -1476,7 +1485,7 @@ async function startThermalScan() {
   }, 110)
 }
 
-function stopThermalScan(revertMascot = true) {
+async function stopThermalScan(revertMascot = true) {
   scanPollGen += 1
   scanning.value = false
   if (scanTimer) {
@@ -1488,10 +1497,14 @@ function stopThermalScan(revertMascot = true) {
     scanPollTimer = null
   }
   if (realConnected.value && revertMascot) {
-    stopThermalScanApi({ timeoutMs: 2000 }).catch((err) => {
-      logTerm(`[ERR] STOP 失败: ${err?.message || '设备未确认停止，请核验物理急停开关'}`)
-      workbenchStore.showToast(`STOP 未获设备确认：${err?.message || '请核验物理开关'}`)
-    })
+    const res = await scanLifecycle.stop()
+    if (!res.ok) {
+      workbenchStore.setMascotState('alert', 'STOP 未确认（状态未知）', 5000)
+      logTerm(`[ERR] STOP 失败: ${res.error?.message || '设备未确认停止，请核验物理急停开关'}`)
+      workbenchStore.showToast(`STOP 未获设备确认：${res.error?.message || '请核验物理开关'}`)
+    }
+  } else if (!revertMascot) {
+    workbenchStore.realScanPhase = 'IDLE'
   }
   if (revertMascot && workbenchStore.mascotState === 'scanning') {
     workbenchStore.setMascotState('idle')

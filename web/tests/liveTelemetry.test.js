@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { workbenchStore } from '../src/stores/workbenchStore.js'
 import { buildLiveEnvSeries } from '../src/views/environment/liveEnvTransform.js'
-import { parseThermalScanState } from '../src/views/map/thermalScanHelpers.js'
+import { parseThermalScanState, createScanLifecycleController } from '../src/views/map/thermalScanHelpers.js'
 
 afterEach(() => {
   workbenchStore.stopLiveTelemetry()
@@ -171,5 +171,75 @@ describe('parseThermalScanState', () => {
     expect(parseThermalScanState({ running: false, status: 'cancelled', done: 12, total: 49 }).phase).toBe('cancelled')
     expect(parseThermalScanState({ running: false, status: 'failed', done: 5, total: 49, error: 'timeout' }).phase).toBe('failed')
     expect(parseThermalScanState({ running: false, done: 0, total: 49 }).phase).toBe('idle')
+  })
+})
+
+describe('createScanLifecycleController', () => {
+  it('blocks new start B while compensating STOP for cancelled start A is still in flight', async () => {
+    let phase = 'IDLE'
+    let resolveStartA
+    let resolveStopA
+    const startApi = vi.fn(() => new Promise((r) => { resolveStartA = r }))
+    const stopApi = vi.fn(() => new Promise((r) => { resolveStopA = r }))
+    const ctrl = createScanLifecycleController({
+      getPhase: () => phase,
+      setPhase: (p) => { phase = p },
+      startApi,
+      stopApi,
+    })
+
+    const startAPromise = ctrl.start({ rows: 7 })
+    expect(phase).toBe('STARTING')
+
+    const stopPromise = ctrl.stop()
+    expect(phase).toBe('STOPPING')
+
+    resolveStartA({ ok: true })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(stopApi).toHaveBeenCalledTimes(1)
+    expect(phase).toBe('STOPPING')
+
+    // B must be refused while A's compensating STOP is awaiting confirmation
+    const bRes = await ctrl.start({ rows: 7 })
+    expect(bRes.ok).toBe(false)
+    expect(bRes.reason).toBe('busy')
+    expect(startApi).toHaveBeenCalledTimes(1)
+
+    resolveStopA({ ok: true })
+    await Promise.all([startAPromise, stopPromise])
+    expect(phase).toBe('IDLE')
+  })
+
+  it('transitions to IDLE only after normal STOP resolves', async () => {
+    let phase = 'RUNNING'
+    let resolveStop
+    const ctrl = createScanLifecycleController({
+      getPhase: () => phase,
+      setPhase: (p) => { phase = p },
+      startApi: vi.fn(),
+      stopApi: vi.fn(() => new Promise((r) => { resolveStop = r })),
+    })
+    const p = ctrl.stop()
+    expect(phase).toBe('STOPPING')
+    resolveStop({ ok: true })
+    await p
+    expect(phase).toBe('IDLE')
+  })
+
+  it('locks phase to UNKNOWN and refuses new start when STOP fails', async () => {
+    let phase = 'RUNNING'
+    const ctrl = createScanLifecycleController({
+      getPhase: () => phase,
+      setPhase: (p) => { phase = p },
+      startApi: vi.fn(),
+      stopApi: vi.fn(() => Promise.reject(new Error('network timeout'))),
+    })
+    const stopRes = await ctrl.stop()
+    expect(stopRes.ok).toBe(false)
+    expect(phase).toBe('UNKNOWN')
+    const startRes = await ctrl.start({})
+    expect(startRes.ok).toBe(false)
+    expect(startRes.reason).toBe('busy')
   })
 })

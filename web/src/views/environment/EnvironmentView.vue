@@ -526,12 +526,16 @@ async function sendChatPrompt(text) {
   const s = analysis.value.summary
   try {
     const data = await requestEnvironmentAdvice({
-      source: 'SIM',
+      source: !isLiveMode.value ? 'SIM' : (isLiveActive.value ? 'LIVE' : 'STALE'),
       capturedAt: new Date().toISOString(),
       prompt,
-      temp: s.latestTemp,
-      humidity: s.latestHumidity,
-      lux: s.latestLux,
+      temp: isLiveMode.value ? liveLatest.temp : s.latestTemp,
+      humidity: displayHumidity.value,
+      lux: displayLux.value,
+      tempQuality: isLiveMode.value ? liveLatest.tempQuality : 'sim',
+      humidityQuality: isLiveMode.value ? liveLatest.humidityQuality : 'sim',
+      luxQuality: isLiveMode.value ? liveLatest.luxQuality : 'sim',
+      stale: isEnvStale.value,
       velocity: s.latestVelocity,
       forecastTemp: s.forecastEndMean,
       cusumAlerts: s.alertCount,
