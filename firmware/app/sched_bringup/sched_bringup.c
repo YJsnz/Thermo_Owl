@@ -644,7 +644,11 @@ int thermo_owl_sched_bringup_stop(void)
         if (g_compact_running) return OWL_ERR_TIMEOUT;
     }
 
-    if (!g_bringup_running) return OWL_OK;
+    if (!g_bringup_running) {
+        owl_shared_state_deinit();
+        g_last_algo_dht_seq = 0u;
+        return OWL_OK;
+    }
 
     ads_bridge_shutdown(&g_bridge);
     memset(&eres, 0, sizeof(eres));

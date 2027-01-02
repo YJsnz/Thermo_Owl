@@ -14,6 +14,7 @@
 #include "arpa/inet.h"
 #include "lwip/netifapi.h"
 #include "sys/socket.h"
+#include "sys/time.h"
 #include "utils_file.h"
 #include "wifi_device.h"
 #include "wifi_hotspot.h"
@@ -73,7 +74,16 @@ int owl_hi3861_net_save_config(const owl_net_config_t *cfg) {
     return (n == (int)sizeof(*cfg)) ? 0 : -1;
 }
 
+static void owl_set_sock_timeout(int fd, int sec) {
+    struct timeval tv;
+    tv.tv_sec = sec;
+    tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
 int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_config_t *out) {
+    if (g_net_stop_req) return -1;
     memset(&g_wifi_ev, 0, sizeof(g_wifi_ev));
     g_wifi_ev.OnHotspotStateChanged = on_hotspot_state_changed;
     g_wifi_ev.OnHotspotStaJoin = on_hotspot_sta_join;
@@ -112,7 +122,11 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
            OWL_NET_DEFAULT_AP_SSID, OWL_NET_DEFAULT_AP_PSK);
 
     int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_fd < 0) return -1;
+    if (listen_fd < 0) {
+        DisableHotspot();
+        return -1;
+    }
+    owl_set_sock_timeout(listen_fd, 1);
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -120,13 +134,15 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
     addr.sin_addr.s_addr = INADDR_ANY;
     if (bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(listen_fd, 2) < 0) {
         owl_close(listen_fd);
+        DisableHotspot();
         return -1;
     }
 
     int done = 0;
-    while (!done) {
+    while (!done && !g_net_stop_req) {
         int cli = accept(listen_fd, NULL, NULL);
         if (cli < 0) continue;
+        owl_set_sock_timeout(cli, 2);
         int rlen = recv(cli, g_http_rx, sizeof(g_http_rx) - 1, 0);
         if (rlen > 0) {
             g_http_rx[rlen] = '\0';
@@ -134,13 +150,19 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
                 char *body = strstr(g_http_rx, "\r\n\r\n");
                 owl_net_config_t parsed;
                 if (body && owl_net_parse_form_body(body + 4, strlen(body + 4), &parsed) == 0) {
-                    owl_hi3861_net_save_config(&parsed);
-                    if (out) *out = parsed;
-                    const char *ok_resp =
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
-                        "<html><body><h3>配网成功！设备正在连接局域网…</h3></body></html>";
-                    send(cli, ok_resp, strlen(ok_resp), 0);
-                    done = 1;
+                    if (owl_hi3861_net_save_config(&parsed) != 0) {
+                        const char *err_resp =
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
+                            "<html><body><h3>保存配网失败，请重试</h3></body></html>";
+                        send(cli, err_resp, strlen(err_resp), 0);
+                    } else {
+                        if (out) *out = parsed;
+                        const char *ok_resp =
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
+                            "<html><body><h3>配网成功！设备正在连接局域网…</h3></body></html>";
+                        send(cli, ok_resp, strlen(ok_resp), 0);
+                        done = 1;
+                    }
                 } else {
                     const char *bad_resp =
                         "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid form";
@@ -164,7 +186,7 @@ int owl_hi3861_net_start_softap_portal(const owl_net_config_t *cur, owl_net_conf
 
     owl_close(listen_fd);
     DisableHotspot();
-    return 0;
+    return done ? 0 : -1;
 }
 
 int owl_hi3861_net_connect_sta(const owl_net_config_t *cfg) {
@@ -189,10 +211,11 @@ int owl_hi3861_net_connect_sta(const owl_net_config_t *cfg) {
 }
 
 int owl_hi3861_mqtt_connect(const owl_net_config_t *cfg) {
-    if (!cfg || !cfg->valid) return -1;
+    if (!cfg || !cfg->valid || g_net_stop_req) return -1;
     owl_hi3861_mqtt_close();
     int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) return -1;
+    owl_set_sock_timeout(s, 2);
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -207,6 +230,15 @@ int owl_hi3861_mqtt_connect(const owl_net_config_t *cfg) {
         owl_close(s);
         return -1;
     }
+    /* Wait for MQTT 3.1.1 CONNACK (0x20 0x02 <sp> <rc=0x00>). */
+    uint8_t ack[4];
+    int got = recv(s, ack, sizeof(ack), 0);
+    if (got != 4 || ack[0] != 0x20u || ack[1] != 0x02u || ack[3] != 0x00u) {
+        printf("[Thermo_Owl][NET] MQTT CONNACK rejected/timeout got=%d rc=%u\r\n",
+               got, (unsigned)(got == 4 ? ack[3] : 0xFFu));
+        owl_close(s);
+        return -1;
+    }
     g_mqtt_sock = s;
     return 0;
 }
@@ -216,8 +248,37 @@ int owl_hi3861_mqtt_publish(const char *topic, const char *payload, size_t paylo
     uint16_t pid = g_pkt_id++;
     if (g_pkt_id == 0) g_pkt_id = 1;
     int len = owl_mqtt_encode_publish(g_mqtt_pkt, sizeof(g_mqtt_pkt), topic, payload, payload_len, qos, pid);
-    if (len < 0) return -1;
-    return (send(g_mqtt_sock, g_mqtt_pkt, len, 0) == len) ? 0 : -1;
+    if (len < 0 || send(g_mqtt_sock, g_mqtt_pkt, len, 0) != len) return -1;
+    if (qos == 1u) {
+        /* Read MQTT fixed header byte-by-byte so 2-byte PINGRESP never shifts 4-byte PUBACK. */
+        uint8_t hdr[2];
+        int tries = 0;
+        while (tries < 4) {
+            if (recv(g_mqtt_sock, &hdr[0], 1, 0) != 1 ||
+                recv(g_mqtt_sock, &hdr[1], 1, 0) != 1) {
+                return -1;
+            }
+            if (hdr[0] == 0xD0u && hdr[1] == 0x00u) {
+                tries++;
+                continue;
+            }
+            if (hdr[0] == 0x40u && hdr[1] == 0x02u) {
+                uint8_t pid_b[2];
+                if (recv(g_mqtt_sock, &pid_b[0], 1, 0) != 1 ||
+                    recv(g_mqtt_sock, &pid_b[1], 1, 0) != 1) {
+                    return -1;
+                }
+                if (pid_b[0] == (uint8_t)((pid >> 8) & 0xFFu) &&
+                    pid_b[1] == (uint8_t)(pid & 0xFFu)) {
+                    return 0;
+                }
+                return -1;
+            }
+            return -1;
+        }
+        return -1;
+    }
+    return 0;
 }
 
 void owl_hi3861_mqtt_ping(void) {
@@ -258,7 +319,11 @@ static void owl_net_thread_entry(void *arg) {
 
     if (owl_hi3861_net_load_config(&g_thread_cfg) != 0) {
         printf("[Thermo_Owl][NET] No saved Wi-Fi config; starting SoftAP portal\r\n");
-        owl_hi3861_net_start_softap_portal(&g_thread_cfg, &g_thread_cfg);
+        if (owl_hi3861_net_start_softap_portal(&g_thread_cfg, &g_thread_cfg) != 0 || g_net_stop_req) {
+            owl_hi3861_mqtt_close();
+            g_net_running = 0;
+            return;
+        }
     }
 
     uint32_t cyc_hi = 0u, cyc_lo = 0u;
