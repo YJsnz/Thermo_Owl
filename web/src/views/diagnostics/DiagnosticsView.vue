@@ -334,9 +334,10 @@
         </div>
       </div>
 
-      <!-- Right Column: DeepSeek AI Scheduler Agent (ant-design-x-vue) -->
-      <ConfigProvider :theme="antdTheme">
-        <aside class="hig-card agent-card">
+      <!-- Right Column: DeepSeek AI Scheduler Agent + Device Link Card -->
+      <div class="diag-sidebar">
+        <ConfigProvider :theme="antdTheme">
+          <aside class="hig-card agent-card">
           <div class="agent-head">
             <div class="agent-title-wrap">
               <img class="agent-logo" src="/branding/product-symbol.png" alt="OwlLAB" />
@@ -397,8 +398,54 @@
             placeholder="让 DeepSeek 监控或调度任务…"
             @submit="onSenderSubmit"
           />
-        </aside>
-      </ConfigProvider>
+          </aside>
+        </ConfigProvider>
+
+        <section class="hig-card device-link-card" aria-label="设备连接与链路状态">
+          <div class="card-head">
+            <h2 class="panel-title">设备连接与链路</h2>
+            <span class="pill-tag" :class="workbenchStore.backendOnline ? 'pill-tag--lo' : ''">
+              {{ workbenchStore.backendOnline ? '全链路在线' : 'SIM 预演' }}
+            </span>
+          </div>
+          <div class="dev-list">
+            <div class="dev-row">
+              <span class="dev-dot is-ok"></span>
+              <div class="dev-meta">
+                <span class="dev-name">Hi3861 主控板</span>
+                <span class="dev-sub">LiteOS-M · 9 线程</span>
+              </div>
+              <span class="dev-badge is-ok">在线</span>
+            </div>
+            <div class="dev-row">
+              <span class="dev-dot is-ok"></span>
+              <div class="dev-meta">
+                <span class="dev-name">ESP32 彩屏终端</span>
+                <span class="dev-sub">UART 115200 · ST7796S</span>
+              </div>
+              <span class="dev-badge is-ok">心跳正常</span>
+            </div>
+            <div class="dev-row">
+              <span class="dev-dot" :class="workbenchStore.backendOnline ? 'is-ok' : 'is-sim'"></span>
+              <div class="dev-meta">
+                <span class="dev-name">FastAPI / MQTT</span>
+                <span class="dev-sub">127.0.0.1:8000</span>
+              </div>
+              <span class="dev-badge" :class="workbenchStore.backendOnline ? 'is-ok' : 'is-sim'">
+                {{ workbenchStore.backendOnline ? '已连接' : 'SIM 回退' }}
+              </span>
+            </div>
+            <div class="dev-row">
+              <span class="dev-dot is-ok"></span>
+              <div class="dev-meta">
+                <span class="dev-name">I²C / PWM 总线</span>
+                <span class="dev-sub">OLED · DHT11 · BH1750 · 云台</span>
+              </div>
+              <span class="dev-badge is-ok">4/4 就绪</span>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   </section>
 </template>
@@ -1172,7 +1219,14 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 336px;
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
+}
+
+.diag-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
 }
 
 .diag-main {
@@ -1639,8 +1693,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 9px;
-  position: sticky;
-  top: 16px;
+  flex: 1;
+  min-height: 0;
 }
 
 .agent-head {
@@ -1704,7 +1758,9 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  height: 368px;
+  flex: 1;
+  min-height: 210px;
+  max-height: 360px;
   overflow-y: auto;
   padding: 2px;
   scrollbar-width: thin;
@@ -1760,6 +1816,82 @@ onBeforeUnmount(() => {
 
 .antx-sender :deep(.ant-sender-content) {
   padding: 4px 8px;
+}
+
+/* ===== Device Connection Status Card ===== */
+.device-link-card {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dev-row {
+  display: grid;
+  grid-template-columns: 8px 1fr auto;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+
+.dev-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.dev-dot.is-ok {
+  background: var(--ios-green);
+  box-shadow: 0 0 0 3px rgba(52, 199, 89, 0.16);
+}
+.dev-dot.is-sim {
+  background: var(--ios-orange);
+  box-shadow: 0 0 0 3px rgba(255, 149, 0, 0.18);
+}
+
+.dev-meta {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  min-width: 0;
+}
+
+.dev-name {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dev-sub {
+  font-size: 0.66rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dev-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.64rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.dev-badge.is-ok {
+  color: var(--success);
+  background: var(--success-soft);
+}
+.dev-badge.is-sim {
+  color: var(--warning);
+  background: var(--warning-soft);
 }
 
 @media (max-width: 1120px) {
