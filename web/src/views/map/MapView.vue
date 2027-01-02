@@ -461,6 +461,7 @@ import {
   aimGimbal,
   applyGimbalHomography,
   armGimbal,
+  buildWsUrl,
   connectGimbal,
   disconnectGimbal,
   drawGimbalSquare,
@@ -577,6 +578,11 @@ const isLiveThermalFrame = ref(false)
 let scanTimer = null
 let scanPollTimer = null
 let statusPollTimer = null
+let gimbalWs = null
+let gimbalHbTimer = null
+let gimbalWsReconnectTimer = null
+let logsHydrated = false
+let mapUnmounted = false
 let arenaDragging = false
 let lastMotionCallAt = 0
 
@@ -864,13 +870,89 @@ function applyRealGimbalStatus(st) {
   if (!st || typeof st !== 'object') return
   connected.value = Boolean(st.connected)
   if (typeof st.port === 'string' && st.port) selectedPort.value = st.port
-  if (typeof st.cal_applied === 'boolean') calApplied.value = st.cal_applied
+  if (typeof st.calibrated === 'boolean' || typeof st.cal_applied === 'boolean') {
+    calApplied.value = Boolean(st.calibrated ?? st.cal_applied)
+  }
   if (typeof st.armed === 'boolean') armed.value = st.armed
-  if (typeof st.pwm_on === 'boolean') pwmOn.value = st.pwm_on
+  if (typeof st.pwm === 'boolean' || typeof st.pwm_on === 'boolean') {
+    pwmOn.value = Boolean(st.pwm ?? st.pwm_on)
+  }
   if (typeof st.pan_deg === 'number') panDeg.value = st.pan_deg
   if (typeof st.tilt_deg === 'number') tiltDeg.value = st.tilt_deg
-  if (typeof st.ir_obj_c === 'number') irObj.value = st.ir_obj_c
-  if (typeof st.ir_amb_c === 'number') irAmb.value = st.ir_amb_c
+  const obj = typeof st.t_obj_c === 'number' ? st.t_obj_c : (typeof st.ir_obj_c === 'number' ? st.ir_obj_c : null)
+  if (obj !== null) {
+    irObj.value = obj
+    if (obj > irPeak.value) irPeak.value = obj
+  }
+  const amb = typeof st.t_amb_c === 'number' ? st.t_amb_c : (typeof st.ir_amb_c === 'number' ? st.ir_amb_c : null)
+  if (amb !== null) irAmb.value = amb
+  if (typeof st.ir_offset_pan_deg === 'number') irOffset.pan = st.ir_offset_pan_deg
+  if (typeof st.ir_offset_tilt_deg === 'number') irOffset.tilt = st.ir_offset_tilt_deg
+}
+
+function disconnectGimbalWs() {
+  if (gimbalWsReconnectTimer) {
+    clearTimeout(gimbalWsReconnectTimer)
+    gimbalWsReconnectTimer = null
+  }
+  if (gimbalHbTimer) {
+    clearInterval(gimbalHbTimer)
+    gimbalHbTimer = null
+  }
+  if (gimbalWs) {
+    const prev = gimbalWs
+    gimbalWs = null
+    prev.onclose = null
+    prev.close()
+  }
+}
+
+function connectGimbalWs() {
+  if (mapUnmounted || !workbenchStore.backendOnline) return
+  disconnectGimbalWs()
+  const meta = typeof document !== 'undefined' ? document.querySelector('meta[name="thermo-token"]') : null
+  const token = meta ? meta.getAttribute('content') || '' : ''
+  let sock = null
+  try {
+    sock = new WebSocket(buildWsUrl('/api/v1/ws/gimbal', token ? { token } : {}))
+  } catch {
+    return
+  }
+  gimbalWs = sock
+  sock.onopen = () => {
+    if (gimbalWs !== sock) return
+    sock.send(JSON.stringify({ type: 'heartbeat' }))
+    gimbalHbTimer = setInterval(() => {
+      if (gimbalWs === sock && sock.readyState === WebSocket.OPEN) {
+        sock.send(JSON.stringify({ type: 'heartbeat' }))
+      }
+    }, 1000)
+  }
+  sock.onmessage = (ev) => {
+    if (gimbalWs !== sock) return
+    try {
+      const msg = JSON.parse(ev.data)
+      if (msg?.status) applyRealGimbalStatus(msg.status)
+      if (msg?.revoked) {
+        logTerm('[INFO] 控制会话已因急停/重授权刷新，正在重新建立租约…')
+        connectGimbalWs()
+      } else if (msg?.ok === false && msg?.error) {
+        logTerm(`[ERR] ${msg.error}`)
+      }
+    } catch {
+      // ignore malformed frames
+    }
+  }
+  sock.onclose = () => {
+    if (gimbalWs === sock) gimbalWs = null
+    if (gimbalHbTimer) {
+      clearInterval(gimbalHbTimer)
+      gimbalHbTimer = null
+    }
+    if (!mapUnmounted && workbenchStore.backendOnline) {
+      gimbalWsReconnectTimer = setTimeout(connectGimbalWs, 1500)
+    }
+  }
 }
 
 async function refreshPorts() {
@@ -896,6 +978,10 @@ async function syncGimbalStatus() {
   try {
     const data = await fetchGimbalStatus({ timeoutMs: 1800 })
     if (data?.status) applyRealGimbalStatus(data.status)
+    if (!logsHydrated && Array.isArray(data?.logs) && data.logs.length > 0) {
+      logsHydrated = true
+      termLogs.value = data.logs.slice(-40).map((l) => `[${l.ts || ''}] [${l.dir || 'RX'}] ${l.text || ''}`)
+    }
   } catch {
     // keep current state
   }
@@ -912,6 +998,7 @@ async function toggleConnect() {
       } else {
         const data = await connectGimbal(selectedPort.value, Number(workbenchStore.settings.baudRate) || 115200, { timeoutMs: 3500 })
         applyRealGimbalStatus(data?.status)
+        connectGimbalWs()
         logTerm(`[RX] CONNECTED ${selectedPort.value}${data?.status?.mock ? ' (MOCK)' : ''}`)
         workbenchStore.showToast(`已连接 ${selectedPort.value}`)
       }
@@ -932,6 +1019,7 @@ async function initAndArm() {
     try {
       const data = await initGimbal({ timeoutMs: 3500 })
       applyRealGimbalStatus(data?.status)
+      connectGimbalWs()
       logTerm('[RX] INIT & ARM → OK')
       workbenchStore.showToast('真实云台 INIT & ARM 已就绪')
       return
@@ -952,6 +1040,7 @@ async function reArm() {
     try {
       const data = await armGimbal({ timeoutMs: 2500 })
       applyRealGimbalStatus(data?.status)
+      connectGimbalWs()
       logTerm('[RX] ARM → OK')
       workbenchStore.showToast('真实云台已重新授权 ARM')
       return
@@ -1388,7 +1477,13 @@ function updateJoy(ev) {
     const now = performance.now()
     if (now - lastMotionCallAt >= 120) {
       lastMotionCallAt = now
-      jogGimbal(Number(dpan.toFixed(2)), Number(dtilt.toFixed(2)), { timeoutMs: 1200 }).catch(() => {})
+      const dp = Number(dpan.toFixed(2))
+      const dt = Number(dtilt.toFixed(2))
+      if (gimbalWs && gimbalWs.readyState === WebSocket.OPEN) {
+        gimbalWs.send(JSON.stringify({ type: 'jog', dpan_deg: dp, dtilt_deg: dt }))
+      } else {
+        jogGimbal(dp, dt, { timeoutMs: 1200 }).catch(() => {})
+      }
     }
   } else {
     irObj.value = sampleField((panDeg.value + 45) / 90, (24 - tiltDeg.value) / 48)
@@ -1417,7 +1512,13 @@ function aimArena(ev) {
     const now = performance.now()
     if (now - lastMotionCallAt >= 120) {
       lastMotionCallAt = now
-      aimGimbal(Number(panDeg.value.toFixed(2)), Number(tiltDeg.value.toFixed(2)), { timeoutMs: 1200 }).catch(() => {})
+      const p = Number(panDeg.value.toFixed(2))
+      const t = Number(tiltDeg.value.toFixed(2))
+      if (gimbalWs && gimbalWs.readyState === WebSocket.OPEN) {
+        gimbalWs.send(JSON.stringify({ type: 'aim', pan_deg: p, tilt_deg: t }))
+      } else {
+        aimGimbal(p, t, { timeoutMs: 1200 }).catch(() => {})
+      }
     }
   } else {
     irObj.value = sampleField(u, v)
@@ -1459,12 +1560,46 @@ watch(
   },
 )
 
+watch(
+  () => workbenchStore.backendOnline,
+  (online) => {
+    if (online) {
+      refreshPorts()
+      syncGimbalStatus()
+      connectGimbalWs()
+      refreshHistory()
+      refreshThermalHistory()
+    } else {
+      disconnectGimbalWs()
+    }
+  },
+)
+
 onMounted(() => {
+  mapUnmounted = false
   buildGrid(49)
   drawThermal()
+  if (workbenchStore.backendOnline) {
+    refreshPorts()
+    syncGimbalStatus()
+    connectGimbalWs()
+    refreshHistory()
+    refreshThermalHistory()
+  }
+  statusPollTimer = setInterval(() => {
+    if (workbenchStore.backendOnline && isRealHardware.value && !scanning.value) {
+      syncGimbalStatus()
+    }
+  }, 2000)
 })
 
 onBeforeUnmount(() => {
+  mapUnmounted = true
+  if (statusPollTimer) {
+    clearInterval(statusPollTimer)
+    statusPollTimer = null
+  }
+  disconnectGimbalWs()
   stopThermalScan()
   endJoy()
 })
