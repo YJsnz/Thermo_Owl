@@ -1,8 +1,8 @@
 <template>
   <ConfigProvider :theme="antdTheme">
-    <section class="bot-page">
+    <section class="bot-page" :class="`persona-${persona}`">
       <div class="bot-layout">
-        <!-- Main Stage: Spacious Centered Gemini / Apple Intelligence Style -->
+        <!-- Main Stage: Dot / Gemini / GrokBot Inspired Companion -->
         <main class="hig-card bot-stage">
           <!-- Single-row refined header -->
           <div class="stage-head">
@@ -10,126 +10,146 @@
               <span class="bot-orb" aria-hidden="true">
                 <LucideIcon name="sparkles" :size="14" :stroke-width="2.2" />
               </span>
-              <strong class="bot-name">OwlBot</strong>
-              <select
-                v-model="activeSessionId"
-                class="sess-select"
-                aria-label="切换会话"
+              <div class="bot-id-txt">
+                <strong class="bot-name">OwlBot</strong>
+                <span class="bot-mood">{{ activePersonaMeta.tagline }}</span>
+              </div>
+            </div>
+
+            <!-- Persona / Response Style Switcher -->
+            <div class="persona-seg" role="tablist" aria-label="回答风格">
+              <button
+                v-for="p in personas"
+                :key="p.id"
+                type="button"
+                class="p-btn"
+                :class="{ 'is-active': persona === p.id }"
+                @click="switchPersona(p.id)"
               >
-                <option v-for="s in sessions" :key="s.id" :value="s.id">{{ s.title }}</option>
-              </select>
-              <button type="button" class="new-pill" title="新建任务" @click="newSession">
-                + 新任务
+                <i class="p-dot" :style="{ background: p.color }"></i>
+                <span>{{ p.label }}</span>
               </button>
             </div>
 
-            <div class="ctx-strip">
+            <div class="head-actions">
               <button
-                v-for="ctx in contextMounts"
-                :key="ctx.key"
                 type="button"
-                class="ctx-pill"
-                :class="{ 'is-on': ctx.enabled }"
-                @click="ctx.enabled = !ctx.enabled"
+                class="pro-pill"
+                :class="{ 'is-on': proactiveOn }"
+                @click="proactiveOn = !proactiveOn"
               >
-                <i class="ctx-dot"></i>{{ ctx.short }}
+                <i class="pro-dot"></i>
+                <span>{{ proactiveOn ? '主动洞察开' : '静默' }}</span>
               </button>
-              <span class="status-pill-sm" :class="{ 'is-live': aiOnline }">
-                {{ aiOnline ? '在线' : '本地引擎' }}
-              </span>
+              <button type="button" class="nudge-btn" @click="triggerProactiveGift">
+                触发洞察
+              </button>
             </div>
           </div>
 
           <!-- Centered Reading Column -->
           <div ref="feedRef" class="bot-feed" aria-live="polite">
             <div class="feed-inner">
-              <div v-for="msg in activeMessages" :key="msg.id" class="msg-block">
-                <div v-if="msg.council && msg.council.length" class="council-box">
-                  <ThoughtChain :items="msg.council" size="small" />
-                </div>
-
-                <Bubble
-                  class="antx-bubble"
-                  :placement="msg.role === 'user' ? 'end' : 'start'"
-                  :variant="msg.role === 'user' ? 'filled' : 'borderless'"
-                  :content="msg.content"
-                  :typing="msg.role === 'assistant' ? { step: 2, interval: 18 } : false"
-                />
-
-                <div v-if="msg.evidenceIds && msg.evidenceIds.length" class="ev-row">
-                  <button
-                    v-for="eid in msg.evidenceIds"
-                    :key="eid"
-                    type="button"
-                    class="ev-chip"
-                    @click="openEvidence(eid)"
-                  >
-                    <LucideIcon name="database" :size="11" :stroke-width="2" />
-                    <span>{{ eid }}</span>
-                  </button>
-                </div>
-
-                <!-- Feature 2: NL -> IF-THEN Rule Compiler Card -->
-                <div v-if="msg.ruleDraft" class="artifact-card artifact-card--rule">
-                  <div class="ac-head">
-                    <span class="ac-title">
-                      <LucideIcon name="cpu" :size="14" />
-                      联动规则草案 · {{ msg.ruleDraft.name }}
-                    </span>
-                    <span class="ac-tag" :class="msg.ruleDraft.status">
-                      {{ msg.ruleDraft.status === 'enabled' ? '已启用' : msg.ruleDraft.status === 'dismissed' ? '已放弃' : '待确认' }}
-                    </span>
+              <div v-for="msg in messages" :key="msg.id" class="msg-block">
+                <!-- Proactive Gift Card (Dot-style unprompted insight) -->
+                <div v-if="msg.isGift" class="gift-card">
+                  <div class="gift-head">
+                    <span class="gift-badge">主动洞察 · {{ activePersonaMeta.label }}</span>
+                    <span class="gift-time">{{ msg.time }}</span>
                   </div>
-                  <div class="rule-logic">
-                    <div><span class="rl-k">IF</span> {{ msg.ruleDraft.condition }}</div>
-                    <div><span class="rl-k rl-k--then">THEN</span> {{ msg.ruleDraft.action }}</div>
-                  </div>
-                  <div v-if="msg.ruleDraft.status === 'pending'" class="ac-actions">
-                    <button type="button" class="ac-btn ac-btn--ok" @click="approveRule(msg.ruleDraft)">
-                      批准并启用
+                  <p class="gift-text">{{ msg.content }}</p>
+                  <div class="gift-actions">
+                    <button type="button" class="ac-btn ac-btn--ok" @click="sendPrompt('全系统联合会诊')">
+                      发起联合会诊
                     </button>
-                    <button type="button" class="ac-btn" @click="dismissRule(msg.ruleDraft)">
-                      放弃
+                    <button type="button" class="ac-btn" @click="sendPrompt('生成实验体检报告')">
+                      导出报告
                     </button>
                   </div>
                 </div>
 
-                <!-- Feature 3: Exportable Markdown Report Card -->
-                <div v-if="msg.report" class="artifact-card artifact-card--report">
-                  <div class="ac-head">
-                    <span class="ac-title">
-                      <LucideIcon name="activity" :size="14" />
-                      {{ msg.report.title }}
-                    </span>
-                    <button type="button" class="ac-btn ac-btn--ok" @click="downloadReport(msg.report)">
-                      导出 .md
-                    </button>
+                <!-- Standard Stream Message -->
+                <template v-else>
+                  <div v-if="msg.council && msg.council.length" class="council-box">
+                    <ThoughtChain :items="msg.council" size="small" />
                   </div>
-                  <pre class="report-pre">{{ msg.report.preview }}</pre>
-                </div>
 
-                <!-- Human-in-the-Loop Action Gate Card -->
-                <div v-if="msg.actionGate" class="artifact-card artifact-card--gate">
-                  <div class="ac-head">
-                    <span class="ac-title">
-                      <LucideIcon name="shield-check" :size="14" />
-                      硬件动作确认门禁
-                    </span>
-                    <span class="ac-tag" :class="msg.actionGate.status">
-                      {{ msg.actionGate.status === 'approved' ? '已批准' : msg.actionGate.status === 'rejected' ? '已拒绝' : '待审批' }}
-                    </span>
+                  <Bubble
+                    class="antx-bubble"
+                    :placement="msg.role === 'user' ? 'end' : 'start'"
+                    :variant="msg.role === 'user' ? 'filled' : 'borderless'"
+                    :content="msg.content"
+                    :typing="msg.role === 'assistant' ? { step: 2, interval: 18 } : false"
+                  />
+
+                  <!-- Inline Memory Learned / Referenced Tag -->
+                  <div v-if="msg.memoryRef" class="mem-ref-chip">
+                    <LucideIcon name="database" :size="11" />
+                    <span>{{ msg.memoryRef }}</span>
                   </div>
-                  <div class="gate-desc">{{ msg.actionGate.summary }}</div>
-                  <div class="gate-meta">限位校验通过 · 目标 {{ msg.actionGate.target }}</div>
-                  <div v-if="msg.actionGate.status === 'pending'" class="ac-actions">
-                    <button type="button" class="ac-btn ac-btn--ok" @click="resolveGate(msg.actionGate, true)">
-                      批准执行
-                    </button>
-                    <button type="button" class="ac-btn ac-btn--danger" @click="resolveGate(msg.actionGate, false)">
-                      拒绝
-                    </button>
+
+                  <!-- Feature 2: NL -> IF-THEN Rule Compiler Card -->
+                  <div v-if="msg.ruleDraft" class="artifact-card artifact-card--rule">
+                    <div class="ac-head">
+                      <span class="ac-title">
+                        <LucideIcon name="cpu" :size="14" />
+                        联动规则草案 · {{ msg.ruleDraft.name }}
+                      </span>
+                      <span class="ac-tag" :class="msg.ruleDraft.status">
+                        {{ msg.ruleDraft.status === 'enabled' ? '已启用' : msg.ruleDraft.status === 'dismissed' ? '已放弃' : '待确认' }}
+                      </span>
+                    </div>
+                    <div class="rule-logic">
+                      <div><span class="rl-k">IF</span> {{ msg.ruleDraft.condition }}</div>
+                      <div><span class="rl-k rl-k--then">THEN</span> {{ msg.ruleDraft.action }}</div>
+                    </div>
+                    <div v-if="msg.ruleDraft.status === 'pending'" class="ac-actions">
+                      <button type="button" class="ac-btn ac-btn--ok" @click="approveRule(msg.ruleDraft)">
+                        批准并启用
+                      </button>
+                      <button type="button" class="ac-btn" @click="dismissRule(msg.ruleDraft)">
+                        放弃
+                      </button>
+                    </div>
                   </div>
-                </div>
+
+                  <!-- Feature 3: Exportable Markdown Report Card -->
+                  <div v-if="msg.report" class="artifact-card artifact-card--report">
+                    <div class="ac-head">
+                      <span class="ac-title">
+                        <LucideIcon name="activity" :size="14" />
+                        {{ msg.report.title }}
+                      </span>
+                      <button type="button" class="ac-btn ac-btn--ok" @click="downloadReport(msg.report)">
+                        导出 .md
+                      </button>
+                    </div>
+                    <pre class="report-pre">{{ msg.report.preview }}</pre>
+                  </div>
+
+                  <!-- Human-in-the-Loop Action Gate Card -->
+                  <div v-if="msg.actionGate" class="artifact-card artifact-card--gate">
+                    <div class="ac-head">
+                      <span class="ac-title">
+                        <LucideIcon name="shield-check" :size="14" />
+                        硬件动作确认门禁
+                      </span>
+                      <span class="ac-tag" :class="msg.actionGate.status">
+                        {{ msg.actionGate.status === 'approved' ? '已批准' : msg.actionGate.status === 'rejected' ? '已拒绝' : '待审批' }}
+                      </span>
+                    </div>
+                    <div class="gate-desc">{{ msg.actionGate.summary }}</div>
+                    <div class="gate-meta">限位校验通过 · 目标 {{ msg.actionGate.target }}</div>
+                    <div v-if="msg.actionGate.status === 'pending'" class="ac-actions">
+                      <button type="button" class="ac-btn ac-btn--ok" @click="resolveGate(msg.actionGate, true)">
+                        批准执行
+                      </button>
+                      <button type="button" class="ac-btn ac-btn--danger" @click="resolveGate(msg.actionGate, false)">
+                        拒绝
+                      </button>
+                    </div>
+                  </div>
+                </template>
               </div>
 
               <Bubble
@@ -156,28 +176,63 @@
                 v-model:value="inputText"
                 class="antx-sender"
                 :loading="loading"
-                placeholder="给 OwlBot 下达联合会诊、创建联动规则或生成实验报告…"
+                placeholder="聊聊当前实验、让我「记住」你的偏好、编译规则或导出报告…"
                 @submit="onSubmit"
               />
             </div>
           </div>
         </main>
 
-        <!-- Clean Right Inspector Rail -->
+        <!-- Right Rail: Memory Cards / Rules / Chronicle -->
         <aside class="hig-card rail-right">
           <div class="mini-seg seg-3" role="tablist">
+            <button type="button" class="mini-seg-btn" :class="{ 'is-active': rightTab === 'memory' }" @click="rightTab = 'memory'">
+              记忆 ({{ memories.length }})
+            </button>
             <button type="button" class="mini-seg-btn" :class="{ 'is-active': rightTab === 'rules' }" @click="rightTab = 'rules'">
               规则 ({{ rules.length }})
             </button>
-            <button type="button" class="mini-seg-btn" :class="{ 'is-active': rightTab === 'evidence' }" @click="rightTab = 'evidence'">
-              证据
-            </button>
-            <button type="button" class="mini-seg-btn" :class="{ 'is-active': rightTab === 'audit' }" @click="rightTab = 'audit'">
-              审计
+            <button type="button" class="mini-seg-btn" :class="{ 'is-active': rightTab === 'chronicle' }" @click="rightTab = 'chronicle'">
+              编年史
             </button>
           </div>
 
-          <div v-if="rightTab === 'rules'" class="tab-body">
+          <!-- Living Memory Cards -->
+          <div v-if="rightTab === 'memory'" class="tab-body">
+            <form class="mem-add" @submit.prevent="addManualMemory">
+              <input v-model="newMemoryText" class="mem-inp" placeholder="+ 添加一条长期记忆…" />
+              <button type="submit" class="mem-add-btn">记住</button>
+            </form>
+
+            <div
+              v-for="m in sortedMemories"
+              :key="m.id"
+              class="mem-card"
+              :class="{ 'is-pinned': m.pinned }"
+            >
+              <div class="mc-head">
+                <span class="mc-cat">{{ m.category }}</span>
+                <div class="mc-acts">
+                  <button
+                    type="button"
+                    class="mc-icon-btn"
+                    :title="m.pinned ? '取消置顶' : '置顶记忆'"
+                    @click="togglePinMemory(m)"
+                  >
+                    {{ m.pinned ? '置顶中' : '置顶' }}
+                  </button>
+                  <button type="button" class="mc-icon-btn mc-del" title="遗忘" @click="forgetMemory(m.id)">×</button>
+                </div>
+              </div>
+              <p class="mc-text">{{ m.text }}</p>
+              <div class="mc-bar">
+                <span class="mc-bar-fill" :style="{ width: `${m.weight}%` }"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Active Automation Rules -->
+          <div v-else-if="rightTab === 'rules'" class="tab-body">
             <div v-for="r in rules" :key="r.id" class="insp-card">
               <div class="ri-head">
                 <strong>{{ r.name }}</strong>
@@ -189,26 +244,13 @@
               <div class="ri-text"><span class="ri-k">IF</span> {{ r.condition }}</div>
               <div class="ri-text"><span class="ri-k ri-k--ok">THEN</span> {{ r.action }}</div>
             </div>
-            <div v-if="rules.length === 0" class="empty-hint">
-              暂无运行中规则。直接输入「如果超过 29°C 且强光，自动加密扫温」即可编译。
-            </div>
           </div>
 
-          <div v-else-if="rightTab === 'evidence'" class="tab-body">
-            <div v-if="selectedEvidence" class="insp-card">
-              <span class="ev-id">{{ selectedEvidence.id }}</span>
-              <div class="ev-kv"><span>来源</span><strong>{{ selectedEvidence.source }}</strong></div>
-              <div class="ev-kv"><span>时间窗</span><strong>{{ selectedEvidence.window }}</strong></div>
-              <div class="ev-kv"><span>关键指标</span><strong>{{ selectedEvidence.metric }}</strong></div>
-              <p class="ev-note">{{ selectedEvidence.note }}</p>
-            </div>
-            <div v-else class="empty-hint">点击对话中的证据编号胶囊即可在此核验原始快照。</div>
-          </div>
-
+          <!-- Living Chronicle Journal -->
           <div v-else class="tab-body">
-            <div v-for="log in auditLogs" :key="log.id" class="insp-card audit-item">
-              <span class="audit-ts">{{ log.ts }}</span>
-              <span class="audit-txt">{{ log.text }}</span>
+            <div v-for="item in chronicle" :key="item.id" class="chr-item">
+              <span class="chr-ts">{{ item.ts }}</span>
+              <span class="chr-txt">{{ item.text }}</span>
             </div>
           </div>
         </aside>
@@ -218,12 +260,32 @@
 </template>
 
 <script setup>
-import { computed, nextTick, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ConfigProvider, theme as antdThemeTokens } from 'ant-design-vue'
 import { Bubble, Prompts, Sender, ThoughtChain } from 'ant-design-x-vue'
 import LucideIcon from '../../components/LucideIcon.vue'
 import { requestAssistantAgent } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
+
+const STORAGE_KEY = 'owllab_memories_v1'
+
+const personas = [
+  { id: 'warm', label: '温暖伙伴', color: '#f97316', tagline: '像 Dot 一样记住你的习惯与节奏' },
+  { id: 'witty', label: '毒舌极客', color: '#8b5cf6', tagline: '像 Grok 一样犀利直接、少废话' },
+  { id: 'precision', label: '严谨科研', color: '#007aff', tagline: '像 Gemini 一样用证据说话' },
+]
+
+const persona = ref('warm')
+const proactiveOn = ref(true)
+const rightTab = ref('memory')
+const loading = ref(false)
+const inputText = ref('')
+const newMemoryText = ref('')
+const feedRef = ref(null)
+
+const activePersonaMeta = computed(
+  () => personas.find((p) => p.id === persona.value) || personas[0],
+)
 
 const antdTheme = computed(() => ({
   algorithm:
@@ -231,50 +293,48 @@ const antdTheme = computed(() => ({
       ? antdThemeTokens.darkAlgorithm
       : antdThemeTokens.defaultAlgorithm,
   token: {
-    colorPrimary: '#007aff',
+    colorPrimary: activePersonaMeta.value.color,
     fontFamily: 'var(--font-sans)',
     borderRadius: 14,
     fontSize: 13,
   },
 }))
 
-const rightTab = ref('rules')
-const loading = ref(false)
-const aiOnline = ref(false)
-const inputText = ref('')
-const feedRef = ref(null)
+const defaultMemories = [
+  { id: 1, category: '课设目标', text: '正在打磨 OwlLAB 操作系统课设，答辩重点是 ADS v2 (EDF-VD) 九线程调度。', pinned: true, weight: 95 },
+  { id: 2, category: '硬件基线', text: '主控 Hi3861，彩屏终端 ESP32 + ST7796S，标定版本 cal_id=#3 (RMSE 14.2mm)。', pinned: true, weight: 88 },
+  { id: 3, category: '偏好', text: '喜欢 Apple HIG + 液态玻璃极简风格，不要堆砌多余按钮和花哨表情。', pinned: false, weight: 76 },
+]
 
-const contextMounts = reactive([
-  { key: 'env', short: '环境', enabled: true },
-  { key: 'ads', short: 'ADS', enabled: true },
-  { key: 'thermal', short: '热场', enabled: true },
-  { key: 'serial', short: '串口', enabled: false },
-])
-
-const evidenceDb = {
-  'EV-ENV-1042': {
-    id: 'EV-ENV-1042',
-    source: 'env_telemetry / RTS+Kalman',
-    window: '最近 120s（+30s 预测）',
-    metric: 'T̂=24.6°C · RH=51% · 820lx',
-    note: '光照阶跃后出现缓慢升温，缺测 7s 已断线处理不补零；反例检查：无传感器卡死。',
-  },
-  'EV-ADS-09': {
-    id: 'EV-ADS-09',
-    source: 'ads_v2_scheduler / EDF-VD',
-    window: '600ms 实时窗口',
-    metric: 'Miss=0 · U(t)=63% · p99=1.2ms',
-    note: '9 线程栈高水位峰值 69%（低于 75% 安全线），LO 弹性任务随时可降级。',
-  },
-  'EV-THERM-03': {
-    id: 'EV-THERM-03',
-    source: 'calibration_db / 31×21 IDW',
-    window: 'cal_id=#3 (desktop_v3)',
-    metric: 'Tmax=39.2°C @ (0.68, 0.38)',
-    note: '单应标定 RMSE=14.2mm（≤35mm 阈值），热点位于功率模块区域。',
-  },
+function loadMemories() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return defaultMemories
 }
-const selectedEvidence = ref(evidenceDb['EV-ENV-1042'])
+
+const memories = ref(loadMemories())
+const sortedMemories = computed(() =>
+  [...memories.value].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.weight - a.weight),
+)
+
+watch(
+  memories,
+  (val) => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(val))
+    } catch {
+      // ignore storage errors
+    }
+  },
+  { deep: true },
+)
 
 const rules = ref([
   {
@@ -286,98 +346,81 @@ const rules = ref([
   },
 ])
 
-const auditLogs = ref([
-  { id: 1, ts: '16:08:12', text: '系统初始化：OwlBot 三专家会诊引擎就绪（本地引擎）' },
-  { id: 2, ts: '16:09:04', text: '规则加载：启用「强光过热联动」' },
+const chronicle = ref([
+  { id: 1, ts: '16:10', text: 'OwlBot 初始化完成，载入 3 条长期记忆卡片。' },
+  { id: 2, ts: '16:12', text: '关联硬件上下文：ADS v2 Miss=0 · 主热源 39.2°C。' },
 ])
 
 const promptItems = [
   { key: 'council', label: '全系统联合会诊' },
   { key: 'rule', label: '创建规则：超 29°C 且强光时加密扫温' },
   { key: 'report', label: '生成实验体检报告' },
-  { key: 'cusum', label: 'CUSUM 升温溯因' },
+  { key: 'mem', label: '记住：我答辩演示偏好深色主题' },
 ]
 
-let nextId = 10
-const sessions = ref([
-  { id: 's1', title: '全系统联合会诊' },
-  { id: 's2', title: '自动化联动规则' },
+let nextId = 20
+let giftTimer = null
+
+const messages = ref([
+  {
+    id: 1,
+    role: 'assistant',
+    content: '嗨，我一直在留意你的 OwlLAB 实验台。记得你正在冲刺 ADS v2 (EDF-VD) 课设——目前 9 线程 Miss=0，热场主热源稳在 39.2°C。想让我换种风格陪你聊，或者直接说「记住…」让我更新长期记忆都可以。',
+    memoryRef: '引用记忆：正在打磨 OwlLAB 操作系统课设 · 偏好极简风格',
+  },
 ])
-const activeSessionId = ref('s1')
-
-const sessionMessages = reactive({
-  s1: [
-    {
-      id: 1,
-      role: 'assistant',
-      content: '你好，我是 OwlBot。已挂载环境预测、ADS v2 九线程调度与 31×21 热场上下文。可以让我发起三专家联合会诊、编译自然语言联动规则，或一键导出课设实验报告。',
-      evidenceIds: ['EV-ENV-1042', 'EV-ADS-09', 'EV-THERM-03'],
-    },
-  ],
-  s2: [
-    {
-      id: 2,
-      role: 'assistant',
-      content: '用自然语言描述触发条件和动作，例如：「如果温度超过 29°C 且光照大于 750lx，自动对主热源加密扫温并降频 OLED」。',
-    },
-  ],
-})
-
-const activeMessages = computed(() => sessionMessages[activeSessionId.value] || [])
 
 function nowStr() {
   const d = new Date()
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-function addAudit(text) {
-  auditLogs.value.unshift({ id: nextId++, ts: nowStr(), text })
+function addChronicle(text) {
+  chronicle.value.unshift({ id: nextId++, ts: nowStr(), text })
 }
 
-function newSession() {
-  const id = `s${nextId++}`
-  sessions.value.unshift({ id, title: `新任务 ${sessions.value.length + 1}` })
-  sessionMessages[id] = [
-    {
-      id: nextId++,
-      role: 'assistant',
-      content: '新任务会话已创建，当前挂载上下文已同步。',
-    },
-  ]
-  activeSessionId.value = id
+function switchPersona(id) {
+  persona.value = id
+  const meta = personas.find((p) => p.id === id)
+  addChronicle(`切换人格风格为「${meta.label}」`)
+  workbenchStore.showToast(`已切换至「${meta.label}」风格`)
 }
 
-function openEvidence(eid) {
-  if (evidenceDb[eid]) {
-    selectedEvidence.value = evidenceDb[eid]
-    rightTab.value = 'evidence'
-  }
+function togglePinMemory(m) {
+  m.pinned = !m.pinned
+  m.weight = m.pinned ? 98 : 75
+}
+
+function forgetMemory(id) {
+  memories.value = memories.value.filter((m) => m.id !== id)
+  addChronicle('遗忘了一条记忆卡片')
+}
+
+function addManualMemory() {
+  const text = newMemoryText.value.trim()
+  if (!text) return
+  newMemoryText.value = ''
+  memories.value.unshift({ id: nextId++, category: '偏好', text, pinned: false, weight: 86 })
+  addChronicle(`新增记忆：「${text}」`)
+  workbenchStore.showToast('已写入长期记忆卡片')
 }
 
 function approveRule(draft) {
   draft.status = 'enabled'
-  rules.value.unshift({
-    id: nextId++,
-    name: draft.name,
-    condition: draft.condition,
-    action: draft.action,
-    enabled: true,
-  })
+  rules.value.unshift({ id: nextId++, name: draft.name, condition: draft.condition, action: draft.action, enabled: true })
   rightTab.value = 'rules'
-  addAudit(`批准并启用联动规则：「${draft.name}」`)
-  workbenchStore.showToast(`联动规则「${draft.name}」已启用`)
+  addChronicle(`批准并启用联动规则：「${draft.name}」`)
+  workbenchStore.showToast(`规则「${draft.name}」已启用`)
 }
 
 function dismissRule(draft) {
   draft.status = 'dismissed'
-  addAudit(`已放弃规则草案：「${draft.name}」`)
 }
 
 function resolveGate(gate, approved) {
   gate.status = approved ? 'approved' : 'rejected'
-  rightTab.value = 'audit'
-  addAudit(`${approved ? '批准执行' : '拒绝'}硬件动作：${gate.summary}`)
-  workbenchStore.showToast(approved ? '已通过人工门禁并下发计划' : '已拦截该硬件动作')
+  addChronicle(`${approved ? '批准执行' : '拒绝'}动作：${gate.summary}`)
+  workbenchStore.showToast(approved ? '已通过人工门禁' : '已拦截该动作')
 }
 
 function downloadReport(report) {
@@ -386,8 +429,8 @@ function downloadReport(report) {
   a.href = URL.createObjectURL(blob)
   a.download = `OwlLAB_Report_${Date.now()}.md`
   a.click()
-  addAudit(`导出实验报告：${report.title}`)
-  workbenchStore.showToast('已导出 Markdown 实验报告')
+  addChronicle(`导出实验报告：${report.title}`)
+  workbenchStore.showToast('已导出 Markdown 报告')
 }
 
 async function scrollBottom() {
@@ -395,52 +438,94 @@ async function scrollBottom() {
   if (feedRef.value) feedRef.value.scrollTop = feedRef.value.scrollHeight
 }
 
-function buildLocalAgentResponse(prompt) {
+function styleText(warm, witty, precision) {
+  if (persona.value === 'witty') return witty
+  if (persona.value === 'precision') return precision
+  return warm
+}
+
+function triggerProactiveGift() {
+  const pinned = memories.value.find((m) => m.pinned)?.text || '你的课设演示'
+  const text = styleText(
+    `我刚顺手帮你看了一眼：功率模块 39.2°C、ADS 抖动只有 1.2ms，比一小时前稳多了。既然你快准备「${pinned.slice(0, 14)}…」，要不要我先帮你导出最新体检报告？`,
+    `后台扫了一圈：9 线程零超时，功率模块 39.2°C 稳如老狗，连 OledUi 都没拖后腿。别光顾着刷 UI 了，点下面先把报告导出备着吧。`,
+    `主动巡检触发（周期 25s）：Miss=0，p99=1.2ms，U(t)=63%，Tmax=39.2°C（cal_id=#3 RMSE=14.2mm）。建议发起联合会诊或导出基准报告留档。`,
+  )
+  messages.value.push({ id: nextId++, role: 'assistant', isGift: true, time: nowStr(), content: text })
+  addChronicle(`主动洞察（${activePersonaMeta.value.label}）推送`)
+  scrollBottom()
+}
+
+function buildPersonaReply(prompt) {
   const q = prompt.trim()
 
+  // Auto-learn memory
+  if (/^记住[:：]?|我喜欢|我偏好|以后.*用/.test(q)) {
+    const cleaned = q.replace(/^记住[:：]?\s*/, '')
+    memories.value.unshift({ id: nextId++, category: '偏好', text: cleaned, pinned: false, weight: 90 })
+    rightTab.value = 'memory'
+    addChronicle(`自动学习新记忆：「${cleaned}」`)
+    return {
+      content: styleText(
+        `记在心里啦：「${cleaned}」。以后每次聊实验和做建议时我都会优先考虑这一点。`,
+        `行，小本本记下了：「${cleaned}」。要是哪天我忘了，欢迎随时回来敲我。`,
+        `已写入长期记忆库（localStorage）：「${cleaned}」，后续推理将自动引用。`,
+      ),
+      memoryRef: `已记住新卡片：${cleaned}`,
+    }
+  }
+
+  // Feature 2: Rule Compiler
   if (/规则|如果|超过|当.*自动|联动/.test(q)) {
     return {
       council: [
-        { key: '1', title: '意图解析', status: 'success', description: '识别为 IF-THEN 自动化联动规则编译任务' },
-        { key: '2', title: '安全边界校验', status: 'success', description: '已加入云台限位检查与 HI-CRIT 保护前提' },
+        { key: '1', title: '意图解析', status: 'success', description: '识别为 IF-THEN 自动化联动规则' },
+        { key: '2', title: '限位安全校验', status: 'success', description: '附带 HI-CRIT 保护前提' },
       ],
-      content: '已将指令编译为结构化联动规则草案。确认条件与动作后即可一键启用：',
+      content: styleText(
+        '我已经把你的想法整理成一条贴心的自动化规则啦，确认没问题就能直接开启：',
+        '大白话翻译成硬核规则了——看着没毛病就点批准，让板子自己干活：',
+        '已将自然语言编译为结构化 IF-THEN 规则草案，请核验条件与动作后启用：',
+      ),
       ruleDraft: {
         name: '高温强光自动巡检',
         condition: 'T̂ ≥ 29.0°C 且 BH1750 ≥ 750 lx（持续 10s）',
         action: '主热源 5×5 加密扫温 + OledUiTask 弹性降频 1.6×',
         status: 'pending',
       },
-      evidenceIds: ['EV-ENV-1042', 'EV-ADS-09'],
     }
   }
 
+  // Feature 3: Report Export
   if (/报告|摘要|导出|体检报告/.test(q)) {
-    const md = `# OwlLAB 系统联合体检报告\n\n- 生成时间：${new Date().toLocaleString()}\n- 调度引擎：ADS v2 (EDF-VD 混合关键)\n\n## 1. 环境监测与预测\n- 温度 T̂：24.6°C（RTS 双向平滑），+30s 预测区间稳定\n- 相对湿度：51% RH，光照：820 lx\n\n## 2. 实时操作系统指标\n- 关键期限错过（Miss）：0\n- CPU 利用率 U(t)：63%\n- SensorTask p99 抖动：1.2 ms\n- 最大栈高水位：69%（安全线 75%）\n\n## 3. 红外热场与标定\n- 标定版本：cal_id=#3（3×3 射线单应，RMSE=14.2mm）\n- 主热源峰值：39.2°C @ (u=0.68, v=0.38)\n`
+    const md = `# OwlLAB 系统联合体检报告\n\n- 生成时间：${new Date().toLocaleString()}\n- 回答风格：${activePersonaMeta.value.label}\n- 调度引擎：ADS v2 (EDF-VD 混合关键)\n\n## 1. 环境监测\n- 温度 T̂：24.6°C（RTS 双向平滑），湿度 51%，光照 820 lx\n\n## 2. 实时内核\n- Miss：0 · U(t)：63% · p99 抖动：1.2 ms · 最大栈水位：69%\n\n## 3. 热场与标定\n- cal_id=#3（RMSE 14.2mm）· 主热源峰值：39.2°C\n`
     return {
       council: [
-        { key: '1', title: '汇总环境与预测统计', status: 'success', description: '已读取 RTS 平滑与 CUSUM 窗口' },
-        { key: '2', title: '汇总 ADS v2 内核指标', status: 'success', description: 'Miss=0, U(t)=63%, MaxStack=69%' },
-        { key: '3', title: '生成 Markdown 报告', status: 'success', description: '支持一键下载 .md 文件' },
+        { key: '1', title: '采集环境与预测', status: 'success', description: 'RTS 平滑与 +30s 预测区间' },
+        { key: '2', title: '汇总 ADS v2 内核', status: 'success', description: 'Miss=0, U(t)=63%, p99=1.2ms' },
       ],
-      content: '已汇总环境、九线程实时性与红外热场的最新指标，生成可导出报告：',
-      report: {
-        title: 'OwlLAB 系统联合体检报告',
-        preview: md.slice(0, 260) + '…',
-        markdown: md,
-      },
-      evidenceIds: ['EV-ENV-1042', 'EV-ADS-09', 'EV-THERM-03'],
+      content: styleText(
+        '帮你把最新的实验数据都理整齐了，答辩前直接点导出就能拿去用：',
+        '报告给你码好了，数字全都在这儿，拿去直接镇住评委：',
+        '已完成跨模块指标汇总，生成 Markdown 体检报告：',
+      ),
+      report: { title: 'OwlLAB 系统联合体检报告', preview: md.slice(0, 240) + '…', markdown: md },
     }
   }
 
+  // Feature 1: Multi-Agent Council
   return {
     council: [
-      { key: 'env', title: '环境分析官', status: 'success', description: '光照升至 820lx，温度平稳抬升，未见传感器卡死' },
-      { key: 'ads', title: '内核调度官', status: 'success', description: 'EDF-VD 运行健康：Miss=0，U(t)=63%，余量充足' },
-      { key: 'therm', title: '热场光学官', status: 'success', description: '主热源 39.2°C 位于功率模块，cal_id=#3 RMSE=14.2mm' },
+      { key: 'env', title: '环境分析官', status: 'success', description: '光照 820lx，温度平稳抬升，无卡死异常' },
+      { key: 'ads', title: '内核调度官', status: 'success', description: 'EDF-VD 健康：Miss=0，U(t)=63%' },
+      { key: 'therm', title: '热场光学官', status: 'success', description: '主热源 39.2°C，cal_id=#3 RMSE=14.2mm' },
     ],
-    content: '三专家联合会诊结论：当前光照增强引发轻微环境升温，但系统实时调度稳健（Miss=0，p99=1.2ms）。建议对功率模块热点执行一次 5×5 局部加密复测：',
-    evidenceIds: ['EV-ENV-1042', 'EV-ADS-09', 'EV-THERM-03'],
+    content: styleText(
+      '三位专家刚一起帮你看了一遍：系统整体非常安稳，热点在功率模块 39.2°C。如果你想更放心，可以点下面的门禁批准做一次 5×5 局部复测。',
+      '三方会诊结果：内核稳、热场有块 39.2°C 的热点但远没到冒烟的程度。真不放心就点批准，让云台去扫个 5×5 加密网格。',
+      '三专家联合会诊完成：Miss=0，p99=1.2ms，U(t)=63%，热源峰值 39.2°C @ (0.68, 0.38)。建议人工审批后执行 5×5 局部加密复测。',
+    ),
+    memoryRef: '引用记忆：ADS v2 课设重点 · cal_id=#3 标定基线',
     actionGate: {
       summary: '对主热源 (u=0.68, v=0.38) 执行 5×5 局部加密红外复测',
       target: 'ESP32 云台 · cal_id=#3',
@@ -452,38 +537,24 @@ function buildLocalAgentResponse(prompt) {
 async function sendPrompt(text) {
   const prompt = String(text || '').trim()
   if (!prompt || loading.value) return
-
-  const list = sessionMessages[activeSessionId.value]
-  list.push({ id: nextId++, role: 'user', content: prompt })
+  messages.value.push({ id: nextId++, role: 'user', content: prompt })
   await scrollBottom()
 
   loading.value = true
   try {
-    const enabledContexts = contextMounts.filter((c) => c.enabled).map((c) => c.key)
     const data = await requestAssistantAgent({
       prompt,
-      contexts: enabledContexts,
+      persona: persona.value,
+      memories: memories.value,
       rules: rules.value,
     })
     if (typeof data?.reply === 'string' && data.reply.trim()) {
-      aiOnline.value = true
-      list.push({
-        id: nextId++,
-        role: 'assistant',
-        content: data.reply.trim(),
-        council: data.council || [],
-        evidenceIds: data.evidenceIds || [],
-        ruleDraft: data.ruleDraft || null,
-        report: data.report || null,
-        actionGate: data.actionGate || null,
-      })
+      messages.value.push({ id: nextId++, role: 'assistant', content: data.reply.trim(), council: data.council || [] })
     } else {
-      aiOnline.value = false
-      list.push({ id: nextId++, role: 'assistant', ...buildLocalAgentResponse(prompt) })
+      messages.value.push({ id: nextId++, role: 'assistant', ...buildPersonaReply(prompt) })
     }
   } catch {
-    aiOnline.value = false
-    list.push({ id: nextId++, role: 'assistant', ...buildLocalAgentResponse(prompt) })
+    messages.value.push({ id: nextId++, role: 'assistant', ...buildPersonaReply(prompt) })
   } finally {
     loading.value = false
     await scrollBottom()
@@ -495,375 +566,172 @@ function onSubmit(val) {
   inputText.value = ''
   sendPrompt(text)
 }
+
+onMounted(() => {
+  giftTimer = setInterval(() => {
+    if (proactiveOn.value && !loading.value && messages.value.length < 10) {
+      triggerProactiveGift()
+    }
+  }, 25000)
+})
+
+onBeforeUnmount(() => {
+  if (giftTimer) clearInterval(giftTimer)
+})
 </script>
 
 <style scoped>
-.bot-page {
-  display: flex;
-  flex-direction: column;
-}
+.bot-page { display: flex; flex-direction: column; }
 
 .bot-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 304px;
+  grid-template-columns: minmax(0, 1fr) 312px;
   gap: 14px;
   align-items: stretch;
   min-height: calc(100vh - 170px);
 }
 
-.bot-stage {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
+.bot-stage { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
 
 .stage-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding: 12px 18px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--border);
 }
 
-.bot-id {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-}
-
+.bot-id { display: inline-flex; align-items: center; gap: 9px; }
 .bot-orb {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: #ffffff;
-  background: linear-gradient(135deg, #0a84ff, #5e5ce6 55%, #bf5af2);
-  box-shadow: 0 4px 14px rgba(10, 132, 255, 0.3);
+  width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, #f97316, #fb7185);
+  box-shadow: 0 4px 14px rgba(249, 115, 22, 0.32);
+  transition: background 280ms ease, box-shadow 280ms ease;
+}
+.persona-witty .bot-orb { background: linear-gradient(135deg, #8b5cf6, #06b6d4); box-shadow: 0 4px 14px rgba(139, 92, 246, 0.34); }
+.persona-precision .bot-orb { background: linear-gradient(135deg, #007aff, #38bdf8); box-shadow: 0 4px 14px rgba(0, 122, 255, 0.32); }
+
+.bot-id-txt { display: flex; flex-direction: column; line-height: 1.15; }
+.bot-name { font-size: 0.9rem; font-weight: 700; }
+.bot-mood { font-size: 0.65rem; color: var(--muted); }
+
+.persona-seg {
+  display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px;
+  background: var(--surface-muted); border: 1px solid var(--border);
+}
+.p-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: none; background: transparent; color: var(--muted);
+  font-size: 0.7rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+}
+.p-btn.is-active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1); }
+.p-dot { width: 6px; height: 6px; border-radius: 50%; }
+
+.head-actions { display: inline-flex; align-items: center; gap: 6px; }
+.pro-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface-muted); color: var(--muted); font-size: 0.68rem; font-weight: 600; cursor: pointer;
+}
+.pro-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.pro-pill.is-on { color: var(--success); border-color: rgba(52, 199, 89, 0.32); background: var(--success-soft); }
+.pro-pill.is-on .pro-dot { background: var(--ios-green); }
+
+.nudge-btn {
+  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--ink); font-size: 0.68rem; font-weight: 600; cursor: pointer;
 }
 
-.bot-name {
-  font-size: 0.92rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+.bot-feed { flex: 1; overflow-y: auto; padding: 18px 20px; scrollbar-width: thin; }
+.feed-inner { max-width: 700px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 15px; }
+.msg-block { display: flex; flex-direction: column; gap: 7px; }
+
+.gift-card {
+  padding: 13px 15px; border-radius: 16px;
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.08), rgba(0, 122, 255, 0.05));
+  border: 1px solid rgba(249, 115, 22, 0.25);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.persona-witty .gift-card { background: linear-gradient(135deg, rgba(139, 92, 246, 0.1), rgba(6, 182, 212, 0.06)); border-color: rgba(139, 92, 246, 0.28); }
+.persona-precision .gift-card { background: linear-gradient(135deg, rgba(0, 122, 255, 0.08), rgba(56, 189, 248, 0.04)); border-color: rgba(0, 122, 255, 0.25); }
+.gift-head { display: flex; justify-content: space-between; font-size: 0.66rem; color: var(--muted); }
+.gift-badge { font-weight: 700; color: var(--ink-soft); }
+.gift-text { margin: 0; font-size: 0.8rem; line-height: 1.58; color: var(--ink); }
+.gift-actions { display: flex; gap: 6px; }
+
+.mem-ref-chip {
+  display: inline-flex; align-items: center; gap: 5px; align-self: flex-start;
+  padding: 2px 9px; border-radius: 999px; font-size: 0.65rem;
+  color: var(--muted); background: var(--surface-muted); border: 1px solid var(--border);
 }
 
-.sess-select {
-  padding: 4px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-muted);
-  color: var(--ink-soft);
-  font-size: 0.72rem;
-  outline: none;
-  cursor: pointer;
-}
-
-.new-pill {
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(0, 122, 255, 0.28);
-  background: var(--accent-soft);
-  color: var(--ios-blue);
-  font-size: 0.7rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.ctx-strip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.ctx-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.68rem;
-  cursor: pointer;
-  transition: all 150ms ease;
-}
-.ctx-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--muted);
-}
-.ctx-pill.is-on {
-  border-color: rgba(52, 199, 89, 0.32);
-  background: var(--success-soft);
-  color: var(--success);
-}
-.ctx-pill.is-on .ctx-dot {
-  background: var(--ios-green);
-}
-
-.status-pill-sm {
-  margin-left: 4px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 0.66rem;
-  font-weight: 600;
-  background: var(--surface-muted);
-  color: var(--muted);
-}
-.status-pill-sm.is-live {
-  background: var(--success-soft);
-  color: var(--success);
-}
-
-.bot-feed {
-  flex: 1;
-  overflow-y: auto;
-  padding: 18px 20px;
-  scrollbar-width: thin;
-}
-
-.feed-inner {
-  max-width: 720px;
-  width: 100%;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.msg-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.council-box {
-  padding: 10px 14px;
-  border-radius: 14px;
-  background: var(--surface-muted);
-  border: 1px solid var(--border);
-}
-
-.ev-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.ev-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-muted);
-  color: var(--ios-blue);
-  font-family: var(--font-pixel);
-  font-size: 0.76rem;
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-.ev-chip:hover {
-  border-color: rgba(0, 122, 255, 0.4);
-  background: var(--accent-soft);
-}
+.council-box { padding: 10px 14px; border-radius: 14px; background: var(--surface-muted); border: 1px solid var(--border); }
 
 .artifact-card {
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--surface-muted);
-  border: 1px solid var(--border);
-  border-left-width: 3px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-size: 0.76rem;
+  padding: 12px 14px; border-radius: 14px; background: var(--surface-muted);
+  border: 1px solid var(--border); border-left-width: 3px;
+  display: flex; flex-direction: column; gap: 7px; font-size: 0.76rem;
 }
 .artifact-card--rule { border-left-color: #007aff; }
 .artifact-card--report { border-left-color: #34c759; }
 .artifact-card--gate { border-left-color: #ff9500; }
 
-.ac-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-
-.ac-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.ac-tag {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 0.64rem;
-  font-weight: 600;
-  background: var(--warning-soft);
-  color: var(--warning);
-}
+.ac-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ac-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.ac-tag { padding: 2px 8px; border-radius: 999px; font-size: 0.64rem; font-weight: 600; background: var(--warning-soft); color: var(--warning); }
 .ac-tag.enabled, .ac-tag.approved { background: var(--success-soft); color: var(--success); }
 .ac-tag.dismissed, .ac-tag.rejected { background: var(--surface); color: var(--muted); }
-
-.rule-logic {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 0.74rem;
-  color: var(--ink-soft);
-}
-
-.rl-k, .ri-k {
-  display: inline-block;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--ios-blue);
-  font-weight: 700;
-  font-size: 0.62rem;
-  margin-right: 4px;
-}
-.rl-k--then, .ri-k--ok {
-  background: var(--success-soft);
-  color: var(--success);
-}
-
-.report-pre {
-  margin: 0;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  font-family: var(--font-mono);
-  font-size: 0.67rem;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  color: var(--ink-soft);
-}
-
-.gate-desc { font-weight: 600; color: var(--ink); }
+.rule-logic { display: flex; flex-direction: column; gap: 4px; font-size: 0.74rem; color: var(--ink-soft); }
+.rl-k, .ri-k { display: inline-block; padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--ios-blue); font-weight: 700; font-size: 0.62rem; margin-right: 4px; }
+.rl-k--then, .ri-k--ok { background: var(--success-soft); color: var(--success); }
+.report-pre { margin: 0; padding: 9px 11px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 0.67rem; line-height: 1.5; white-space: pre-wrap; color: var(--ink-soft); }
+.gate-desc { font-weight: 600; }
 .gate-meta { font-size: 0.68rem; color: var(--muted); }
 .ac-actions { display: flex; gap: 6px; }
-.ac-btn {
-  padding: 5px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 0.7rem;
-  font-weight: 600;
-  cursor: pointer;
-}
+.ac-btn { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); font-size: 0.7rem; font-weight: 600; cursor: pointer; }
 .ac-btn--ok { background: var(--ios-blue); border-color: transparent; color: #fff; }
 .ac-btn--danger { background: var(--ios-red); border-color: transparent; color: #fff; }
 
-.composer-dock {
-  padding: 12px 18px 16px;
-  border-top: 1px solid var(--border);
-  background: var(--surface);
-}
+.composer-dock { padding: 12px 18px 16px; border-top: 1px solid var(--border); background: var(--surface); }
+.composer-inner { max-width: 700px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
 
-.composer-inner {
-  max-width: 720px;
-  width: 100%;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+.rail-right { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.mini-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px; border-radius: 999px; background: var(--surface-muted); border: 1px solid var(--border); }
+.mini-seg-btn { border: none; background: transparent; color: var(--muted); font-size: 0.68rem; font-weight: 600; padding: 5px 4px; border-radius: 999px; cursor: pointer; }
+.mini-seg-btn.is-active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1); }
 
-.rail-right {
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
+.tab-body { display: flex; flex-direction: column; gap: 9px; overflow-y: auto; }
+.mem-add { display: flex; gap: 5px; }
+.mem-inp { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-muted); color: var(--ink); font-size: 0.72rem; outline: none; }
+.mem-add-btn { padding: 5px 11px; border-radius: 999px; border: none; background: var(--ios-blue); color: #fff; font-size: 0.68rem; font-weight: 600; cursor: pointer; }
 
-.mini-seg {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 2px;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--surface-muted);
-  border: 1px solid var(--border);
-}
-.mini-seg-btn {
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.7rem;
-  font-weight: 600;
-  padding: 5px 6px;
-  border-radius: 999px;
-  cursor: pointer;
-}
-.mini-seg-btn.is-active {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
-}
+.mem-card { padding: 10px 12px; border-radius: 13px; background: var(--surface-muted); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.mem-card.is-pinned { border-color: rgba(249, 115, 22, 0.38); }
+.mc-head { display: flex; justify-content: space-between; align-items: center; }
+.mc-cat { font-size: 0.62rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--surface); color: var(--ink-soft); }
+.mc-acts { display: inline-flex; gap: 4px; }
+.mc-icon-btn { border: none; background: transparent; color: var(--muted); font-size: 0.64rem; cursor: pointer; }
+.mc-del:hover { color: var(--ios-red); }
+.mc-text { margin: 0; font-size: 0.73rem; line-height: 1.48; color: var(--ink); }
+.mc-bar { height: 3px; border-radius: 999px; background: rgba(120, 120, 128, 0.16); overflow: hidden; }
+.mc-bar-fill { display: block; height: 100%; background: var(--ios-blue); }
 
-.tab-body {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  overflow-y: auto;
-}
-
-.insp-card {
-  padding: 11px 12px;
-  border-radius: 14px;
-  background: var(--surface-muted);
-  border: 1px solid var(--border);
-  font-size: 0.72rem;
-}
-
-.ri-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 6px;
-}
-.ri-text { color: var(--ink-soft); line-height: 1.48; margin-top: 2px; }
+.insp-card { padding: 11px 12px; border-radius: 13px; background: var(--surface-muted); border: 1px solid var(--border); font-size: 0.72rem; }
+.ri-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
+.ri-text { color: var(--ink-soft); line-height: 1.45; margin-top: 2px; }
 .ios-switch--sm { width: 34px; height: 20px; }
 .ios-switch--sm .ios-switch-track::after { width: 16px; height: 16px; }
 .ios-switch--sm input:checked + .ios-switch-track::after { transform: translateX(14px); }
 
-.ev-id { display: inline-block; font-family: var(--font-pixel); font-size: 0.9rem; color: var(--ios-blue); margin-bottom: 6px; }
-.ev-kv { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
-.ev-note { margin: 8px 0 0; color: var(--muted); line-height: 1.5; }
+.chr-item { padding: 9px 11px; border-radius: 11px; background: var(--surface-muted); border-left: 2px solid var(--ios-blue); display: flex; flex-direction: column; gap: 2px; font-size: 0.7rem; }
+.chr-ts { font-family: var(--font-mono); font-size: 0.62rem; color: var(--muted); }
+.chr-txt { color: var(--ink-soft); line-height: 1.4; }
 
-.audit-item { display: flex; flex-direction: column; gap: 3px; }
-.audit-ts { font-family: var(--font-mono); font-size: 0.64rem; color: var(--muted); }
-.audit-txt { color: var(--ink-soft); line-height: 1.4; }
-.empty-hint { font-size: 0.72rem; color: var(--muted); line-height: 1.55; padding: 8px 4px; }
-
-.antx-bubble :deep(.ant-bubble-content) {
-  font-family: var(--font-sans);
-  font-size: 0.82rem;
-  line-height: 1.62;
-  padding: 9px 14px;
-}
+.antx-bubble :deep(.ant-bubble-content) { font-family: var(--font-sans); font-size: 0.82rem; line-height: 1.62; padding: 9px 14px; }
 .antx-prompts :deep(.ant-prompts-list) { gap: 6px; }
-.antx-prompts :deep(.ant-prompts-item) {
-  padding: 4px 11px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  min-height: 0;
-}
+.antx-prompts :deep(.ant-prompts-item) { padding: 4px 11px; border-radius: 999px; font-size: 0.72rem; min-height: 0; }
 .antx-sender :deep(.ant-sender-content) { padding: 6px 10px; }
 
 @media (max-width: 1120px) {
