@@ -164,6 +164,7 @@ export function createTelemetryStream({
   let replaying = false
   let gapBlocked = false
   let liveBuffer = []
+  let liveBufferOverflowed = false
   let replayController = null
 
   function clearReplayTimer() {
@@ -192,13 +193,14 @@ export function createTelemetryStream({
     if (!ev || typeof ev !== 'object') return
     const id = eventIdOf(ev)
     if (id > 0) {
-      if (seenIds.has(id)) return
+      // Strictly monotonic cursor: never re-deliver or rewind to id <= cursor even after seenIds eviction.
+      if (id <= cursor || seenIds.has(id)) return
       seenIds.add(id)
       if (seenIds.size > 2000) {
         const oldest = seenIds.values().next().value
         seenIds.delete(oldest)
       }
-      if (id > cursor) cursor = id
+      cursor = id
     }
     onEvent(ev)
   }
@@ -248,18 +250,41 @@ export function createTelemetryStream({
       if (stopped || gen !== generation || controller.signal.aborted) return
 
       if (truncated) {
-        // Keep cursor strictly at the contiguous verified boundary; retry with backoff to continue.
+        // Keep cursor strictly at the contiguous verified boundary; prune already-committed liveBuffer items.
         replaying = false
         gapBlocked = true
         for (const item of replayed) {
           ingest(item)
         }
+        liveBuffer = liveBuffer.filter((ev) => {
+          const id = eventIdOf(ev)
+          return id === 0 || id > cursor
+        })
         onStatus('degraded')
         scheduleReplayRetry(gen)
         return
       }
 
-      const merged = [...replayed, ...liveBuffer]
+      for (const item of replayed) {
+        ingest(item)
+      }
+
+      if (liveBufferOverflowed) {
+        // Events may have been dropped from liveBuffer while replay was in flight; do not jump over them.
+        liveBuffer = []
+        liveBufferOverflowed = false
+        replaying = false
+        gapBlocked = true
+        onStatus('degraded')
+        scheduleReplayRetry(gen)
+        return
+      }
+
+      const remaining = liveBuffer
+        .filter((ev) => {
+          const id = eventIdOf(ev)
+          return id === 0 || id > cursor
+        })
         .map((ev, index) => ({ ev, index, id: eventIdOf(ev) }))
         .sort((a, b) => {
           if (a.id > 0 && b.id > 0 && a.id !== b.id) return a.id - b.id
@@ -269,9 +294,10 @@ export function createTelemetryStream({
 
       replayAttempt = 0
       liveBuffer = []
+      liveBufferOverflowed = false
       replaying = false
       gapBlocked = false
-      for (const item of merged) {
+      for (const item of remaining) {
         ingest(item)
       }
       onStatus('live')
@@ -322,6 +348,7 @@ export function createTelemetryStream({
       replayAttempt = 0
       replaying = true
       liveBuffer = []
+      liveBufferOverflowed = false
       onStatus('replaying')
       replayMissed(gen)
     }
@@ -330,9 +357,12 @@ export function createTelemetryStream({
       try {
         const parsed = JSON.parse(msg.data)
         if (replaying || gapBlocked) {
+          const id = eventIdOf(parsed)
+          if (id > 0 && id <= cursor) return
           liveBuffer.push(parsed)
           if (liveBuffer.length > 2000) {
             liveBuffer.shift()
+            liveBufferOverflowed = true
           }
         } else {
           ingest(parsed)
@@ -353,6 +383,7 @@ export function createTelemetryStream({
         replayController = null
       }
       liveBuffer = []
+      liveBufferOverflowed = false
       replaying = false
       generation += 1
       scheduleReconnect(generation)
@@ -375,6 +406,7 @@ export function createTelemetryStream({
       prev.close()
     }
     liveBuffer = []
+    liveBufferOverflowed = false
     replaying = false
     gapBlocked = false
   }

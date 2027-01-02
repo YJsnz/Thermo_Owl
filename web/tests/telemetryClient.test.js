@@ -368,4 +368,98 @@ describe('telemetryClient', () => {
     expect(stream.getCursor()).toBe(12)
     stream.stop()
   })
+
+  it('delivers >2000 multi-batch replay strictly monotonically without re-delivering stale buffered 1..2000', async () => {
+    const { sockets, wsFactory } = makeWsHarness()
+    const total = 2600
+    const replayFetch = vi.fn().mockImplementation(async (url) => {
+      const parsed = new URL(url, 'http://127.0.0.1')
+      const afterId = Number(parsed.searchParams.get('after_id') || '0')
+      const limit = Number(parsed.searchParams.get('limit') || '500')
+      const start = afterId + 1
+      const end = Math.min(total, afterId + limit)
+      const items = start <= end
+        ? Array.from({ length: end - start + 1 }, (_, i) => ({ event_id: start + i }))
+        : []
+      return {
+        ok: true,
+        json: async () => ({ items, next_cursor: items.length ? end : afterId }),
+      }
+    })
+
+    const events = []
+    const statuses = []
+    const stream = createTelemetryStream({
+      wsFactory,
+      fetchImpl: replayFetch,
+      initialCursor: 0,
+      pageLimit: 500,
+      maxReplayPages: 4,
+      baseDelayMs: 5,
+      onEvent: (e) => events.push(e.event_id),
+      onStatus: (s) => statuses.push(s),
+    })
+
+    stream.start()
+    sockets[0].onopen()
+    // Simulate server WS replaying 1..2000 into liveBuffer during multi-batch REST replay
+    for (let id = 1; id <= 2000; id += 1) {
+      sockets[0].onmessage({ data: JSON.stringify({ event_id: id }) })
+    }
+    await new Promise((r) => setTimeout(r, 60))
+
+    expect(events).toHaveLength(total)
+    for (let i = 0; i < total; i += 1) {
+      expect(events[i]).toBe(i + 1)
+    }
+    expect(stream.getCursor()).toBe(total)
+    expect(statuses).toContain('degraded')
+    expect(statuses[statuses.length - 1]).toBe('live')
+    stream.stop()
+  })
+
+  it('retries via REST when liveBuffer overflows during replay instead of skipping events', async () => {
+    const { sockets, wsFactory } = makeWsHarness()
+    let pass = 0
+    const replayFetch = vi.fn().mockImplementation(async (url) => {
+      pass += 1
+      const parsed = new URL(url, 'http://127.0.0.1')
+      const afterId = Number(parsed.searchParams.get('after_id') || '0')
+      if (pass === 1) {
+        return {
+          ok: true,
+          json: async () => ({ items: [{ event_id: afterId + 1 }], next_cursor: afterId + 1 }),
+        }
+      }
+      return {
+        ok: true,
+        json: async () => ({ items: [{ event_id: 2 }, { event_id: 3 }], next_cursor: 3 }),
+      }
+    })
+
+    const events = []
+    const statuses = []
+    const stream = createTelemetryStream({
+      wsFactory,
+      fetchImpl: replayFetch,
+      initialCursor: 0,
+      pageLimit: 200,
+      baseDelayMs: 5,
+      onEvent: (e) => events.push(e.event_id),
+      onStatus: (s) => statuses.push(s),
+    })
+
+    stream.start()
+    sockets[0].onopen()
+    for (let id = 2; id <= 2010; id += 1) {
+      sockets[0].onmessage({ data: JSON.stringify({ event_id: id }) })
+    }
+    await new Promise((r) => setTimeout(r, 50))
+    expect(replayFetch.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(statuses).toContain('degraded')
+    expect(statuses[statuses.length - 1]).toBe('live')
+    expect(events).toEqual([1, 2, 3])
+    expect(stream.getCursor()).toBe(3)
+    stream.stop()
+  })
 })
