@@ -907,9 +907,20 @@ function disconnectGimbalWs() {
   }
 }
 
-function connectGimbalWs() {
+function connectGimbalWs({ forceSwap = false } = {}) {
   if (mapUnmounted || !workbenchStore.backendOnline) return
-  disconnectGimbalWs()
+  if (
+    !forceSwap &&
+    gimbalWs &&
+    (gimbalWs.readyState === WebSocket.OPEN || gimbalWs.readyState === WebSocket.CONNECTING)
+  ) {
+    return
+  }
+  if (gimbalWsReconnectTimer) {
+    clearTimeout(gimbalWsReconnectTimer)
+    gimbalWsReconnectTimer = null
+  }
+  const prevSock = gimbalWs
   const meta = typeof document !== 'undefined' ? document.querySelector('meta[name="thermo-token"]') : null
   const token = meta ? meta.getAttribute('content') || '' : ''
   let sock = null
@@ -920,7 +931,17 @@ function connectGimbalWs() {
   }
   gimbalWs = sock
   sock.onopen = () => {
-    if (gimbalWs !== sock) return
+    if (gimbalWs !== sock) {
+      sock.close()
+      return
+    }
+    // Make-before-break: close the old socket only after the new lease is registered
+    // so the server's _active_ws_ids never drops to 0 and triggers client_disconnected STOP.
+    if (prevSock && prevSock !== sock) {
+      prevSock.onclose = null
+      prevSock.close()
+    }
+    if (gimbalHbTimer) clearInterval(gimbalHbTimer)
     sock.send(JSON.stringify({ type: 'heartbeat' }))
     gimbalHbTimer = setInterval(() => {
       if (gimbalWs === sock && sock.readyState === WebSocket.OPEN) {
@@ -934,8 +955,8 @@ function connectGimbalWs() {
       const msg = JSON.parse(ev.data)
       if (msg?.status) applyRealGimbalStatus(msg.status)
       if (msg?.revoked) {
-        logTerm('[INFO] 控制会话已因急停/重授权刷新，正在重新建立租约…')
-        connectGimbalWs()
+        logTerm('[INFO] 控制会话已因急停/重授权刷新，正在无中断切换新租约…')
+        connectGimbalWs({ forceSwap: true })
       } else if (msg?.ok === false && msg?.error) {
         logTerm(`[ERR] ${msg.error}`)
       }
@@ -944,13 +965,15 @@ function connectGimbalWs() {
     }
   }
   sock.onclose = () => {
-    if (gimbalWs === sock) gimbalWs = null
-    if (gimbalHbTimer) {
-      clearInterval(gimbalHbTimer)
-      gimbalHbTimer = null
-    }
-    if (!mapUnmounted && workbenchStore.backendOnline) {
-      gimbalWsReconnectTimer = setTimeout(connectGimbalWs, 1500)
+    if (gimbalWs === sock) {
+      gimbalWs = null
+      if (gimbalHbTimer) {
+        clearInterval(gimbalHbTimer)
+        gimbalHbTimer = null
+      }
+      if (!mapUnmounted && workbenchStore.backendOnline) {
+        gimbalWsReconnectTimer = setTimeout(() => connectGimbalWs(), 1500)
+      }
     }
   }
 }
@@ -1019,7 +1042,7 @@ async function initAndArm() {
     try {
       const data = await initGimbal({ timeoutMs: 3500 })
       applyRealGimbalStatus(data?.status)
-      connectGimbalWs()
+      connectGimbalWs({ forceSwap: true })
       logTerm('[RX] INIT & ARM → OK')
       workbenchStore.showToast('真实云台 INIT & ARM 已就绪')
       return
@@ -1040,7 +1063,7 @@ async function reArm() {
     try {
       const data = await armGimbal({ timeoutMs: 2500 })
       applyRealGimbalStatus(data?.status)
-      connectGimbalWs()
+      connectGimbalWs({ forceSwap: true })
       logTerm('[RX] ARM → OK')
       workbenchStore.showToast('真实云台已重新授权 ARM')
       return
