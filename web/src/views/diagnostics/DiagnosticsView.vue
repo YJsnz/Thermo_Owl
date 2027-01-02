@@ -44,8 +44,8 @@
           <div class="card-head">
             <div class="head-left">
               <h2 class="panel-title">{{ mainView === 'timeline' ? '九线程调度示意甘特图 (SIM)' : 'IPC 线程通信与资源拓扑 (SIM)' }}</h2>
-              <span class="pill-tag" :class="isLiveOs ? 'pill-tag--lo' : ''">
-                {{ isLiveOs ? 'LIVE · 板端事件' : 'ADS v2 · EDF-VD · SIM' }}
+              <span class="pill-tag" :class="isLiveOs ? (isLiveOsActive ? 'pill-tag--lo' : 'pill-tag--hi') : ''">
+                {{ !isLiveOs ? 'ADS v2 · EDF-VD · SIM' : (isLiveOsActive ? 'LIVE · 板端事件' : 'DISCONNECTED · 实测断流') }}
               </span>
               <span class="pill-tag" :class="hiCrit ? 'pill-tag--hi' : 'pill-tag--lo'">
                 {{ hiCrit ? 'HI-CRIT 模式' : 'LO-CRIT 模式' }}
@@ -493,28 +493,39 @@ const kernelEvents = ref([
 ])
 let nextEvId = 4
 const isLiveOs = computed(() => workbenchStore.liveOsEvents.length > 0)
+const isLiveOsActive = computed(() => isLiveOs.value && workbenchStore.streamStatus === 'open')
+
+function formatOsEvent(ev, fallbackId) {
+  const p = ev?.payload || ev
+  const task = p?.task || 'Task'
+  const reason = p?.reason || 'run'
+  const dur =
+    typeof p?.finish_ms === 'number' && typeof p?.start_ms === 'number'
+      ? `${(p.finish_ms - p.start_ms).toFixed(1)}ms`
+      : ''
+  const ts = typeof p?.t_mono_ms === 'number' ? `+${(p.t_mono_ms / 1000).toFixed(2)}s` : '+LIVE'
+  const isWarn = reason === 'miss' || reason === 'deadline_miss' || reason === 'overrun'
+  return {
+    id: ev?.event_id ?? fallbackId,
+    ts,
+    tag: isLiveOsActive.value ? 'LIVE' : 'STALE',
+    level: isWarn ? 'warn' : 'ok',
+    detail: `${task} (${reason}) ${dur}`.trim(),
+  }
+}
 
 watch(
-  () => workbenchStore.liveOsEvents.length,
-  (len) => {
-    if (len === 0) return
-    const latest = workbenchStore.liveOsEvents[len - 1]
-    const p = latest?.payload || latest
-    const task = p?.task || 'Task'
-    const reason = p?.reason || 'run'
-    const dur =
-      typeof p?.finish_ms === 'number' && typeof p?.start_ms === 'number'
-        ? `${(p.finish_ms - p.start_ms).toFixed(1)}ms`
-        : ''
-    const ts = typeof p?.t_mono_ms === 'number' ? `+${(p.t_mono_ms / 1000).toFixed(2)}s` : '+LIVE'
-    kernelEvents.value = [
-      { id: nextEvId++, ts, tag: 'LIVE', level: reason === 'miss' ? 'warn' : 'ok', detail: `${task} (${reason}) ${dur}`.trim() },
-      ...kernelEvents.value,
-    ].slice(0, 3)
+  () => [workbenchStore.liveOsSeq, workbenchStore.streamStatus],
+  () => {
+    if (workbenchStore.liveOsEvents.length === 0) return
+    const latest = workbenchStore.liveOsEvents.slice(-3).reverse()
+    kernelEvents.value = latest.map((ev) => formatOsEvent(ev, nextEvId++))
   },
+  { immediate: true },
 )
 
 function pushKernelEvent(tag, detail, level = 'info') {
+  if (isLiveOs.value) return
   const s = (simTime / 1000).toFixed(3).padStart(6, '0')
   kernelEvents.value = [
     { id: nextEvId++, ts: `+00:${s}`, tag, level, detail },

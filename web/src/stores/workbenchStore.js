@@ -75,9 +75,16 @@ export const workbenchStore = reactive({
   liveEnvEvents: [],
   liveOsEvents: [],
   livePointEvents: [],
+  liveEnvSeq: 0,
+  liveOsSeq: 0,
+  livePointSeq: 0,
   liveEventCount: 0,
   lastLiveEventAt: '',
+  lastEnvEventMs: 0,
+  lastOsEventMs: 0,
   _telemetryStream: null,
+  _streamGen: 0,
+  _streamStarting: false,
   toastMsg: '',
   toastVisible: false,
   emergencyStopSeq: 0,
@@ -220,26 +227,37 @@ export const workbenchStore = reactive({
   ingestTelemetryEvent(ev) {
     if (!ev || typeof ev !== 'object') return
     const type = ev.message_type || ev.type || ''
+    const nowMs = Date.now()
     if (type === 'env') {
       this.liveEnvEvents.push(ev)
       if (this.liveEnvEvents.length > 240) this.liveEnvEvents.shift()
+      this.liveEnvSeq += 1
+      this.lastEnvEventMs = nowMs
     } else if (type === 'os') {
       this.liveOsEvents.push(ev)
       if (this.liveOsEvents.length > 120) this.liveOsEvents.shift()
+      this.liveOsSeq += 1
+      this.lastOsEventMs = nowMs
     } else if (type === 'point') {
       this.livePointEvents.push(ev)
       if (this.livePointEvents.length > 200) this.livePointEvents.shift()
+      this.livePointSeq += 1
     }
     this.liveEventCount += 1
     this.lastLiveEventAt = nowClock()
   },
 
   async startLiveTelemetry(opts = {}) {
-    if (this._telemetryStream) return
+    if (this._telemetryStream || this._streamStarting) return
+    const gen = ++this._streamGen
+    this._streamStarting = true
     try {
       await initSession({ timeoutMs: 2000 })
     } catch {
       // Session cookie may already be set via HTML response or backend unavailable
+    }
+    if (gen !== this._streamGen || !this._streamStarting) {
+      return
     }
     const stream = createTelemetryStream({
       onEvent: (ev) => this.ingestTelemetryEvent(ev),
@@ -247,10 +265,13 @@ export const workbenchStore = reactive({
       ...opts,
     })
     this._telemetryStream = stream
+    this._streamStarting = false
     stream.start()
   },
 
   stopLiveTelemetry() {
+    this._streamGen += 1
+    this._streamStarting = false
     if (this._telemetryStream) {
       this._telemetryStream.stop()
       this._telemetryStream = null

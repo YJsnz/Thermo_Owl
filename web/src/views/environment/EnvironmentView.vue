@@ -76,8 +76,8 @@
             >
               历史回测轨
             </button>
-            <span class="hig-badge" :class="isLiveMode ? 'hig-badge--ok' : 'hig-badge--sim'">
-              {{ isLiveMode ? 'LIVE · 实测流' : 'SIM 实时流' }}
+            <span class="hig-badge" :class="envStreamBadgeClass">
+              {{ envStreamBadgeText }}
             </span>
           </div>
         </div>
@@ -261,47 +261,32 @@ import OwlMascot from '../../components/OwlMascot.vue'
 import { requestEnvironmentAdvice } from '../../api/telemetryClient.js'
 import { workbenchStore } from '../../stores/workbenchStore.js'
 import { runKalmanCusum, seedEnvHistory } from './kalmanCusum.js'
+import { buildLiveEnvSeries } from './liveEnvTransform.js'
 
 const rawBuffer = ref(seedEnvHistory(120))
 const liveBuffer = ref([])
+const liveStreamMeta = reactive({ device: null, bootId: null })
 const isLiveMode = computed(() => liveBuffer.value.length > 0)
+const isLiveActive = computed(() => isLiveMode.value && workbenchStore.streamStatus === 'open')
+const envStreamBadgeText = computed(() => {
+  if (!isLiveMode.value) return 'SIM 实时流'
+  if (isLiveActive.value) return 'LIVE · 实测流'
+  return 'DISCONNECTED · 实测断流'
+})
+const envStreamBadgeClass = computed(() => {
+  if (!isLiveMode.value) return 'hig-badge--sim'
+  return isLiveActive.value ? 'hig-badge--ok' : 'hig-badge--warn'
+})
 
 watch(
-  () => workbenchStore.liveEnvEvents.length,
+  () => workbenchStore.liveEnvSeq,
   () => {
-    const events = workbenchStore.liveEnvEvents
-    if (events.length === 0) {
-      liveBuffer.value = []
-      return
-    }
-    const next = []
-    let lastTemp = null
-    let lastRh = null
-    let lastLux = null
-    for (let i = 0; i < events.length; i += 1) {
-      const ev = events[i]
-      const payload = ev?.payload || ev
-      const kind = payload?.kind
-      const rawVal = typeof payload?.value === 'number' && Number.isFinite(payload.value) ? payload.value : null
-      const val = rawVal !== null && payload?.unit === 'centi_celsius' ? rawVal / 100 : rawVal
-      const isTemp = kind === 'air_temperature' || kind === 'air_temp'
-      const invalid = val === null || Boolean(payload?.flags & 0x01)
-      if (!invalid) {
-        if (isTemp) lastTemp = val
-        else if (kind === 'humidity') lastRh = val
-        else if (kind === 'illuminance') lastLux = val
-      }
-      next.push({
-        t: i,
-        temp: isTemp ? (invalid ? null : val) : lastTemp,
-        humidity: kind === 'humidity' ? (invalid ? null : val) : lastRh,
-        lux: kind === 'illuminance' ? (invalid ? null : val) : lastLux,
-        missing: invalid && lastTemp === null,
-        label: invalid ? 'INVALID' : null,
-      })
-    }
-    liveBuffer.value = next.slice(-120)
+    const parsed = buildLiveEnvSeries(workbenchStore.liveEnvEvents, 120)
+    liveStreamMeta.device = parsed.device
+    liveStreamMeta.bootId = parsed.bootId
+    liveBuffer.value = parsed.series
   },
+  { immediate: true },
 )
 const useRtsSmooth = ref(Boolean(workbenchStore.settings.defaultRtsSmooth))
 watch(

@@ -457,6 +457,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { parseThermalScanState } from './thermalScanHelpers.js'
 import {
   aimGimbal,
   applyGimbalHomography,
@@ -491,7 +492,11 @@ const safetyOpen = ref(true)
 
 const ports = ref(['COM6 (SIM)', 'COM3 (SIM)'])
 const selectedPort = ref('COM6 (SIM)')
-const connected = ref(false)
+const realConnected = ref(false)
+const simConnected = ref(false)
+const connected = computed(() =>
+  workbenchStore.backendOnline ? realConnected.value : simConnected.value,
+)
 const calApplied = ref(false)
 const armed = ref(false)
 const pwmOn = ref(false)
@@ -572,12 +577,13 @@ const arenaSvgRef = ref(null)
 const scanning = ref(false)
 const scanCount = ref(49)
 const probe = ref(null)
-const isRealHardware = computed(() => workbenchStore.backendOnline && connected.value)
+const isRealHardware = computed(() => workbenchStore.backendOnline && realConnected.value)
 const solvedHomography = ref(null)
 const activeCalId = ref(null)
 const isLiveThermalFrame = ref(false)
 let scanTimer = null
 let scanPollTimer = null
+let scanPollGen = 0
 let statusPollTimer = null
 let gimbalWs = null
 let gimbalHbTimer = null
@@ -869,7 +875,7 @@ function normalizePortList(rawPorts) {
 
 function applyRealGimbalStatus(st) {
   if (!st || typeof st !== 'object') return
-  connected.value = Boolean(st.connected)
+  realConnected.value = Boolean(st.connected)
   if (typeof st.port === 'string' && st.port) selectedPort.value = st.port
   if (typeof st.calibrated === 'boolean' || typeof st.cal_applied === 'boolean') {
     calApplied.value = Boolean(st.calibrated ?? st.cal_applied)
@@ -1033,9 +1039,9 @@ async function toggleConnect() {
       return
     }
   }
-  connected.value = !connected.value
-  logTerm(connected.value ? `[SIM] 模拟连接 ${selectedPort.value}（未打开真实串口）` : '[SIM] 断开模拟连接')
-  workbenchStore.showToast(connected.value ? `[SIM] 已切换模拟连接 ${selectedPort.value}` : '[SIM] 已断开模拟连接')
+  simConnected.value = !simConnected.value
+  logTerm(simConnected.value ? `[SIM] 模拟连接 ${selectedPort.value}（未打开真实串口）` : '[SIM] 断开模拟连接')
+  workbenchStore.showToast(simConnected.value ? `[SIM] 已切换模拟连接 ${selectedPort.value}` : '[SIM] 已断开模拟连接')
 }
 
 async function initAndArm() {
@@ -1138,10 +1144,9 @@ function applyRealThermalField(state) {
     tStats.max = NaN
     tStats.mid = NaN
   }
-  if (typeof state?.completed_points === 'number') {
-    scanCount.value = state.completed_points
-  } else if (Array.isArray(state?.points)) {
-    scanCount.value = state.points.length
+  const parsedScan = parseThermalScanState(state)
+  if (parsedScan.done > 0 || parsedScan.total > 0) {
+    scanCount.value = parsedScan.done
   }
   isLiveThermalFrame.value = true
   drawThermal()
@@ -1383,18 +1388,33 @@ async function startThermalScan() {
         use_mpc: opts.useMpc,
       }, { timeoutMs: 4000 })
       logTerm(`[RX] SCAN_START 7x7 offset=${opts.irOffset ? 1 : 0} mpc=${opts.useMpc ? 1 : 0}`)
+      const pollGen = ++scanPollGen
       scanPollTimer = setInterval(async () => {
         try {
           const st = await fetchThermalState({ timeoutMs: 2000 })
+          if (pollGen !== scanPollGen || mapUnmounted) return
+          const parsed = parseThermalScanState(st)
           applyRealThermalField(st)
-          if (!st?.running) {
+          if (parsed.phase !== 'running') {
             stopThermalScan(false)
-            workbenchStore.setMascotState('success', '实测热场扫描完成', 3500)
-            logTerm('[RX] SCAN_DONE real thermal field updated')
-            refreshThermalHistory()
+            if (parsed.phase === 'completed') {
+              workbenchStore.setMascotState('success', '实测热场扫描完成', 3500)
+              logTerm(`[RX] SCAN_DONE ${parsed.done}/${parsed.total || parsed.done} real thermal field updated`)
+              refreshThermalHistory()
+            } else if (parsed.phase === 'cancelled') {
+              workbenchStore.setMascotState('idle', '实测扫描已取消')
+              logTerm(`[RX] SCAN_CANCELLED at ${parsed.done}/${parsed.total || '?'}`)
+            } else if (parsed.phase === 'failed') {
+              workbenchStore.setMascotState('alert', '实测扫描失败', 4500)
+              logTerm(`[ERR] SCAN_FAILED: ${parsed.error || '设备返回失败终态'}`)
+              workbenchStore.showToast(`实测扫描失败：${parsed.error || '请检查串口与限位'}`)
+            } else {
+              workbenchStore.setMascotState('idle')
+              logTerm('[RX] SCAN_IDLE 未收到完成确认')
+            }
           }
         } catch {
-          // keep polling until stopped
+          // keep polling until stopped or superseded
         }
       }, 350)
       return
@@ -1435,6 +1455,7 @@ async function startThermalScan() {
 }
 
 function stopThermalScan(revertMascot = true) {
+  scanPollGen += 1
   scanning.value = false
   if (scanTimer) {
     clearInterval(scanTimer)
