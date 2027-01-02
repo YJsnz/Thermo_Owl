@@ -136,6 +136,27 @@ export function requestAssistantAgent(payload, { timeoutMs = 5000, ...rest } = {
   })
 }
 
+export function fetchAssistantConfig(opts = {}) {
+  return fetchJson('/api/v1/assistant/config', opts)
+}
+
+export function saveAssistantConfig(payload, opts = {}) {
+  return fetchJson('/api/v1/assistant/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    ...opts,
+  })
+}
+
+export function testAssistantConfig(opts = {}) {
+  return fetchJson('/api/v1/assistant/test', {
+    method: 'POST',
+    timeoutMs: 10000,
+    ...opts,
+  })
+}
+
 function eventIdOf(ev) {
   const id = Number(ev?.event_id ?? ev?.id ?? 0)
   return Number.isFinite(id) && id > 0 ? id : 0
