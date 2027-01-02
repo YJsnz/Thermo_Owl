@@ -229,7 +229,10 @@
               class="ai-msg"
               :class="msg.role === 'user' ? 'ai-msg--user' : 'ai-msg--assistant'"
             >
-              <div class="ai-bubble">{{ msg.text }}</div>
+              <div class="ai-bubble" :class="{ 'ai-bubble--alert': msg.proactive }">
+                <span v-if="msg.proactive" class="ai-alert-tag">主动提醒</span>
+                {{ msg.text }}
+              </div>
               <span class="ai-time tabular">{{ msg.time }}</span>
             </div>
             <div v-if="aiLoading" class="ai-msg ai-msg--assistant">
@@ -327,9 +330,11 @@ const hoverSlot = ref(null)
 const tooltipPos = reactive({ x: 16, y: 16 })
 
 let tickTimer = null
+let monitorTimer = null
 let rafId = null
 let pulsePhase = 0
 let seqT = 120
+let lastBaseline = null
 
 const prefersReducedMotion =
   typeof window !== 'undefined' &&
@@ -510,6 +515,101 @@ function submitChatInput() {
   const val = chatInput.value
   chatInput.value = ''
   sendChatPrompt(val)
+}
+
+function captureBaseline() {
+  const s = analysis.value.summary
+  return {
+    temp: s.latestTemp ?? 23,
+    humidity: s.latestHumidity ?? 52,
+    lux: s.latestLux ?? 400,
+    alertCount: s.alertCount ?? 0,
+  }
+}
+
+async function checkProactiveAlert() {
+  if (aiLoading.value) return
+  const s = analysis.value.summary
+  if (!lastBaseline) {
+    lastBaseline = captureBaseline()
+    return
+  }
+
+  const curTemp = s.latestTemp ?? lastBaseline.temp
+  const curRh = s.latestHumidity ?? lastBaseline.humidity
+  const curLux = s.latestLux ?? lastBaseline.lux
+  const vel = s.latestVelocity ?? 0
+  const alerts = s.alertCount ?? 0
+
+  const reasons = []
+  const dT = curTemp - lastBaseline.temp
+  const dRh = curRh - lastBaseline.humidity
+  const dLux = curLux - lastBaseline.lux
+
+  if (Math.abs(dT) >= 1.5) {
+    reasons.push(`温度${dT > 0 ? '骤升' : '骤降'} ${Math.abs(dT).toFixed(1)}°C`)
+  }
+  if (Math.abs(dRh) >= 8) {
+    reasons.push(`湿度${dRh > 0 ? '上升' : '下降'} ${Math.abs(dRh).toFixed(0)}%`)
+  }
+  if (Math.abs(dLux) >= 220) {
+    reasons.push(`光照${dLux > 0 ? '激增' : '骤暗'} ${Math.abs(Math.round(dLux))} lx`)
+  }
+  if (Math.abs(vel) >= 0.08) {
+    reasons.push(`升温速率达 ${vel >= 0 ? '+' : ''}${vel.toFixed(3)}°C/s`)
+  }
+  if (alerts > lastBaseline.alertCount) {
+    reasons.push(`新增 ${alerts - lastBaseline.alertCount} 次 CUSUM 漂移告警`)
+  }
+
+  if (reasons.length === 0) {
+    return
+  }
+
+  lastBaseline = captureBaseline()
+  const summaryReason = reasons.join('，')
+  const prompt = `检测到剧烈环境变化：${summaryReason}。请给出简洁实用的生活提醒。`
+
+  aiLoading.value = true
+  try {
+    const data = await requestEnvironmentAdvice({
+      prompt,
+      temp: s.latestTemp,
+      humidity: s.latestHumidity,
+      lux: s.latestLux,
+      velocity: s.latestVelocity,
+      forecastTemp: s.forecastEndMean,
+      cusumAlerts: s.alertCount,
+      missingSeconds: s.missingCount,
+    })
+    const replyText =
+      typeof data?.reply === 'string' && data.reply.trim()
+        ? data.reply.trim()
+        : `检测到剧烈变化：${summaryReason}。${buildLocalReply(summaryReason)}`
+    if (typeof data?.reply === 'string' && data.reply.trim()) {
+      aiOnline.value = true
+    }
+    chatMessages.value.push({
+      id: nextMsgId++,
+      role: 'assistant',
+      proactive: true,
+      time: nowTimeLabel(),
+      text: replyText,
+    })
+    workbenchStore.showToast(`环境主动提醒：${summaryReason}`)
+  } catch {
+    chatMessages.value.push({
+      id: nextMsgId++,
+      role: 'assistant',
+      proactive: true,
+      time: nowTimeLabel(),
+      text: `检测到剧烈变化：${summaryReason}。${buildLocalReply(summaryReason)}`,
+    })
+    workbenchStore.showToast(`环境主动提醒：${summaryReason}`)
+  } finally {
+    aiLoading.value = false
+    await scrollChatToBottom()
+  }
 }
 
 function pushNextSample() {
@@ -1190,9 +1290,13 @@ watch([analysis, () => workbenchStore.theme, hoverSlot, showHindcast, showResidu
 onMounted(() => {
   drawCharts()
   window.addEventListener('resize', drawCharts)
+  lastBaseline = captureBaseline()
   tickTimer = setInterval(() => {
     pushNextSample()
   }, 1000)
+  monitorTimer = setInterval(() => {
+    checkProactiveAlert()
+  }, 10000)
   if (!prefersReducedMotion) {
     rafId = requestAnimationFrame(animatePulse)
   }
@@ -1203,6 +1307,10 @@ onBeforeUnmount(() => {
   if (tickTimer) {
     clearInterval(tickTimer)
     tickTimer = null
+  }
+  if (monitorTimer) {
+    clearInterval(monitorTimer)
+    monitorTimer = null
   }
   if (rafId !== null) {
     cancelAnimationFrame(rafId)
@@ -1516,6 +1624,23 @@ onBeforeUnmount(() => {
   background: var(--surface-muted);
   border: 1px solid var(--border);
   border-radius: 14px 14px 14px 4px;
+}
+
+.ai-bubble--alert {
+  border-color: rgba(255, 149, 0, 0.42);
+  background: rgba(255, 149, 0, 0.08);
+}
+
+.ai-alert-tag {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  color: #b25000;
+  background: rgba(255, 149, 0, 0.2);
+  vertical-align: middle;
 }
 
 .ai-msg--user .ai-bubble {
